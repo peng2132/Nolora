@@ -1,0 +1,19 @@
+# Operating system files
+.DS_Store
+Thumbs.db
+
+# Dependencies and build output
+node_modules/
+dist/
+*.tsbuildinfo
+target/
+src-tauri/gen/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+!.env.*.example
+
+# Logs
+*.log

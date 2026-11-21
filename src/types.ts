@@ -1,0 +1,131 @@
+export interface Problem {
+  code: string;
+  message: string;
+}
+
+export interface Preferences {
+  recent: string[];
+  favorites: string[];
+  lastPath: string | null;
+  draftId: string | null;
+}
+
+export interface Vault {
+  vaultId: string;
+  sessionId: string;
+  name: string;
+  writable: boolean;
+  preferences: Preferences;
+}
+
+export interface Format {
+  bom: boolean;
+  lineEnding: 'lf' | 'crlf' | 'mixed';
+}
+
+export interface Snapshot {
+  path: string;
+  draftId: string;
+  editSeq: number;
+  baseRevision: string | null;
+  format: Format;
+  text: string;
+}
+
+export interface NoteDocument extends Snapshot {
+  writable: boolean;
+  recovered: boolean;
+  problem: Problem | null;
+}
+
+export interface Workspace {
+  vault: Vault | null;
+  document: NoteDocument | null;
+  notice: Problem | null;
+}
+
+export interface Note {
+  path: string;
+  title: string;
+  tags: string[];
+  modified: number;
+  links: { target: string; wiki: boolean }[];
+  revision: string | null;
+}
+
+export interface Catalog {
+  notes: Note[];
+  folders: string[];
+  indexing: boolean;
+  skipped: number;
+}
+
+export interface RelationNote {
+  path: string;
+  title: string;
+}
+
+export interface Relations {
+  nodes: RelationNote[];
+  edges: [number, number][];
+}
+
+export interface DirectoryPage {
+  notes: Note[];
+  folders: string[];
+  next: number | null;
+}
+
+export interface Commit {
+  id: string;
+  editSeq: number;
+  revision: string;
+}
+
+export interface Draft {
+  id: string;
+  path: string;
+  editSeq: number;
+}
+
+export type SearchMode = 'name' | 'body' | 'tag';
+export interface Match {
+  path: string;
+  line: number | null;
+}
+
+export interface Batch {
+  queryId: string;
+  matches: Match[];
+  status: 'running' | 'complete' | 'limit' | 'canceled' | 'indexing';
+  read: number;
+  skipped: number;
+}
+
+export type Scope = { kind: 'all' | 'recent' | 'favorites' } | { kind: 'folder' | 'tag'; value: string };
+export type Theme = 'light' | 'dark' | 'system';
+
+export const baseFormat: Format = { bom: false, lineEnding: 'lf' };
+export const emptyPreferences: Preferences = { recent: [], favorites: [], lastPath: null, draftId: null };
+export const emptyCatalog: Catalog = { notes: [], folders: [], indexing: false, skipped: 0 };
+
+export const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1);
+export const noteName = (path: string) => fileName(path).replace(/\.md$/i, '');
+export const folderName = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
+export const joinPath = (folder: string, name: string) => folder ? folder + '/' + name : name;
+
+export function problem(value: unknown): Problem {
+  if (typeof value === 'object' && value && 'message' in value && typeof value.message === 'string') {
+    return { code: 'code' in value && typeof value.code === 'string' ? value.code : 'unknown', message: value.message };
+  }
+  return { code: 'unknown', message: typeof value === 'string' ? value : '操作未完成，请重试' };
+}
+
+export function noteFromText(path: string, text: string, modified: number, revision: string | null = null): Note {
+  const metadata = text.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
+  const body = metadata ? text.slice(metadata[0].length) : text;
+  const title = body.match(/^#{1,6}\s+(.+?)\s*#*$/m)?.[1] ?? noteName(path);
+  const tags = metadata?.[1].match(/^tags:\s*\[(.*)\]$/m)?.[1]?.split(',').map(tag => tag.trim()).filter(Boolean) ?? [];
+  const links = Array.from(body.matchAll(/\[\[([^\]]+)\]\]/g), match => ({ target: match[1].split('|')[0], wiki: true }));
+  return { path, title, tags, links, modified, revision };
+}

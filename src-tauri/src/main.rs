@@ -1,0 +1,15 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod commands;
+mod documents;
+mod files;
+mod library;
+mod markdown;
+mod relations;
+mod search;
+#[cfg(test)]
+mod tests;
+
+fn main() {
+    commands::run();
+}

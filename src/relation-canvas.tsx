@@ -1,0 +1,401 @@
+import { useEffect, useRef } from 'react';
+import { Maximize, Minus, Plus } from 'lucide-react';
+import { IconButton } from './ui';
+import { relationDefaults, type RelationPlot } from './relation-model';
+import { startRelationMotion } from './relation-motion';
+
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+const nodeColors = ['--accent', '--graph-green', '--graph-blue', '--graph-ochre', '--graph-mauve', '--graph-teal'];
+
+interface CanvasControls {
+  fit(): void;
+  zoom(factor: number): void;
+  locate(node: number): void;
+  paint(): void;
+}
+
+export function RelationCanvas({ plot, positions, selected, locate, arrows, onSelect, onOpen }: {
+  plot: RelationPlot; positions: Float32Array; selected: number; locate: { path: string } | null; arrows: boolean;
+  onSelect: (index: number) => void; onOpen: (index: number) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const zoomReadout = useRef<HTMLOutputElement>(null);
+  const controls = useRef<CanvasControls>(null);
+  const live = useRef({ selected, arrows, onSelect, onOpen });
+  live.current = { selected, arrows, onSelect, onOpen };
+
+  useEffect(() => {
+    const canvas = canvasRef.current!;
+    const context = canvas.getContext('2d');
+    if (!context) return;
+    const { nodes, edges, labels, connected, layout } = plot;
+    const coordinates = positions.slice();
+    const xs = new Float32Array(nodes.length);
+    const ys = new Float32Array(nodes.length);
+    const textWidths = new Float32Array(nodes.length);
+    const swatches = nodeColors.map((_, index) => nodes.flatMap((node, i) => node.color === index ? [i] : []));
+    let width = 0, height = 0, dpr = 1, frame = 0;
+    let x = 0, y = 0, scale = 1, fitted = 1, minScale = 0.08;
+    let point: { x: number; y: number } | null = null;
+    let drag: {
+      id: number; node: number; startX: number; startY: number; offsetX: number; offsetY: number; moved: boolean;
+    } | null = null;
+    let motion: ReturnType<typeof startRelationMotion> = null;
+    let motionFrame: number | undefined;
+    const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+    let lastClickNode = -1, doubleClickNode = -1;
+    let palette = nodeColors.map(() => '#466957');
+    let ink = '#29342e', line = '#60746c', accent = '#466957', paper = '#fbfcfa';
+
+    function readColors() {
+      const style = getComputedStyle(canvas);
+      const read = (name: string) => style.getPropertyValue(name).trim();
+      palette = nodeColors.map(read);
+      ink = read('--ink');
+      line = read('--ink-muted');
+      accent = read('--accent');
+      paper = read('--paper');
+      schedule();
+    }
+
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(draw);
+    }
+
+    function fit() {
+      if (!width || !height) return;
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        minX = Math.min(minX, coordinates[i * 2]);
+        maxX = Math.max(maxX, coordinates[i * 2]);
+        minY = Math.min(minY, coordinates[i * 2 + 1]);
+        maxY = Math.max(maxY, coordinates[i * 2 + 1]);
+      }
+      const spaceX = Math.max(120, width - (nodes.length < 35 ? 164 : 84));
+      const spaceY = Math.max(120, height - (nodes.length < 35 ? 218 : 110));
+      fitted = Math.min(1.7, spaceX / Math.max(62, maxX - minX), spaceY / Math.max(62, maxY - minY));
+      minScale = Math.min(0.12, fitted * 0.35);
+      scale = fitted;
+      x = width / 2 - (minX + maxX) * scale / 2;
+      y = height / 2 - (minY + maxY) * scale / 2;
+      schedule();
+    }
+
+    function zoomAt(factor: number, px: number, py: number) {
+      const next = clamp(scale * factor, minScale, 6);
+      x = px - (px - x) * next / scale;
+      y = py - (py - y) * next / scale;
+      scale = next;
+      schedule();
+    }
+
+    function radius(index: number) {
+      return Math.max(1.25, layout.radii[index] * clamp(scale, 0.38, 1.25));
+    }
+
+    function hit(px: number, py: number) {
+      let best = -1, distance = Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        const dx = coordinates[i * 2] * scale + x - px;
+        const dy = coordinates[i * 2 + 1] * scale + y - py;
+        const square = dx * dx + dy * dy;
+        const target = Math.max(8, radius(i) + 3);
+        if (square <= target * target && square < distance) {
+          best = i;
+          distance = square;
+        }
+      }
+      return best;
+    }
+
+    function draw(time: number) {
+      frame = 0;
+      if (motion) {
+        const seconds = motionFrame === undefined ? 1 / 60 : Math.min(0.05, (time - motionFrame) / 1000);
+        if (!reduceMotion.matches && motion.advance(seconds, scale)) {
+          motionFrame = time;
+          schedule();
+        } else {
+          motionFrame = undefined;
+          if (drag?.node !== motion.source || reduceMotion.matches) motion = null;
+        }
+      }
+      const ctx = context!;
+      const hover = drag?.node ?? (point ? hit(point.x, point.y) : -1);
+      const focus = hover !== -1 ? hover : live.current.selected;
+      const adjacent = connected[focus];
+      const inFocus = (id: number) => id === focus || adjacent?.has(id);
+      canvas!.style.cursor = drag ? 'grabbing' : hover !== -1 ? 'move' : 'grab';
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.clearRect(0, 0, width, height);
+      for (let id = 0; id < nodes.length; id++) {
+        xs[id] = coordinates[id * 2] * scale + x;
+        ys[id] = coordinates[id * 2 + 1] * scale + y;
+      }
+
+      function drawEdges(highlight: boolean) {
+        ctx.beginPath();
+        for (const [source, target] of edges) {
+          if (highlight !== (source === focus || target === focus)) continue;
+          const fromX = xs[source], fromY = ys[source], toX = xs[target], toY = ys[target];
+          if (Math.max(fromX, toX) < 0 || Math.min(fromX, toX) > width
+            || Math.max(fromY, toY) < 0 || Math.min(fromY, toY) > height) continue;
+          ctx.moveTo(fromX, fromY);
+          ctx.lineTo(toX, toY);
+          if (live.current.arrows) {
+            const dx = toX - fromX, dy = toY - fromY;
+            const square = dx * dx + dy * dy;
+            const gap = radius(target) + 2;
+            const minimum = radius(source) + gap + 10;
+            if (square < minimum * minimum) continue;
+            const distance = Math.sqrt(square);
+            const ux = dx / distance, uy = dy / distance;
+            const arrowX = toX - ux * gap, arrowY = toY - uy * gap;
+            ctx.moveTo(arrowX - ux * 6 + uy * 3, arrowY - uy * 6 - ux * 3);
+            ctx.lineTo(arrowX, arrowY);
+            ctx.lineTo(arrowX - ux * 6 - uy * 3, arrowY - uy * 6 + ux * 3);
+          }
+        }
+        ctx.globalAlpha = highlight ? 0.72 : focus < 0 ? 0.24 : 0.065;
+        ctx.strokeStyle = highlight ? accent : line;
+        ctx.lineWidth = relationDefaults.linkThickness * (highlight ? 1.4 : 1);
+        ctx.stroke();
+      }
+      drawEdges(false);
+      if (focus !== -1) drawEdges(true);
+
+      function drawNodes(highlight: boolean) {
+        ctx.globalAlpha = highlight ? 1 : focus === -1 ? 0.83 : 0.23;
+        swatches.forEach((ids, color) => {
+          ctx.beginPath();
+          for (const id of ids) {
+            if (highlight !== Boolean(inFocus(id))) continue;
+            const px = xs[id], py = ys[id];
+            if (px < -16 || px > width + 16 || py < -16 || py > height + 16) continue;
+            const r = radius(id);
+            ctx.moveTo(px + r, py);
+            ctx.arc(px, py, r, 0, 2 * Math.PI);
+          }
+          ctx.fillStyle = palette[color];
+          ctx.fill();
+        });
+      }
+      drawNodes(false);
+      if (focus !== -1) drawNodes(true);
+      ctx.globalAlpha = 1;
+      const ring = focus !== -1 ? focus : layout.center;
+      if (ring >= 0) {
+        ctx.beginPath();
+        ctx.arc(xs[ring], ys[ring], radius(ring) + 4, 0, 2 * Math.PI);
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1;
+        ctx.stroke();
+      }
+
+      ctx.font = '12px "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const placed: [number, number, number][] = [];
+      const zoom = scale / fitted;
+      const labelOpacity = 0.84 * clamp(1 + Math.log2(zoom) - relationDefaults.textFadeThreshold, 0, 1);
+      const overview = nodes.length > 280 && zoom <= 1.25;
+      const limit = focus !== -1 ? 28 : overview ? 16 : 42;
+      function drawLabel(id: number) {
+        const px = xs[id], py = ys[id] + radius(id) + 12;
+        if (px < 0 || py < 0 || px > width || py > height) return;
+        const measured = textWidths[id] || (textWidths[id] = ctx.measureText(nodes[id].label).width);
+        const half = measured / 2 + 4;
+        if (placed.some(([otherX, otherY, otherHalf]) => Math.abs(px - otherX) < half + otherHalf && Math.abs(py - otherY) < 17)) return;
+        placed.push([px, py, half]);
+        ctx.fillStyle = paper;
+        ctx.globalAlpha = id === focus ? 1 : labelOpacity;
+        ctx.fillRect(px - half, py - 8, half * 2, 16);
+        ctx.fillStyle = id === focus ? accent : ink;
+        ctx.fillText(nodes[id].label, px, py);
+      }
+      if (focus !== -1) drawLabel(focus);
+      for (const id of labels) {
+        if (!labelOpacity || placed.length >= limit) break;
+        if (id === focus || (focus !== -1 && !inFocus(id))) continue;
+        if (focus === -1 && overview && connected[id].size < 4) continue;
+        drawLabel(id);
+      }
+      ctx.globalAlpha = 1;
+      const text = Math.round(zoom * 100) + '%';
+      if (zoomReadout.current && zoomReadout.current.value !== text) zoomReadout.current.value = text;
+    }
+
+    function onResize() {
+      const first = !width || !height;
+      const nextWidth = canvas!.clientWidth, nextHeight = canvas!.clientHeight;
+      if (!nextWidth || !nextHeight) return;
+      if (!first) {
+        x += (nextWidth - width) / 2;
+        y += (nextHeight - height) / 2;
+      }
+      width = nextWidth;
+      height = nextHeight;
+      dpr = Math.min(2, devicePixelRatio);
+      canvas!.width = Math.round(width * dpr);
+      canvas!.height = Math.round(height * dpr);
+      if (first) fit();
+      else schedule();
+    }
+
+    function pointerDown(event: PointerEvent) {
+      if (event.button !== 0 || !event.isPrimary) return;
+      const px = event.offsetX, py = event.offsetY;
+      const node = hit(px, py);
+      if (node >= 0 && motion?.source !== node) {
+        motion = null;
+        motionFrame = undefined;
+      }
+      drag = {
+        id: event.pointerId, node, startX: px, startY: py, moved: false,
+        offsetX: node >= 0 ? (px - x) / scale - coordinates[node * 2] : px - x,
+        offsetY: node >= 0 ? (py - y) / scale - coordinates[node * 2 + 1] : py - y,
+      };
+      canvas!.setPointerCapture(event.pointerId);
+      canvas!.focus({ preventScroll: true });
+      schedule();
+    }
+
+    function moveDrag(event: PointerEvent) {
+      if (drag?.id !== event.pointerId) return;
+      const px = event.offsetX, py = event.offsetY;
+      if (!drag.moved) {
+        if (Math.abs(px - drag.startX) + Math.abs(py - drag.startY) < 4) return;
+        drag.moved = true;
+        if (drag.node >= 0 && motion?.source !== drag.node && !reduceMotion.matches) {
+          motion = startRelationMotion(drag.node, coordinates, connected, layout.radii);
+        }
+      }
+      if (drag.node >= 0) {
+        coordinates[drag.node * 2] = (px - x) / scale - drag.offsetX;
+        coordinates[drag.node * 2 + 1] = (py - y) / scale - drag.offsetY;
+      } else {
+        x = px - drag.offsetX;
+        y = py - drag.offsetY;
+      }
+    }
+
+    function pointerMove(event: PointerEvent) {
+      moveDrag(event);
+      point = { x: event.offsetX, y: event.offsetY };
+      schedule();
+    }
+    function pointerUp(event: PointerEvent) {
+      if (drag?.id !== event.pointerId) return;
+      moveDrag(event);
+      const clicked = drag.moved ? -1 : drag.node;
+      doubleClickNode = clicked === lastClickNode ? clicked : -1;
+      lastClickNode = clicked;
+      if (!drag.moved) live.current.onSelect(clicked);
+      drag = null;
+      point = { x: event.offsetX, y: event.offsetY };
+      schedule();
+    }
+    function clearPointer() {
+      point = null;
+      schedule();
+    }
+    function cancelPointer(event: PointerEvent) {
+      if (drag?.id !== event.pointerId) return;
+      drag = null;
+      lastClickNode = doubleClickNode = -1;
+      clearPointer();
+    }
+    function doubleClick(event: MouseEvent) {
+      const id = hit(event.offsetX, event.offsetY);
+      if (id >= 0 && id === doubleClickNode) live.current.onOpen(id);
+    }
+    function wheel(event: WheelEvent) {
+      event.preventDefault();
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
+      const delta = clamp(event.deltaY * step, -160, 160);
+      zoomAt(Math.exp(-delta * (event.ctrlKey ? 0.009 : 0.0025)), event.offsetX, event.offsetY);
+    }
+    let gestureScale = 1;
+    function pinchStart(event: Event) { event.preventDefault(); gestureScale = 1; }
+    function pinch(event: Event) {
+      event.preventDefault();
+      const { scale: next, clientX, clientY } = event as Event & { scale: number; clientX: number; clientY: number };
+      if (!(next > 0)) return;
+      const rect = canvas!.getBoundingClientRect();
+      zoomAt(next / gestureScale, clientX - rect.left, clientY - rect.top);
+      gestureScale = next;
+    }
+    function keyboard(event: KeyboardEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      switch (event.key) {
+        case 'ArrowLeft': x += 44; break;
+        case 'ArrowRight': x -= 44; break;
+        case 'ArrowUp': y += 44; break;
+        case 'ArrowDown': y -= 44; break;
+        case '+': case '=': zoomAt(1.22, width / 2, height / 2); break;
+        case '-': zoomAt(1 / 1.22, width / 2, height / 2); break;
+        case '0': fit(); break;
+        case 'Enter': if (live.current.selected >= 0) live.current.onOpen(live.current.selected); break;
+        default: return;
+      }
+      event.preventDefault();
+      schedule();
+    }
+
+    controls.current = {
+      fit, zoom: factor => zoomAt(factor, width / 2, height / 2), paint: schedule,
+      locate(node) {
+        scale = Math.max(scale, 0.88);
+        x = width / 2 - coordinates[node * 2] * scale;
+        y = height / 2 - coordinates[node * 2 + 1] * scale;
+        point = null;
+        schedule();
+      },
+    };
+    const listeners = new AbortController();
+    const options = { signal: listeners.signal };
+    canvas.addEventListener('pointerdown', pointerDown, options);
+    canvas.addEventListener('pointermove', pointerMove, options);
+    canvas.addEventListener('pointerup', pointerUp, options);
+    canvas.addEventListener('pointercancel', cancelPointer, options);
+    canvas.addEventListener('lostpointercapture', cancelPointer, options);
+    canvas.addEventListener('pointerleave', clearPointer, options);
+    canvas.addEventListener('dblclick', doubleClick, options);
+    canvas.addEventListener('wheel', wheel, { ...options, passive: false });
+    canvas.addEventListener('gesturestart', pinchStart, { ...options, passive: false });
+    canvas.addEventListener('gesturechange', pinch, { ...options, passive: false });
+    canvas.addEventListener('keydown', keyboard, options);
+    const size = new ResizeObserver(onResize);
+    size.observe(canvas);
+    const theme = new MutationObserver(readColors);
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
+    readColors();
+    onResize();
+    return () => {
+      cancelAnimationFrame(frame);
+      listeners.abort();
+      size.disconnect();
+      theme.disconnect();
+      controls.current = null;
+    };
+  }, [plot, positions]);
+
+  useEffect(() => {
+    if (!locate) return;
+    const id = plot.nodes.findIndex(node => node.path === locate.path);
+    if (id !== -1) controls.current?.locate(id);
+  }, [locate, plot, positions]);
+
+  useEffect(() => { controls.current?.paint(); }, [selected, arrows]);
+
+  return <>
+    <canvas ref={canvasRef} className="relation-canvas" tabIndex={0} aria-label="图谱画布" />
+    <div className="relation-zoom" role="group" aria-label="图谱缩放">
+      <IconButton label="缩小图谱" onClick={() => controls.current?.zoom(1 / 1.22)}><Minus /></IconButton>
+      <output ref={zoomReadout} aria-label="图谱缩放比例">100%</output>
+      <IconButton label="放大图谱" onClick={() => controls.current?.zoom(1.22)}><Plus /></IconButton>
+      <span />
+      <IconButton label="适应窗口" shortcut="0" onClick={() => controls.current?.fit()}><Maximize /></IconButton>
+    </div>
+  </>;
+}

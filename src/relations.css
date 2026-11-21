@@ -1,0 +1,78 @@
+.relations-workspace {
+  --graph-green: #69816c; --graph-blue: #657f9b; --graph-ochre: #9d7952; --graph-mauve: #8c6c8c; --graph-teal: #4d827d;
+  min-width: 0; min-height: 0; display: flex; flex-direction: column; background: var(--paper);
+}
+[data-theme="dark"] .relations-workspace {
+  --graph-green: #9bb29b; --graph-blue: #95aece; --graph-ochre: #c8a279; --graph-mauve: #bf99bd; --graph-teal: #83b7ad;
+}
+.relations-heading, .relations-actions { display: flex; align-items: center; min-width: 0; gap: 10px; }
+.relations-heading > svg { width: 16px; height: 16px; color: var(--accent); }
+.relations-heading h1 { font-size: 14px; margin: 0; font-weight: 640; white-space: nowrap; }
+.relations-scope {
+  display: flex; padding: 2px; gap: 2px; border: 1px solid var(--line); border-radius: 8px; background: var(--list);
+}
+.relations-scope > button {
+  height: 28px; border: 1px solid transparent; border-radius: 5px; padding: 0 11px; color: var(--ink-muted);
+  background: transparent; font-size: 12px; white-space: nowrap;
+}
+.relations-scope > button[aria-pressed="true"] {
+  border-color: var(--line); background: var(--panel); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px #161d1712;
+}
+.relations-scope > button:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--ink); background: var(--hover); }
+.relation-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; background: var(--paper); }
+.relation-canvas { width: 100%; height: 100%; display: block; touch-action: none; }
+.relation-canvas:focus-visible { outline-offset: -3px; }
+.relation-tools {
+  position: absolute; z-index: 2; inset: 17px 18px auto; display: flex; align-items: start; justify-content: space-between; gap: 12px;
+  pointer-events: none;
+}
+.relation-tools > * { pointer-events: auto; }
+.relation-search { position: relative; width: min(246px, 70vw); }
+.relation-search-field {
+  height: 35px; display: flex; align-items: center; gap: 8px; padding: 0 9px;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--ink-muted);
+}
+.relation-search-field:focus-within { border-color: var(--focus-ring); box-shadow: 0 0 0 2px var(--accent-tint); }
+.relation-search-field input { width: 100%; min-width: 0; border: 0; padding: 0; outline: 0; color: var(--ink); background: none; font-size: 12.5px; }
+.relation-search-field input::placeholder { color: var(--ink-muted); opacity: 1; }
+.relation-search-field .icon-button { width: 23px; height: 23px; --icon-size: var(--icon-small); }
+.relation-zoom, .relation-tools .relation-options, .relation-selection, .relation-results {
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: 9px;
+  box-shadow: 0 1px 2px #17211b09, 0 5px 15px #17211b0b;
+}
+.relation-tools .relation-options { width: 35px; height: 35px; }
+.relation-zoom {
+  position: absolute; inset: auto 18px 17px auto; z-index: 1;
+  display: flex; align-items: center; gap: 2px; padding: 3px;
+}
+.relation-zoom output { min-width: 44px; font-size: 11.5px; font-variant-numeric: tabular-nums; color: var(--ink-secondary); text-align: center; }
+.relation-zoom > span { width: 1px; height: 17px; margin-inline: 2px; background: var(--line); }
+.relation-count {
+  position: absolute; inset: auto auto 21px 20px; font-size: 11.5px; color: var(--ink-muted); pointer-events: none;
+}
+.relation-count span { padding-inline: 3px; }
+.relation-selection {
+  position: absolute; inset: auto auto 17px 18px;
+  width: min(352px, calc(100% - 205px)); min-width: 230px; display: flex; align-items: center; gap: 6px; padding: 7px 8px;
+}
+.relation-note-icon {
+  display: grid; place-items: center; flex: none; width: 34px; height: 34px; border-radius: 7px; background: var(--accent-tint); color: var(--accent);
+}
+.relation-note-text { display: grid; gap: 3px; flex: 1; min-width: 0; padding-inline: 3px 1px; }
+.relation-note-text strong, .relation-note-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.relation-note-text strong { font-size: 13px; font-weight: 620; }
+.relation-note-text small { font-size: 11px; color: var(--ink-muted); }
+.relation-results { position: absolute; top: calc(100% + 5px); inset-inline: 0; padding: 4px; }
+.relation-results > [role="option"] {
+  display: flex; align-items: center; gap: 8px; padding: 6px 7px;
+  border-radius: 5px; cursor: pointer; color: var(--accent);
+}
+.relation-results > [role="option"]:is(:hover, [aria-selected="true"]) { background: var(--hover); }
+.relation-results > [role="option"] > span { min-width: 0; display: grid; gap: 2px; }
+.relation-results strong, .relation-results small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.relation-results strong { color: var(--ink); font-weight: 570; font-size: 12px; }
+.relation-results small { color: var(--ink-muted); font-size: 10.5px; }
+.relation-results p { margin: 0; padding: 9px 7px; color: var(--ink-muted); font-size: 12px; }
+.relation-feedback { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 9px; color: var(--ink-muted); }
+.relation-feedback:not(:has(button)) { pointer-events: none; }
+

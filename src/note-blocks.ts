@@ -1,0 +1,192 @@
+import { graphShape, isGraphShape, type GraphShape } from './graph-shapes';
+
+export const blockLanguage = 'nolora-block';
+const fence = '\x60\x60\x60';
+export const maxBlockSource = 256 * 1024;
+
+export const graphNames = { board: '画板', mind: '思维导图', flow: '流程图' } as const;
+export const dataViews = { grid: '数据表', gallery: '画册', kanban: '看板' } as const;
+export const recordStatuses = { todo: '待处理', doing: '进行中', done: '已完成' } as const;
+const otherShapes = {
+  note: '便签', image: '图片', text: '文字', ink: '笔迹',
+} as const;
+
+export type GraphKind = keyof typeof graphNames;
+export type DataView = keyof typeof dataViews;
+export type RecordStatus = keyof typeof recordStatuses;
+export type NodeShape = GraphShape | keyof typeof otherShapes;
+export type Point = { x: number; y: number };
+export type Ink = { width: number; height: number; path: string };
+export type Size = { width: number; height: number };
+export const ports = ['top', 'right', 'bottom', 'left'] as const;
+export const edgeRoutes = ['elbow', 'straight', 'curve'] as const;
+export const edgeArrows = ['none', 'start', 'end', 'both'] as const;
+export type Port = typeof ports[number];
+export type LineStyle = { stroke?: string; weight?: number; dashed?: boolean };
+export type ShapeStyle = LineStyle & { fill?: string };
+export type MindLayout = 'right' | 'both';
+export type MindTopic = { collapsed?: boolean; layout?: MindLayout };
+export type GraphNode = Point & {
+  id: string; label: string; shape: NodeShape; size?: Size; image?: string; ink?: Ink;
+  rotation?: number; style?: ShapeStyle; topic?: MindTopic;
+};
+export type GraphEdge = {
+  id?: string;
+  source: string | Point; target: string | Point;
+  sourcePort?: Port; targetPort?: Port;
+  route?: typeof edgeRoutes[number]; arrows?: typeof edgeArrows[number];
+  style?: LineStyle; label?: string; bend?: Point;
+  branch?: boolean;
+};
+export type GraphBlock = { version: 1; kind: GraphKind; nodes: GraphNode[]; edges: GraphEdge[] };
+
+export type DataField = { id: string; name: string };
+export type DataRecord = { id: string; title: string; status: RecordStatus; cover: string; values: Record<string, string> };
+export type DataBlock = { version: 1; kind: 'data'; view: DataView; fields: DataField[]; records: DataRecord[] };
+export type NoteBlock = GraphBlock | DataBlock;
+
+export function blockName(block: NoteBlock) {
+  return block.kind === 'data' ? dataViews[block.view] : graphNames[block.kind];
+}
+
+export function createBlock(kind: GraphKind | DataView): NoteBlock {
+  if (Object.hasOwn(dataViews, kind)) return { version: 1, kind: 'data', view: kind as DataView, fields: [], records: [] };
+  const graph = kind as GraphKind;
+  if (graph === 'board') return { version: 1, kind: graph, nodes: [], edges: [] };
+  if (graph === 'mind') return {
+    version: 1, kind: graph, nodes: [{ id: 'start', label: '中心主题', shape: 'process', x: 0, y: 0, topic: {} }], edges: [],
+  };
+  const root: GraphNode = {
+    id: 'start', label: '开始', shape: 'terminal', x: 0, y: 0,
+  };
+  const next: GraphNode = {
+    id: 'next', label: '下一步', shape: 'process', x: 194, y: 0,
+  };
+  return { version: 1, kind: graph, nodes: [root, next], edges: [{ source: root.id, target: next.id }] };
+}
+
+export function blockSource(block: NoteBlock) {
+  return fence + blockLanguage + '\n' + JSON.stringify(block, null, 2) + '\n' + fence;
+}
+
+function object(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function key(value: unknown, keys: object): value is string {
+  return typeof value === 'string' && Object.hasOwn(keys, value);
+}
+
+function identifiers(items: unknown[]): items is (Record<string, unknown> & { id: string })[] {
+  return items.every(item => object(item) && typeof item.id === 'string' && item.id.length > 0)
+    && new Set(items.map(item => (item as { id: string }).id)).size === items.length;
+}
+
+export function graphEdgeId(edge: GraphEdge) {
+  return edge.id ?? JSON.stringify([edge.source, edge.target]);
+}
+
+function point(value: unknown): value is Point {
+  return object(value) && Number.isFinite(value.x) && Number.isFinite(value.y);
+}
+
+function color(value: unknown) {
+  return typeof value === 'string' && /^#[\da-f]{6}$/i.test(value);
+}
+
+function validStyle(value: unknown) {
+  return object(value) && (value.stroke === undefined || color(value.stroke))
+    && (value.fill === undefined || value.fill === 'transparent' || color(value.fill))
+    && (value.dashed === undefined || typeof value.dashed === 'boolean')
+    && (value.weight === undefined || (typeof value.weight === 'number' && Number.isFinite(value.weight) && value.weight >= 0 && value.weight <= 12));
+}
+
+function validTopic(value: unknown) {
+  return object(value) && (value.collapsed === undefined || typeof value.collapsed === 'boolean')
+    && (value.layout === undefined || value.layout === 'right' || value.layout === 'both');
+}
+
+function validEdge(edge: unknown, ids: Set<string>, mind: boolean): edge is GraphEdge {
+  if (!object(edge)) return false;
+  const attached = (end: unknown) => typeof end === 'string' && ids.has(end);
+  if (mind || edge.branch || edge.id === undefined) {
+    if (!attached(edge.source) || !attached(edge.target)) return false;
+  }
+  if (edge.id !== undefined && (typeof edge.id !== 'string' || !edge.id)) return false;
+  return (attached(edge.source) || point(edge.source)) && (attached(edge.target) || point(edge.target))
+    && edge.source !== edge.target
+    && (edge.branch === undefined || typeof edge.branch === 'boolean')
+    && (edge.sourcePort === undefined || ports.some(port => port === edge.sourcePort))
+    && (edge.targetPort === undefined || ports.some(port => port === edge.targetPort))
+    && (edge.route === undefined || edgeRoutes.some(route => route === edge.route))
+    && (edge.arrows === undefined || edgeArrows.some(arrows => arrows === edge.arrows))
+    && (edge.label === undefined || typeof edge.label === 'string')
+    && (edge.bend === undefined || point(edge.bend))
+    && (edge.style === undefined || validStyle(edge.style));
+}
+
+export function readBlock(json: string): NoteBlock | null {
+  if (json.length > maxBlockSource) return null;
+  let value: unknown;
+  try { value = JSON.parse(json); } catch { return null; }
+  if (!object(value) || value.version !== 1) return null;
+  if (value.kind === 'data') {
+    const { view, fields, records } = value;
+    if (!key(view, dataViews) || !Array.isArray(fields) || !identifiers(fields) || !Array.isArray(records) || !identifiers(records)) return null;
+    if (!fields.every(field => typeof field.name === 'string')) return null;
+    if (!records.every(record => typeof record.title === 'string' && typeof record.cover === 'string'
+      && key(record.status, recordStatuses) && object(record.values)
+      && Object.values(record.values).every(text => typeof text === 'string'))) return null;
+    return value as DataBlock;
+  }
+  const { nodes, edges } = value;
+  if (!key(value.kind, graphNames) || !Array.isArray(nodes) || !identifiers(nodes) || !Array.isArray(edges)) return null;
+  if (!nodes.every(node => typeof node.label === 'string' && typeof node.shape === 'string'
+    && (isGraphShape(node.shape) || key(node.shape, otherShapes))
+    && Number.isFinite(node.x) && Number.isFinite(node.y)
+    && (node.size === undefined || ((isGraphShape(node.shape) || node.shape === 'note') && validSize(node.size)))
+    && (node.shape !== 'ink' || validInk(node.ink))
+    && (node.image === undefined || typeof node.image === 'string')
+    && (node.rotation === undefined || Number.isFinite(node.rotation))
+    && (node.style === undefined || validStyle(node.style))
+    && (node.topic === undefined || validTopic(node.topic)))) return null;
+  const ids = new Set(nodes.map(node => node.id));
+  if (!edges.every(edge => validEdge(edge, ids, value.kind === 'mind'))) return null;
+  if (new Set(edges.map(graphEdgeId)).size !== edges.length) return null;
+  return value as GraphBlock;
+}
+
+export function readBlockSource(text: string) {
+  const prefix = fence + blockLanguage + '\n';
+  if (!text.startsWith(prefix) || !text.endsWith('\n' + fence)) return null;
+  return readBlock(text.slice(prefix.length, -(fence.length + 1)));
+}
+
+export const graphNodeWidth = 146;
+export const graphNodeHeight = 54;
+export const stickyNoteSize: Size = { width: 168, height: 168 };
+export const stickyNoteColor = '#f8e9b4';
+
+function validSize(value: unknown): value is Size & Record<string, unknown> {
+  return object(value) && typeof value.width === 'number' && Number.isFinite(value.width) && value.width > 0
+    && typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0;
+}
+
+function validInk(value: unknown): value is Ink {
+  return validSize(value) && typeof value.path === 'string' && value.path.startsWith('M') && /^[MLQ\d.,\s-]+$/.test(value.path);
+}
+
+export function nodeShapeName(shape: NodeShape) {
+  return isGraphShape(shape) ? graphShape(shape).name : otherShapes[shape];
+}
+
+export function nodeSize(node: Pick<GraphNode, 'shape' | 'size' | 'ink'>): Size {
+  if (node.shape === 'ink' && node.ink) return { width: node.ink.width, height: node.ink.height };
+  if (node.shape === 'note' && node.size) return node.size;
+  if (isGraphShape(node.shape)) {
+    const { width, height } = node.size ?? graphShape(node.shape);
+    return { width, height };
+  }
+  return { width: graphNodeWidth, height: node.shape === 'image' ? 96 : graphNodeHeight };
+}
+
