@@ -205,7 +205,15 @@ pub fn render(text: &str) -> String {
         if let Some((target, alt)) = &mut image {
             match event {
                 Event::End(TagEnd::Image) => {
-                    let html = if external_url(target) {
+                    let is_http = url::Url::parse(target)
+                        .is_ok_and(|url| matches!(url.scheme(), "https" | "http"));
+                    let html = if is_http {
+                        format!(
+                            "<img data-asset=\"{}\" alt=\"{}\" loading=\"lazy\">",
+                            escape(target),
+                            escape(alt)
+                        )
+                    } else if external_url(target) {
                         format!(
                             "<a class=\"remote-image\" data-link=\"{}\">{}</a>",
                             escape(target),
@@ -276,5 +284,16 @@ pub fn image_format(data: &[u8]) -> Option<&'static str> {
         Some("image/avif")
     } else {
         None
+    }
+}
+
+pub fn image_extension(mime: &str) -> &'static str {
+    match mime {
+        "image/png" => "png",
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/avif" => "avif",
+        _ => "bin",
     }
 }

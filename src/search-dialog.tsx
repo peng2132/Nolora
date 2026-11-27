@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, CornerDownLeft, FileText, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, CornerDownLeft, FileText, LoaderCircle, Search, X } from 'lucide-react';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
+import { useSlidingIndicator } from './motion';
 import type { Match, Note, Preferences, SearchMode } from './types';
 import { folderName, noteName, problem } from './types';
 import { Dialog, IconButton } from './ui';
@@ -23,6 +24,8 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   const notesRef = useRef(notes);
   notesRef.current = notes;
   const input = useRef<HTMLInputElement>(null);
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const tabIndicator = useSlidingIndicator(tabsRef, 'button[aria-pressed="true"]', [mode, open]);
   const byPath = useMemo(() => new Map(notes.map(note => [note.path, note])), [notes]);
 
   useEffect(() => {
@@ -120,7 +123,11 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
           {query && <IconButton label="清空搜索" onClick={() => { setQuery(''); input.current?.focus(); }}><X size={17} /></IconButton>}
           <Dialog.Close asChild><button type="button" className="key-close" aria-label="关闭搜索">Esc</button></Dialog.Close>
         </div>
-        <div className="search-tabs" aria-label="搜索范围">
+        <div className="search-tabs sliding-indicator-track" aria-label="搜索范围" ref={tabsRef}
+          data-indicator-ready={tabIndicator.ready || undefined}>
+          <span className="sliding-indicator search-tab-pill" aria-hidden="true"
+            data-ready={tabIndicator.ready || undefined} data-animated={tabIndicator.animated || undefined}
+            style={tabIndicator.style} />
           {(Object.keys(modes) as SearchMode[]).map(value => <button type="button" key={value} aria-pressed={mode === value}
             onClick={() => { setMode(value); input.current?.focus(); }}>{modes[value]}</button>)}
         </div>
@@ -140,12 +147,12 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
               {match.line ? <span className="result-line">第 {match.line} 行</span> : position === index && <CornerDownLeft size={15} />}
             </div>;
           })}
-          {!items.length && <div className="search-empty">{running ? '正在搜索…' : query.trim() ? '没有找到匹配的笔记' : '输入关键词开始搜索'}</div>}
+          {!items.length && <div className="search-empty">{running ? <><LoaderCircle size={14} className="spin" /><span>正在搜索…</span></> : query.trim() ? '没有找到匹配的笔记' : '输入关键词开始搜索'}</div>}
         </div>
         <div className="search-footer">
           <span><kbd><ArrowUp size={11} /></kbd><kbd><ArrowDown size={11} /></kbd> 选择</span>
           <span><kbd><CornerDownLeft size={11} /></kbd> 打开</span>
-          <span className="search-total" aria-live="polite">{status || (running ? '正在搜索…' : query.trim() ? results.length + ' 条结果' : '')}</span>
+          <span className="search-total" aria-live="polite">{status || (running ? <><LoaderCircle size={12} className="spin" /> 正在搜索…</> : query.trim() ? results.length + ' 条结果' : '')}</span>
         </div>
       </Dialog.Content>
     </Dialog.Portal>

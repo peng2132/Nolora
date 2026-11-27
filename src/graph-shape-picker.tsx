@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type CSSProperties } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { Shapes } from 'lucide-react';
 import { graphShape, shapeGroups, type GraphShape } from './graph-shapes';
@@ -21,7 +21,8 @@ export function ShapeChoices({ value, onCategory, current, onPick }: {
   const [local, setLocal] = useState<Category>('基础图形');
   const category = value ?? local;
   return <>
-    <div className="canvas-shape-categories" role="group" aria-label="图形分类">
+    <div className="canvas-shape-categories" role="group" aria-label="图形分类"
+      style={{ '--seg-index': Math.max(0, categories.indexOf(category)) } as CSSProperties}>
       {categories.map(name => <button key={name} type="button" aria-pressed={category === name} onClick={() => (onCategory ?? setLocal)(name)}>{name}</button>)}
     </div>
     <div className="canvas-shape-grid" role="group" aria-label={category}>

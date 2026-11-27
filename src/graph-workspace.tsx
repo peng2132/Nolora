@@ -1,31 +1,47 @@
-import { memo, useCallback, useEffect, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
-  Background, BackgroundVariant, ConnectionLineType, ConnectionMode, ReactFlow, ReactFlowProvider, SelectionMode,
-  getViewportForBounds, useReactFlow, useStore, type Connection, type FinalConnectionState, type NodeChange,
+  memo, useCallback, useEffect, useMemo, useRef, useState,
+  type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type RefObject,
+} from 'react';
+import {
+  Background, BackgroundVariant, ConnectionLineType, ConnectionMode, ReactFlow, ReactFlowProvider, SelectionMode, ViewportPortal,
+  getViewportForBounds, useReactFlow, useStore, useStoreApi, type Connection, type FinalConnectionState, type NodeChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import {
-  ArrowDownToLine, ArrowLeft, ArrowUpToLine, Check, Clipboard, Copy, Frame, GitFork, Grid2X2, Hand, ImagePlus, Minus, MousePointer2,
-  Pencil, Plus, Redo2, Scissors, StickyNote, Trash2, Type, Undo2, Waypoints, ZoomIn, ZoomOut,
+  AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeCenter,
+  AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeCenter, ArrowDownToLine, ArrowLeft, ArrowUpToLine,
+  BetweenHorizontalEnd, Check, ChevronDown, ChevronUp, Clipboard, Copy, CopyPlus, Download, FileText, FoldHorizontal,
+  FoldVertical, GitBranchPlus, Grid2X2, Hand, ImagePlus, IndentDecrease, Link2, ListTree, Maximize, Minus, MousePointer2,
+  Network, Pencil, Plus, Redo2, Scissors, Search, StickyNote, Trash2, Type, Undo2, UnfoldHorizontal, Waypoints, X, Zap,
+  ZoomIn, ZoomOut,
 } from 'lucide-react';
 import type { BlockImages } from './block-workspace';
 import { desktop, mac, modifier } from './desktop';
-import { direction, edgeGeometry, graphBounds, nodeCenter, nodePort, opposite, resolveEnd } from './graph-geometry';
-import { edgeTypes, freeHandle, modelHandles, nodeTypes, resizeNode, type CanvasEdge, type CanvasNode } from './graph-objects';
-import { NotePicker, QuickShapes } from './graph-tools';
+import { prefersReducedMotion, usePresence } from './motion';
+import { downloadPng, exportFileName, renderGraphPng } from './graph-export';
+import {
+  direction, edgeGeometry, graphBounds, nodeCenter, nodePort, nodeRect, opposite, portVector, resolveEnd, type Rect,
+} from './graph-geometry';
+import {
+  CanvasState, edgeTypes, freeHandle, MindDecorations, modelHandles, nodeTypes, resizeNode, sceneObstacles,
+  type CanvasEdge, type CanvasNode, type LabelActions,
+} from './graph-objects';
+import { MindOutline } from './graph-outline';
+import { CanvasToolbar, NotePicker, QuickShapes } from './graph-tools';
 import { CanvasShortcuts, canvasKeys, shapeKeys, topicKeys } from './graph-shortcuts';
 import { ShapeArt, ShapePicker } from './graph-shape-picker';
 import { isGraphShape, type GraphShape } from './graph-shapes';
 import {
-  branch, isBranch, isTopic, layoutGraph, newTopic, topicFamily, topicInsert, topicLayout, topicMove, topicTree,
-  type LayoutNode, type TopicAction,
+  autoRelationBend, branch, isBranch, isTopic, layoutGraph, mindToMarkdown, newTopic, parseMarkdownTopics, setFoldDepth,
+  topicFamily, topicInsert, topicMove, topicTree, topicVisualReorder,
+  type LayoutNode, type ParsedTopicItem, type TopicAction,
 } from './mind-map';
 import {
-  blockSource, graphEdgeId, nodeShapeName, nodeSize, ports, readBlockSource, stickyNoteColor, stickyNoteSize,
-  type GraphBlock, type GraphEdge, type GraphNode, type Point, type Port, type Size,
+  blockName, blockSource, graphEdgeId, nodeShapeName, nodeSize, ports, readBlockSource, stickyNoteColor, stickyNoteSize,
+  type GraphBlock, type GraphEdge, type GraphNode, type MindLayout, type MindTopic, type Point, type Port, type Size,
 } from './note-blocks';
-import { IconButton } from './ui';
+import { IconButton, Menu, MenuContent, MenuItem } from './ui';
 
 type ShapeTool = GraphShape | 'note' | 'text' | 'mindmap';
 type GraphProps = BlockImages & { initial: GraphBlock; onChange(block: GraphBlock): void; onExit(): void };
@@ -38,7 +54,7 @@ const canvasTools = {
   pen: { icon: Pencil, shortcut: canvasKeys.pen, name: '画笔' },
   note: { icon: StickyNote, shortcut: canvasKeys.note, name: '便签' },
   text: { icon: Type, shortcut: canvasKeys.text, name: '文字' },
-  mindmap: { icon: GitFork, shortcut: canvasKeys.mindmap, name: '思维导图' },
+  mindmap: { icon: Network, shortcut: canvasKeys.mindmap, name: '思维导图' },
 };
 type Tool = keyof typeof canvasTools | GraphShape;
 const boardTools = ['note', 'text', 'pen', 'connect', 'mindmap'] as const;
@@ -47,21 +63,39 @@ const isShapeTool = (tool: Tool): tool is ShapeTool => isGraphShape(tool) || too
 const isLineTool = (tool: Tool) => tool === 'line' || tool === 'connect';
 
 const zoomLevel = (state: { transform: [number, number, number] }) => Math.round(state.transform[2] * 100);
-const viewportDuration = () => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 150;
+const viewportDuration = (fit = false) => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : fit ? 240 : 160;
 
-function CanvasZoom({ fit, kind, help, onHelp }: {
-  fit(): void; kind: GraphBlock['kind']; help: boolean; onHelp(value: boolean): void;
+function CanvasZoom({ fit, zoomIn, zoomOut, reset, kind, help, onHelp, selection, onExport, onExportMarkdown }: {
+  fit(): void; zoomIn(): void; zoomOut(): void; reset(): void; kind: GraphBlock['kind'];
+  help: boolean; onHelp(value: boolean): void; selection: number;
+  onExport(mode: 'download' | 'copy', scope: 'all' | 'selection'): void;
+  onExportMarkdown?(mode: 'download' | 'copy'): void;
 }) {
   const zoom = useStore(zoomLevel);
-  const flow = useReactFlow<CanvasNode, CanvasEdge>();
   return <div className="canvas-dock canvas-zoom" role="group" aria-label="视图">
-    <IconButton label="画布全览" shortcut={canvasKeys.fit} onClick={fit}><Frame size={17} /></IconButton>
+    <IconButton label="画布全览" shortcut={canvasKeys.fit} onClick={fit}><Maximize size={16} /></IconButton>
     <span className="canvas-separator" />
-    <IconButton label="缩小" shortcut="−" disabled={zoom <= 15} onClick={() => void flow.zoomOut({ duration: viewportDuration() })}><Minus size={16} /></IconButton>
-    <button type="button" className="canvas-zoom-value" aria-label={'缩放 ' + zoom + '%，恢复 100%'}
-      onClick={() => void flow.zoomTo(1, { duration: viewportDuration() })}>{zoom}%</button>
-    <IconButton label="放大" shortcut="+" disabled={zoom >= 250} onClick={() => void flow.zoomIn({ duration: viewportDuration() })}><Plus size={16} /></IconButton>
+    <IconButton label="缩小" shortcut="−" disabled={zoom <= 15} onClick={zoomOut}><Minus size={16} /></IconButton>
+    <button type="button" className="canvas-zoom-value" aria-label={'缩放 ' + zoom + '%，恢复 100%'} onClick={reset}>{zoom}%</button>
+    <IconButton label="放大" shortcut="+" disabled={zoom >= 250} onClick={zoomIn}><Plus size={16} /></IconButton>
     <span className="canvas-separator" />
+    <Menu.Root>
+      <Menu.Trigger asChild><IconButton label="导出图片"><Download size={16} /></IconButton></Menu.Trigger>
+      <MenuContent align="end" side="top">
+        <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download', 'all')}>下载为图片</MenuItem>
+        <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy', 'all')}>复制图片到粘贴板</MenuItem>
+        {onExportMarkdown && <>
+          <Menu.Separator className="menu-separator" />
+          <MenuItem icon={<FileText size={15} />} onSelect={() => onExportMarkdown('download')}>下载为 Markdown</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExportMarkdown('copy')}>复制为 Markdown</MenuItem>
+        </>}
+        {selection > 0 && <>
+          <Menu.Separator className="menu-separator" />
+          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download', 'selection')}>下载选中区域</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy', 'selection')}>复制选中区域</MenuItem>
+        </>}
+      </MenuContent>
+    </Menu.Root>
     <CanvasShortcuts kind={kind} open={help} onOpenChange={onHelp} />
   </div>;
 }
@@ -159,9 +193,17 @@ function placementBox(shape: ShapeTool, at: Point, from: Point | undefined, zoom
 type Edit = { kind: 'node' | 'edge'; id: string; label: string };
 type QuickLink = { edge: GraphEdge; point: Point; screen: Point };
 type ContextTarget = { point: Point; node?: string; edge?: string };
+type DropCandidate = {
+  id: string; rect: Rect; depth: number;
+  side: NonNullable<LayoutNode['topicView']>['side'];
+  layout: MindLayout;
+};
 type TopicDrag = {
   id: string; origin: Point; root: boolean; family: Set<string>; descendants: Map<string, Point>;
+  buckets: Map<string, DropCandidate[]>;
 };
+const bucketSize = 240;
+const bucketKey = (x: number, y: number) => Math.floor(x / bucketSize) + ':' + Math.floor(y / bucketSize);
 
 function angleFrom(center: Point, point: Point) {
   return Math.atan2(point.y - center.y, point.x - center.x) * 180 / Math.PI;
@@ -187,7 +229,147 @@ function hitPort(handle: string | null | undefined): Port | undefined {
   return ports.find(port => port === handle);
 }
 
-function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphProps) {
+type Guide = { x1: number; y1: number; x2: number; y2: number };
+type Line = { value: number; from: number; to: number };
+type SnapIndex = { x: Line[]; y: Line[] };
+type Arrange = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom' | 'spreadX' | 'spreadY';
+
+function snapIndex(nodes: CanvasNode[], exclude: ReadonlySet<string>): SnapIndex {
+  const x: Line[] = [], y: Line[] = [];
+  for (const node of nodes) {
+    if (node.type !== 'diagram' || exclude.has(node.id) || node.data.node.shape === 'ink') continue;
+    const rect = nodeRect({ ...node.data.node, x: node.position.x, y: node.position.y });
+    for (const value of [rect.x, rect.x + rect.width / 2, rect.x + rect.width]) x.push({ value, from: rect.y, to: rect.y + rect.height });
+    for (const value of [rect.y, rect.y + rect.height / 2, rect.y + rect.height]) y.push({ value, from: rect.x, to: rect.x + rect.width });
+  }
+  x.sort((a, b) => a.value - b.value);
+  y.sort((a, b) => a.value - b.value);
+  return { x, y };
+}
+
+/** Binary search for the line closest to `value` within `limit`. */
+function nearestLine(lines: Line[], value: number, limit: number) {
+  let low = 0, high = lines.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (lines[middle].value < value - limit) low = middle + 1;
+    else high = middle;
+  }
+  let best: Line | undefined;
+  for (let i = low; i < lines.length && lines[i].value <= value + limit; i++) {
+    if (!best || Math.abs(lines[i].value - value) < Math.abs(best.value - value)) best = lines[i];
+  }
+  return best;
+}
+
+function guidesAt(lines: Line[], values: number[], from: number, to: number, vertical: boolean): Guide[] {
+  const guides: Guide[] = [];
+  for (const value of values) {
+    const hits = lines.filter(line => Math.abs(line.value - value) < .5);
+    if (!hits.length) continue;
+    const start = Math.min(from, ...hits.map(line => line.from)) - 8, end = Math.max(to, ...hits.map(line => line.to)) + 8;
+    guides.push(vertical ? { x1: value, y1: start, x2: value, y2: end } : { x1: start, y1: value, x2: end, y2: value });
+  }
+  return guides;
+}
+
+/** Snaps a moving rectangle's edges and centre to other shapes (Feishu/Whimsical style) and returns guide lines. */
+function snapRect(rect: Rect, index: SnapIndex, limit: number) {
+  let dx = 0, dy = 0, bestX = limit + 1, bestY = limit + 1;
+  for (const fraction of [0, .5, 1]) {
+    const x = rect.x + rect.width * fraction, y = rect.y + rect.height * fraction;
+    const hitX = nearestLine(index.x, x, limit), hitY = nearestLine(index.y, y, limit);
+    if (hitX && Math.abs(hitX.value - x) < bestX) { bestX = Math.abs(hitX.value - x); dx = hitX.value - x; }
+    if (hitY && Math.abs(hitY.value - y) < bestY) { bestY = Math.abs(hitY.value - y); dy = hitY.value - y; }
+  }
+  const snappedX = bestX <= limit, snappedY = bestY <= limit;
+  const moved = { ...rect, x: rect.x + (snappedX ? dx : 0), y: rect.y + (snappedY ? dy : 0) };
+  const xs = [moved.x, moved.x + moved.width / 2, moved.x + moved.width];
+  const ys = [moved.y, moved.y + moved.height / 2, moved.y + moved.height];
+  const guides = [
+    ...(snappedX ? guidesAt(index.x, xs, moved.y, moved.y + moved.height, true) : []),
+    ...(snappedY ? guidesAt(index.y, ys, moved.x, moved.x + moved.width, false) : []),
+  ];
+  return { dx: snappedX ? dx : 0, dy: snappedY ? dy : 0, guides };
+}
+
+const bypassSnap = (event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean }) => event.metaKey || event.ctrlKey || event.altKey;
+
+function SnapGuides({ path }: { path: RefObject<SVGPathElement | null> }) {
+  return <ViewportPortal>
+    <svg className="canvas-guides" aria-hidden="true"><path ref={path} /></svg>
+  </ViewportPortal>;
+}
+
+type Frame = { x: number; y: number; width: number; height: number; nodes: number; dragging: boolean };
+const sameFrame = (a: Frame | null, b: Frame | null) => a === b || (!!a && !!b && a.x === b.x && a.y === b.y
+  && a.width === b.width && a.height === b.height && a.nodes === b.nodes && a.dragging === b.dragging);
+
+/** One bounding box for a multi-selection, with align and distribute actions. */
+function SelectionFrame({ arrange, tools, onExport }: { arrange(mode: Arrange): void; tools: boolean; onExport(mode: 'download' | 'copy'): void }) {
+  const store = useStoreApi<CanvasNode, CanvasEdge>();
+  const frame = useStore(state => {
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, nodes = 0, count = 0, dragging = false;
+    const include = (rect: Rect) => {
+      left = Math.min(left, rect.x); top = Math.min(top, rect.y);
+      right = Math.max(right, rect.x + rect.width); bottom = Math.max(bottom, rect.y + rect.height);
+    };
+    for (const node of state.nodes) {
+      if (!node.selected || node.type !== 'diagram') continue;
+      const at = state.nodeLookup.get(node.id)?.internals.positionAbsolute ?? node.position;
+      include(nodeRect({ ...(node as CanvasNode).data.node, x: at.x, y: at.y }));
+      nodes++;
+      count++;
+      dragging ||= !!node.dragging;
+    }
+    for (const edge of state.edges) {
+      if (!edge.selected) continue;
+      count++;
+      for (const end of [edge.source, edge.target]) {
+        const internal = state.nodeLookup.get(end);
+        if (internal?.type === 'edge-anchor') include({ ...internal.internals.positionAbsolute, width: 1, height: 1 });
+      }
+    }
+    return count > 1 && Number.isFinite(left) ? { x: left, y: top, width: right - left, height: bottom - top, nodes, dragging } : null;
+  }, sameFrame);
+  const [x, y, zoom] = useStore(state => state.transform);
+  if (!frame) return null;
+  const pad = 6;
+  return <>
+    <div className="canvas-selection-frame" aria-hidden="true" style={{
+      left: frame.x * zoom + x - pad, top: frame.y * zoom + y - pad, width: frame.width * zoom + pad * 2, height: frame.height * zoom + pad * 2,
+    }} />
+    {tools && frame.nodes > 1 && !frame.dragging && <CanvasToolbar rect={frame} label="对齐与分布" className="is-multi"
+      reserve={{ top: pad + 2, bottom: pad + 2, side: pad + 2 }}
+      avoid={near => {
+        const state = store.getState();
+        return sceneObstacles(state, new Set(state.nodes.filter(node => node.selected).map(node => node.id)), near);
+      }}>
+      <IconButton label="左对齐" onClick={() => arrange('left')}><AlignStartVertical size={16} /></IconButton>
+      <IconButton label="水平居中" onClick={() => arrange('center')}><AlignCenterVertical size={16} /></IconButton>
+      <IconButton label="右对齐" onClick={() => arrange('right')}><AlignEndVertical size={16} /></IconButton>
+      <span className="canvas-separator" />
+      <IconButton label="顶部对齐" onClick={() => arrange('top')}><AlignStartHorizontal size={16} /></IconButton>
+      <IconButton label="垂直居中" onClick={() => arrange('middle')}><AlignCenterHorizontal size={16} /></IconButton>
+      <IconButton label="底部对齐" onClick={() => arrange('bottom')}><AlignEndHorizontal size={16} /></IconButton>
+      <span className="canvas-separator" />
+      <IconButton label="水平等距分布" disabled={frame.nodes < 3} onClick={() => arrange('spreadX')}><AlignHorizontalDistributeCenter size={16} /></IconButton>
+      <IconButton label="垂直等距分布" disabled={frame.nodes < 3} onClick={() => arrange('spreadY')}><AlignVerticalDistributeCenter size={16} /></IconButton>
+      <span className="canvas-separator" />
+      <Menu.Root>
+        <Menu.Trigger asChild><IconButton label="导出所选为图片"><Download size={16} /></IconButton></Menu.Trigger>
+        <MenuContent align="end">
+          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download')}>下载为图片</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy')}>复制图片到粘贴板</MenuItem>
+        </MenuContent>
+      </Menu.Root>
+    </CanvasToolbar>}
+  </>;
+}
+
+const sameData = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
+
+function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage }: GraphProps) {
   const mind = initial.kind === 'mind';
   const board = initial.kind === 'board';
   const tools = mind ? [] : board ? boardTools : flowTools;
@@ -216,6 +398,13 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   const [contextOpen, setContextOpen] = useState(false);
   const [space, setSpace] = useState(false);
   const spaceHeld = useRef(false);
+  const [rightPan, setRightPan] = useState(false);
+  const rightPanGesture = useRef<{
+    id: number; origin: Point; start: { x: number; y: number; zoom: number }; moved: boolean; target: Element | null;
+  } | null>(null);
+  const allowContext = useRef(false);
+  const suppressContextUntil = useRef(0);
+  const panning = space || rightPan;
   const topicDrag = useRef<TopicDrag | null>(null);
   const dropHighlight = useRef<HTMLElement | null>(null);
   const [adjusting, setAdjusting] = useState(false);
@@ -223,8 +412,78 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   const [grid, setGrid] = useState(() => localStorage.getItem('nolora.canvas.grid') === 'on');
   const [quickCreate, setQuickCreate] = useState(() => localStorage.getItem('nolora.canvas.quick') !== 'off');
   const [feedback, setFeedback] = useState('');
+  const [feedbackText, setFeedbackText] = useState('');
   const cullNodes = useStore(state => state.nodes.length > 100);
   const noteAppearance = { size: stickyNoteSize, style: { fill: noteColor } };
+  const [sole, setSole] = useState<string | null>(null);
+  const [summary, setSummary] = useState(() => summarize(initial));
+  const [outline, setOutline] = useState(false);
+  const outlinePresence = usePresence(outline && mind, 170);
+  const feedbackPresence = usePresence(!!feedback, 140);
+  const outlineOpen = useRef(false);
+  outlineOpen.current = outline;
+  const [outlineFocus, setOutlineFocus] = useState<string | null>(null);
+  const [relatingFrom, setRelatingFrom] = useState<string | null>(null);
+  const relatingRef = useRef<string | null>(null);
+  relatingRef.current = relatingFrom;
+  const [mindSearchOpen, setMindSearchOpen] = useState(false);
+  const [mindQuery, setMindQuery] = useState('');
+  const [mindMatchIndex, setMindMatchIndex] = useState(0);
+  const mindSearchInput = useRef<HTMLInputElement>(null);
+  const [revision, setRevision] = useState(0);
+  const guidePath = useRef<SVGPathElement>(null);
+  const relatingPreview = useRef<SVGPathElement>(null);
+  const relatingFrame = useRef(0);
+  const dragSnap = useRef<{ index: SnapIndex; ids: Set<string>; offset: Point } | null>(null);
+  const zoomTarget = useRef<{ value: number; until: number } | null>(null);
+  const topicFrame = useRef(0);
+  const topicPending = useRef<{ point?: Point; position: Point } | null>(null);
+  const layoutAnim = useRef(0);
+  const freshNodes = useRef<Set<string>>(new Set());
+  const freshTimer = useRef<number | undefined>(undefined);
+  const measureHud = useRef<HTMLDivElement>(null);
+  const exportRef = useRef<(mode: 'download' | 'copy', scope: 'all' | 'selection') => void>(() => {});
+  const mindMatches = useMemo(() => {
+    const term = mindQuery.trim().toLowerCase();
+    if (!term || !mind) return [];
+    return graph.current.nodes
+      .filter(node => isTopic(graph.current, node))
+      .filter(node => [node.label, ...(node.topic?.tags ?? []), node.topic?.note ?? '']
+        .some(field => field.toLowerCase().includes(term)))
+      .map(node => node.id);
+    // Re-evaluate whenever revision or graph query changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mind, mindQuery, revision, mindSearchOpen]);
+  const canvasState = useMemo(() => ({
+    sole,
+    active: tool === 'select' && !panning,
+    outline: outline && mind,
+    searchMatches: mind && mindSearchOpen && mindQuery.trim() ? new Set(mindMatches) : null,
+    relatingFrom,
+    onExport: (mode: 'download' | 'copy', scope: 'all' | 'selection') => exportRef.current(mode, scope),
+  }), [sole, tool, panning, outline, mind, mindSearchOpen, mindQuery, mindMatches, relatingFrom]);
+
+  function summarize(block: GraphBlock) {
+    if (!block.nodes.length && !block.edges.length) return 'empty';
+    return block.kind === 'mind' && block.nodes.length <= 1 ? 'lonely' : 'busy';
+  }
+
+  function drawGuides(guides: Guide[]) {
+    const path = guidePath.current;
+    if (!path) return;
+    if (!guides.length) path.removeAttribute('d');
+    else path.setAttribute('d', guides.map(line => 'M' + line.x1 + ' ' + line.y1 + 'L' + line.x2 + ' ' + line.y2).join(''));
+  }
+
+  function primeActions(kind: Edit['kind'], id: string): LabelActions {
+    return {
+      primed: true, change() {}, finish() {},
+      begin(text: string) {
+        startLabel({ kind, id, label: text });
+        if (text) publishGraph(graph.current);
+      },
+    };
+  }
 
   function labelActions(kind: Edit['kind'], id: string) {
     if (editing.current?.kind !== kind || editing.current.id !== id) return undefined;
@@ -234,19 +493,25 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     };
   }
 
-  function nodeView(node: LayoutNode, selected = false): CanvasNode {
+  function nodeView(node: LayoutNode, selected = false, linked = flow.getNode(node.id)?.data.linked ?? ''): CanvasNode {
     const size = nodeSize(node);
     const label = labelActions('node', node.id);
     return { id: node.id, type: 'diagram', position: { x: node.x, y: node.y }, style: size, selected,
       width: size.width, height: size.height, initialWidth: size.width, initialHeight: size.height, handles: modelHandles(node),
+      // Known up front, so React Flow never sees an unmeasured node mid-drag (warning 015).
+      measured: { width: size.width, height: size.height },
       ariaLabel: node.label || (node.topicView ? '新主题' : nodeShapeName(node.shape)),
       data: {
         node, loadImage, label: node.topicView && label ? { ...label, insert: action => addTopic(node.id, action) } : label,
-        editable: !mind, controls: !mind && !node.topicView,
+        editable: !mind, controls: !mind && !node.topicView, fresh: freshNodes.current.has(node.id) || undefined,
+        prime: primeActions('node', node.id), linked,
+        ...(!mind && !node.topicView && isGraphShape(node.shape) ? { quickAdd: (port: Port) => quickAdd(node.id, port) } : {}),
         ...(node.topicView ? { topic: {
           insert: (action: TopicAction) => addTopic(node.id, action),
           fold: () => toggleTopic(node.id),
-          layout: () => switchTopicLayout(node.id),
+          structure: (layout: MindLayout) => switchTopicLayout(node.id, layout),
+          patch: (change: Partial<MindTopic>) => patchTopic(node.id, change),
+          relate: () => startRelating(node.id),
         } } : {}),
         change: change => changeNode(node.id, change),
         edit: () => startText(node),
@@ -260,7 +525,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   function anchorView(point: Point, id: string): CanvasNode {
     const anchor: GraphNode = { ...point, id, shape: 'text', label: '' };
     return { ...nodeView(anchor), type: 'edge-anchor', position: { x: point.x - .5, y: point.y - .5 },
-      className: 'diagram-anchor-node', width: 1, height: 1, initialWidth: 1, initialHeight: 1,
+      className: 'diagram-anchor-node', width: 1, height: 1, initialWidth: 1, initialHeight: 1, measured: { width: 1, height: 1 },
       handles: [freeHandle], style: { width: 1, height: 1, pointerEvents: 'none' }, selectable: false, focusable: false, draggable: false };
   }
 
@@ -276,11 +541,11 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       reconnectable: !mind && !draft && !structural, selectable: !draft && !structural, focusable: !draft && !structural,
       ariaLabel: edge.label || '连线',
       data: {
-        edge, kind: initial.kind, controls: !mind && !structural, draft, label: labelActions('edge', id),
+        edge, kind: initial.kind, controls: !structural, draft, label: labelActions('edge', id), prime: primeActions('edge', id),
         change: change => changeEdge(id, change),
         edit: () => startEdgeText(id),
         remove: () => removeElements(new Set(), new Set([id])),
-        bend: (event, at) => adjustBend(event, edge, at),
+        bend: (event, at, direct) => adjustBend(event, edge, at, direct),
       },
     };
   }
@@ -288,16 +553,27 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   function scene(next: GraphBlock, nodes: Set<string>, edges: Set<string>, draft?: GraphEdge,
     previousNodes = new Map<string, CanvasNode>(), previousEdges = new Map<string, CanvasEdge>()) {
     const projected = layoutGraph(next);
+    const links = draft ? [...projected.edges, draft] : projected.edges;
+    // Ports that already carry a connector don't offer a quick-add arrow.
+    const linked = new Map<string, string>();
+    const use = (end: GraphEdge['source'], port: Port) => {
+      if (typeof end === 'string') linked.set(end, (linked.get(end) ?? '') + port + ' ');
+    };
+    for (const edge of links) {
+      use(edge.source, edge.sourcePort ?? 'right');
+      use(edge.target, edge.targetPort ?? 'left');
+    }
     const items = projected.nodes.map(node => {
       const previous = previousNodes.get(node.id);
       const selected = nodes.has(node.id);
       const label = editing.current?.kind === 'node' && editing.current.id === node.id;
-      if (previous?.data.node === node && !!previous.data.label === label) {
+      const ports = linked.get(node.id) ?? '';
+      if (previous?.type === 'diagram' && sameData(previous.data.node, node) && !!previous.data.label === label
+        && previous.data.linked === ports) {
         return !!previous.selected === selected ? previous : { ...previous, selected };
       }
-      return nodeView(node, selected);
+      return nodeView(node, selected, ports);
     });
-    const links = draft ? [...projected.edges, draft] : projected.edges;
     function anchor(point: Point, id: string) {
       const before = previousNodes.get(id);
       return before?.data.node.x === point.x && before.data.node.y === point.y ? before : anchorView(point, id);
@@ -310,7 +586,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     return { nodes: items, edges: links.map(edge => {
       const id = graphEdgeId(edge), previous = previousEdges.get(id), selected = edges.has(id);
       const label = editing.current?.kind === 'edge' && editing.current.id === id;
-      if (previous?.data?.edge === edge && !!previous.data.label === label && previous.data.draft === (edge === draft)) {
+      if (previous?.data && sameData(previous.data.edge, edge) && !!previous.data.label === label && previous.data.draft === (edge === draft)) {
         return !!previous.selected === selected ? previous : { ...previous, selected };
       }
       return edgeView(edge, selected, edge === draft);
@@ -326,12 +602,87 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     };
   }
 
+  function cancelLayoutAnim() {
+    cancelAnimationFrame(layoutAnim.current);
+    layoutAnim.current = 0;
+  }
+
+  function markFresh(ids: string[]) {
+    window.clearTimeout(freshTimer.current);
+    freshNodes.current = new Set(ids);
+    if (!ids.length) return;
+    freshTimer.current = window.setTimeout(() => { freshNodes.current.clear(); }, 220);
+  }
+
   function replaceScene(next: GraphBlock, selected?: { node?: string; edge?: string }, draft?: GraphEdge) {
+    cancelLayoutAnim();
     const before = selected ? { nodes: new Set(selected.node ? [selected.node] : []), edges: new Set(selected.edge ? [selected.edge] : []) } : selectionIds();
     const current = scene(next, before.nodes, before.edges, draft,
       new Map(flow.getNodes().map(node => [node.id, node])), new Map(flow.getEdges().map(edge => [edge.id, edge])));
     flow.setNodes(current.nodes);
     flow.setEdges(current.edges);
+  }
+
+  function animateScene(next: GraphBlock, selected?: { node?: string; edge?: string }, duration = 200) {
+    cancelLayoutAnim();
+    const currentNodes = flow.getNodes();
+    const fromPos = new Map(currentNodes.map(node => [node.id, { ...node.position }]));
+    const before = selected ? { nodes: new Set(selected.node ? [selected.node] : []), edges: new Set(selected.edge ? [selected.edge] : []) } : selectionIds();
+    const target = scene(next, before.nodes, before.edges, undefined,
+      new Map(currentNodes.map(node => [node.id, node])), new Map(flow.getEdges().map(edge => [edge.id, edge])));
+    if (prefersReducedMotion() || duration <= 0 || target.nodes.length > 80 || fromPos.size === 0) {
+      flow.setNodes(target.nodes);
+      flow.setEdges(target.edges);
+      return;
+    }
+    const parentOf = new Map<string, string>();
+    for (const [id, edge] of topicTree(next).incoming) parentOf.set(id, edge.source);
+    const starts = new Map<string, Point>();
+    let hasMovement = false;
+    for (const node of target.nodes) {
+      let start = fromPos.get(node.id);
+      if (!start) {
+        let ancestor = parentOf.get(node.id);
+        while (ancestor && !fromPos.has(ancestor)) ancestor = parentOf.get(ancestor);
+        if (ancestor) start = fromPos.get(ancestor);
+        else if (parentOf.has(node.id)) {
+          const parentNode = target.nodes.find(entry => entry.id === parentOf.get(node.id));
+          if (parentNode) start = parentNode.position;
+        }
+      }
+      if (start && (Math.abs(start.x - node.position.x) > 0.5 || Math.abs(start.y - node.position.y) > 0.5)) {
+        starts.set(node.id, start);
+        hasMovement = true;
+      }
+    }
+    if (!hasMovement) {
+      flow.setNodes(target.nodes);
+      flow.setEdges(target.edges);
+      return;
+    }
+    flow.setEdges(target.edges);
+    const startedAt = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - startedAt) / duration);
+      const eased = 1 - Math.pow(1 - t, 3);
+      if (t >= 1) {
+        layoutAnim.current = 0;
+        flow.setNodes(target.nodes);
+        return;
+      }
+      flow.setNodes(target.nodes.map(node => {
+        const from = starts.get(node.id);
+        return from ? {
+          ...node,
+          position: {
+            x: from.x + (node.position.x - from.x) * eased,
+            y: from.y + (node.position.y - from.y) * eased,
+          },
+        } : node;
+      }));
+      layoutAnim.current = requestAnimationFrame(step);
+    };
+    layoutAnim.current = requestAnimationFrame(step);
   }
 
   function publishGraph(next: GraphBlock) {
@@ -346,11 +697,20 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     setCanUndo(true);
     setCanRedo(false);
     graph.current = next;
+    noteGraph(next);
   }
 
-  function commit(next: GraphBlock, redraw = true, selected?: { node?: string; edge?: string }) {
+  function noteGraph(next: GraphBlock) {
+    setSummary(summarize(next));
+    if (outlineOpen.current || mind) setRevision(value => value + 1);
+  }
+
+  function commit(next: GraphBlock, redraw = true, selected?: { node?: string; edge?: string }, animate = false) {
     remember(next);
-    if (redraw) replaceScene(next, selected);
+    if (redraw) {
+      if (animate) animateScene(next, selected);
+      else replaceScene(next, selected);
+    }
     publishGraph(next);
   }
 
@@ -364,7 +724,9 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     editing.current = null;
     source.current = null;
     graph.current = next;
-    replaceScene(next);
+    noteGraph(next);
+    if (mind || next.nodes.length <= 80) animateScene(next, undefined, 180);
+    else replaceScene(next);
     onChange(next);
   }
 
@@ -408,6 +770,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   }
 
   function choose(next: Tool) {
+    cancelLayoutAnim();
     cancelPlacement();
     setPicker(null);
     source.current = null;
@@ -453,7 +816,8 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     node.x -= width / 2;
     node.y -= height / 2;
     choose('select');
-    if (shape === 'text' || shape === 'note') editing.current = { kind: 'node', id: node.id, label: node.label };
+    if (shape !== 'image') editing.current = { kind: 'node', id: node.id, label: node.label };
+    markFresh([node.id]);
     commit({ ...current, nodes: [...current.nodes, node] }, true, { node: node.id });
   }
 
@@ -462,7 +826,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   }
 
   function movePlacement(event: ReactPointerEvent<HTMLDivElement>) {
-    if (spaceHeld.current) return;
+    if (spaceHeld.current || rightPanGesture.current) return;
     if (!isShapeTool(tool) && !isLineTool(tool)) return;
     if (gesture.current ? gesture.current.id !== event.pointerId : !isCanvasTarget(event.target)) {
       if (!gesture.current) hidePlacement();
@@ -494,12 +858,61 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     });
   }
 
+  function moveRightPan(event: ReactPointerEvent<HTMLDivElement>) {
+    const pan = rightPanGesture.current;
+    if (!pan || pan.id !== event.pointerId) return;
+    const dx = event.clientX - pan.origin.x, dy = event.clientY - pan.origin.y;
+    if (!pan.moved && Math.hypot(dx, dy) >= 4) pan.moved = true;
+    if (pan.moved) {
+      void flow.setViewport({ x: pan.start.x + dx, y: pan.start.y + dy, zoom: pan.start.zoom }, { duration: 0 });
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
+  function endRightPan(event?: ReactPointerEvent<HTMLDivElement>, allowMenu = false) {
+    const pan = rightPanGesture.current;
+    if (!pan || (event && event.pointerId !== pan.id)) return;
+    rightPanGesture.current = null;
+    setRightPan(false);
+    if (canvas.current?.hasPointerCapture(pan.id)) canvas.current.releasePointerCapture(pan.id);
+    suppressContextUntil.current = performance.now() + 80;
+    if (allowMenu && !pan.moved && event && pan.target && canvas.current?.contains(pan.target)) {
+      allowContext.current = true;
+      try {
+        pan.target.dispatchEvent(new MouseEvent('contextmenu', {
+          bubbles: true, cancelable: true, view: window,
+          clientX: event.clientX, clientY: event.clientY, button: 2,
+        }));
+      } finally {
+        allowContext.current = false;
+      }
+    }
+  }
+
   function startPlacement(event: ReactPointerEvent<HTMLDivElement>) {
+    if (event.button === 2 && event.isPrimary && isCanvasTarget(event.target)
+      && !(event.target instanceof Element && event.target.closest('input,textarea,.canvas-dock,.canvas-object-tools,.canvas-outline'))) {
+      event.preventDefault();
+      event.stopPropagation();
+      cancelLayoutAnim();
+      hidePlacement();
+      rightPanGesture.current = {
+        id: event.pointerId,
+        origin: { x: event.clientX, y: event.clientY },
+        start: flow.getViewport(),
+        moved: false,
+        target: event.target instanceof Element ? event.target : null,
+      };
+      setRightPan(true);
+      event.currentTarget.setPointerCapture(event.pointerId);
+      return;
+    }
     if (event.button !== 0) return;
     const focused = document.activeElement;
     if ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement)
       && canvas.current?.contains(focused) && focused !== event.target) focused.blur();
-    if (spaceHeld.current || !event.isPrimary || !isCanvasTarget(event.target)) return;
+    if (spaceHeld.current || rightPanGesture.current || !event.isPrimary || !isCanvasTarget(event.target)) return;
     const drawLine = isLineTool(tool) && event.target instanceof Element && !!event.target.closest('.react-flow__pane');
     if (!isShapeTool(tool) && !drawLine) return;
     event.preventDefault();
@@ -511,6 +924,10 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   }
 
   function finishPlacement(event: ReactPointerEvent<HTMLDivElement>) {
+    if (rightPanGesture.current?.id === event.pointerId) {
+      endRightPan(event, true);
+      return;
+    }
     const drawing = gesture.current;
     if (!drawing || drawing.id !== event.pointerId) return;
     const at = { x: event.clientX, y: event.clientY };
@@ -554,7 +971,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     if (!result) return;
     choose('select');
     if (label === undefined) editing.current = { kind: 'node', id: result.id, label: root?.label ?? '' };
-    commit(result.next, true, { node: result.id });
+    commit(result.next, true, { node: result.id }, true);
     keepTopicInView(result.id, result.next);
   }
 
@@ -563,14 +980,136 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     const node = tree.topics.get(id);
     if (!node || !tree.children.get(id)?.length) return;
     commit({ ...current, nodes: current.nodes.map(entry => entry.id === id
-      ? { ...entry, topic: { ...entry.topic, collapsed: !entry.topic?.collapsed } } : entry) }, true, { node: id });
+      ? { ...entry, topic: { ...entry.topic, collapsed: !entry.topic?.collapsed } } : entry) }, true, { node: id }, true);
   }
 
-  function switchTopicLayout(id: string) {
+  function switchTopicLayout(id: string, layout: MindLayout | undefined) {
     const current = graph.current;
     const node = current.nodes.find(entry => entry.id === id);
-    if (!node || topicTree(current).incoming.has(id)) return;
-    changeNode(id, { topic: { ...node.topic, layout: topicLayout(node) === 'right' ? 'both' : 'right' } });
+    if (!node || node.topic?.layout === layout) return;
+    const nextTopic = { ...node.topic, layout } as Record<string, unknown>;
+    if (layout === undefined) delete nextTopic.layout;
+    const next = {
+      ...current,
+      nodes: current.nodes.map(entry => entry.id === id ? { ...entry, topic: nextTopic as MindTopic } : entry),
+    };
+    commit(next, true, { node: id }, true);
+    requestAnimationFrame(() => keepTopicInView(id, next));
+  }
+
+  function patchTopic(id: string, change: Partial<MindTopic>) {
+    const current = graph.current;
+    if (!current.nodes.some(entry => entry.id === id)) return;
+    const next = {
+      ...current,
+      nodes: current.nodes.map(entry => {
+        if (entry.id !== id) return entry;
+        const merged = { ...entry.topic, ...change } as Record<string, unknown>;
+        for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
+        return { ...entry, topic: merged as MindTopic };
+      }),
+    };
+    commit(next, true, { node: id }, true);
+  }
+
+  function clearRelating() {
+    cancelAnimationFrame(relatingFrame.current);
+    relatingPreview.current?.removeAttribute('d');
+    setRelatingFrom(null);
+  }
+
+  function startRelating(id: string) {
+    choose('select');
+    setRelatingFrom(id);
+    setFeedback('点击目标主题以创建关联，按 Esc 取消');
+  }
+
+  function moveRelatingPreview(event: ReactPointerEvent<HTMLDivElement>) {
+    const fromId = relatingRef.current;
+    if (!fromId || !canvas.current) return;
+    const client = { x: event.clientX, y: event.clientY };
+    cancelAnimationFrame(relatingFrame.current);
+    relatingFrame.current = requestAnimationFrame(() => {
+      const pathEl = relatingPreview.current;
+      const src = flow.getNode(fromId);
+      if (!pathEl || !src) return;
+      const a = nodeCenter({ ...src.data.node, x: src.position.x, y: src.position.y });
+      const b = flow.screenToFlowPosition(client);
+      const midX = (a.x + b.x) / 2;
+      const midY = (a.y + b.y) / 2 - Math.min(72, Math.hypot(b.x - a.x, b.y - a.y) * 0.22);
+      pathEl.setAttribute('d', `M ${a.x} ${a.y} Q ${midX} ${midY} ${b.x} ${b.y}`);
+    });
+  }
+
+  function completeRelating(targetId: string) {
+    const fromId = relatingRef.current;
+    clearRelating();
+    if (!fromId || fromId === targetId) return;
+    const current = graph.current;
+    const bend = autoRelationBend(current, fromId, targetId);
+    const edge: GraphEdge = {
+      id: crypto.randomUUID(),
+      source: fromId,
+      target: targetId,
+      branch: false,
+      route: 'curve',
+      arrows: 'end',
+      ...(bend ? { bend } : undefined),
+      style: { dashed: true, weight: 1.65 },
+      label: '关联',
+    };
+    const next = { ...current, edges: [...current.edges, edge] };
+    commit(next, true, { edge: edge.id });
+    setFeedback('已创建主题关联');
+  }
+
+  function reorderTopic(id: string, direction: 'up' | 'down' | 'left' | 'right') {
+    const next = topicVisualReorder(graph.current, id, direction);
+    if (!next) return;
+    commit(next, true, { node: id }, true);
+  }
+
+  function applyFoldDepth(maxDepth: number | null) {
+    const next = setFoldDepth(graph.current, maxDepth);
+    if (next === graph.current) return;
+    commit(next, true, undefined, true);
+  }
+
+  function openMindSearch() {
+    setMindSearchOpen(true);
+    requestAnimationFrame(() => {
+      mindSearchInput.current?.focus();
+      mindSearchInput.current?.select();
+    });
+  }
+
+  function focusSearchMatch(id: string) {
+    const current = graph.current;
+    const tree = topicTree(current);
+    const toExpand = new Set<string>();
+    let parent = tree.incoming.get(id)?.source;
+    while (parent) {
+      if (tree.topics.get(parent)?.topic?.collapsed) toExpand.add(parent);
+      parent = tree.incoming.get(parent)?.source;
+    }
+    let targetGraph = current;
+    if (toExpand.size) {
+      targetGraph = {
+        ...current,
+        nodes: current.nodes.map(node => toExpand.has(node.id) ? { ...node, topic: { ...node.topic, collapsed: false } } : node),
+      };
+      commit(targetGraph, true, { node: id }, true);
+    } else {
+      selectOnly({ node: id });
+    }
+    keepTopicInView(id, targetGraph);
+  }
+
+  function stepSearchMatch(delta: number) {
+    if (!mindMatches.length) return;
+    const nextIndex = (mindMatchIndex + delta + mindMatches.length) % mindMatches.length;
+    setMindMatchIndex(nextIndex);
+    focusSearchMatch(mindMatches[nextIndex]);
   }
 
   function removeElements(removed: Set<string>, edges: Set<string>) {
@@ -578,7 +1117,9 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     if (!removed.size && !edges.size) return;
     const requested = [...removed];
     const tree = topicTree(current);
+    let hasTopic = mind;
     for (const id of requested) if (tree.topics.has(id)) {
+      hasTopic = true;
       for (const descendant of topicFamily(tree.children, id)) removed.add(descendant);
     }
     const parent = requested.length === 1 ? tree.incoming.get(requested[0])?.source : undefined;
@@ -586,7 +1127,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     commit({ ...current, nodes: current.nodes.filter(node => !removed.has(node.id)),
       edges: current.edges.filter(edge => !(typeof edge.source === 'string' && removed.has(edge.source))
         && !(typeof edge.target === 'string' && removed.has(edge.target)) && !edges.has(graphEdgeId(edge))) },
-      true, parent && !removed.has(parent) ? { node: parent } : undefined);
+      true, parent && !removed.has(parent) ? { node: parent } : undefined, hasTopic);
   }
 
   function deleteSelected() {
@@ -619,35 +1160,46 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     commit({ ...current, nodes });
   }
 
-  function adjust<T>(event: ReactPointerEvent<HTMLButtonElement>, make: (at: Point, shift: boolean) => T,
-    preview: (next: T) => void, finish: (next: T | null) => void) {
+  function adjust<T>(event: ReactPointerEvent<Element>, make: (at: Point, event: PointerEvent) => T,
+    preview: (next: T) => void, finish: (next: T | null) => void,
+    options?: { threshold?: number; onTap?: () => void }) {
     if (event.button !== 0 || adjustment.current) return;
+    cancelLayoutAnim();
     event.preventDefault();
     event.stopPropagation();
-    const control: HTMLButtonElement = event.currentTarget;
+    const control: Element = event.currentTarget;
     const id = event.pointerId;
     const origin = { x: event.clientX, y: event.clientY };
+    const threshold = options?.threshold ?? 2;
     const abort = new AbortController();
     adjustment.current = abort;
     let frame = 0;
+    let dragged = false;
     setAdjusting(true);
     control.setPointerCapture(id);
-    const value = (next: PointerEvent) => make({ x: next.clientX - origin.x, y: next.clientY - origin.y }, next.shiftKey);
+    const value = (next: PointerEvent) => make({ x: next.clientX - origin.x, y: next.clientY - origin.y }, next);
     const ended = (next: T | null) => {
       abort.abort();
       adjustment.current = null;
       if (control.hasPointerCapture(id)) control.releasePointerCapture(id);
+      if (measureHud.current) measureHud.current.hidden = true;
       setAdjusting(false);
       finish(next);
     };
     control.addEventListener('pointermove', next => {
-      if (next.pointerId !== id) return;
+      if (!(next instanceof PointerEvent) || next.pointerId !== id) return;
+      if (!dragged) {
+        if (Math.hypot(next.clientX - origin.x, next.clientY - origin.y) < threshold) return;
+        dragged = true;
+      }
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => preview(value(next)));
     }, { signal: abort.signal });
     control.addEventListener('pointerup', next => {
-      if (next.pointerId !== id) return;
-      ended(Math.hypot(next.clientX - origin.x, next.clientY - origin.y) >= 2 ? value(next) : null);
+      if (!(next instanceof PointerEvent) || next.pointerId !== id) return;
+      const accept = dragged || Math.hypot(next.clientX - origin.x, next.clientY - origin.y) >= threshold;
+      if (!accept && options?.onTap) options.onTap();
+      ended(accept ? value(next) : null);
     }, { signal: abort.signal });
     control.addEventListener('lostpointercapture', () => ended(null), { signal: abort.signal });
     window.addEventListener('keydown', key => {
@@ -660,30 +1212,136 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   }
 
   function adjustNode(event: ReactPointerEvent<HTMLButtonElement>, entry: GraphNode, corner: Point | 'rotate') {
-    const node = graph.current.nodes.find(node => node.id === entry.id);
-    if (!node) return;
+    const stored = graph.current.nodes.find(node => node.id === entry.id);
+    if (!stored) return;
+    // Start from what is on screen (a label may have grown the shape) so the handles don't jump.
+    const node: GraphNode = { ...stored, x: entry.x, y: entry.y, ...(entry.size ? { size: entry.size } : {}) };
     const zoom = flow.getZoom(), center = flow.flowToScreenPosition(nodeCenter(node));
     const start = { x: event.clientX, y: event.clientY };
     const angle = angleFrom(center, start);
-    adjust(event, (delta, shift) => {
-      if (corner !== 'rotate') return resizeNode(node, corner, { x: delta.x / zoom, y: delta.y / zoom }, shift);
+    const ratioLocked = node.shape === 'circle' || node.shape === 'connector';
+    const index = corner !== 'rotate' && !node.rotation && !ratioLocked ? snapIndex(flow.getNodes(), new Set([node.id])) : null;
+    adjust(event, (delta, pointer) => {
+      if (corner !== 'rotate') {
+        const resized = resizeNode(node, corner, { x: delta.x / zoom, y: delta.y / zoom }, pointer.shiftKey);
+        if (!index || pointer.shiftKey || bypassSnap(pointer) || !resized.size) { drawGuides([]); return resized; }
+        // Snap the dragged edges to other shapes' edges and centres.
+        const limit = 6 / zoom;
+        let { x, y } = resized, { width, height } = resized.size;
+        const edgeX = corner.x > 0 ? x + width : x, edgeY = corner.y > 0 ? y + height : y;
+        const hitX = nearestLine(index.x, edgeX, limit), hitY = nearestLine(index.y, edgeY, limit);
+        const guides: Guide[] = [];
+        if (hitX) {
+          const d = hitX.value - edgeX;
+          if (corner.x > 0) width += d; else { x += d; width -= d; }
+          guides.push({ x1: hitX.value, y1: Math.min(hitX.from, y) - 8, x2: hitX.value, y2: Math.max(hitX.to, y + height) + 8 });
+        }
+        if (hitY) {
+          const d = hitY.value - edgeY;
+          if (corner.y > 0) height += d; else { y += d; height -= d; }
+          guides.push({ x1: Math.min(hitY.from, x) - 8, y1: hitY.value, x2: Math.max(hitY.to, x + width) + 8, y2: hitY.value });
+        }
+        drawGuides(guides);
+        return width >= 24 && height >= 24 ? { ...resized, x, y, size: { width, height } } : resized;
+      }
       const next = (node.rotation ?? 0) + angleFrom(center, { x: start.x + delta.x, y: start.y + delta.y }) - angle;
-      const snapped = shift ? Math.round(next / 15) * 15 : Math.round(next);
+      const snapped = pointer.shiftKey ? Math.round(next / 15) * 15 : Math.round(next);
       return { ...node, rotation: (snapped % 360 + 360) % 360 };
-    }, next => flow.updateNode(node.id, nodeView(next, true)), next => {
+    }, next => {
+      flow.updateNode(node.id, nodeView(next, true));
+      const hud = measureHud.current, surface = canvas.current;
+      if (hud && surface) {
+        const size = nodeSize(next);
+        const text = corner === 'rotate' ? (next.rotation ?? 0) + '°' : Math.round(size.width) + ' × ' + Math.round(size.height);
+        const anchor = flow.flowToScreenPosition({ x: next.x + size.width / 2, y: next.y + size.height });
+        const box = surface.getBoundingClientRect();
+        const left = Math.max(48, Math.min(box.width - 48, anchor.x - box.left));
+        const top = Math.max(16, Math.min(box.height - 34, anchor.y - box.top + 12));
+        hud.textContent = text;
+        hud.style.transform = `translate3d(${Math.round(left)}px, ${Math.round(top)}px, 0) translateX(-50%)`;
+        hud.hidden = false;
+      }
+    }, next => {
+      drawGuides([]);
       if (next) changeNode(node.id, next);
       else flow.updateNode(node.id, nodeView(node, true));
     });
   }
 
-  function adjustBend(event: ReactPointerEvent<HTMLButtonElement>, edge: GraphEdge, at: Point) {
+  function adjustBend(event: ReactPointerEvent<Element>, edge: GraphEdge, at: Point, direct = false) {
     const zoom = flow.getZoom(), id = graphEdgeId(edge);
-    adjust(event, delta => ({ x: at.x + delta.x / zoom, y: at.y + delta.y / zoom }),
-      bend => flow.updateEdge(id, edgeView({ ...edge, bend }, true)),
+    const latest = graph.current.edges.find(item => graphEdgeId(item) === id) ?? edge;
+    const base = { x: Math.round(at.x), y: Math.round(at.y) };
+    if (direct && !selectionIds().edges.has(id)) selectOnly({ edge: id });
+    adjust(event, delta => ({ x: Math.round(base.x + delta.x / zoom), y: Math.round(base.y + delta.y / zoom) }),
+      bend => flow.updateEdge(id, edgeView({ ...latest, bend }, true)),
       bend => {
         if (bend) changeEdge(id, { bend });
-        else flow.updateEdge(id, edgeView(edge, true));
-      });
+        else flow.updateEdge(id, edgeView(latest, selectionIds().edges.has(id)));
+      },
+      direct ? { threshold: 4, onTap: () => selectOnly({ edge: id }) } : undefined);
+  }
+
+  /** Creates the next shape on one side of `id`, connected to it, and starts editing its label. */
+  function quickAdd(id: string, port: Port) {
+    const current = graph.current;
+    const from = current.nodes.find(node => node.id === id);
+    if (!from || !isGraphShape(from.shape)) return;
+    const shape = !board && (from.shape === 'terminal' || from.shape === 'decision') ? 'process' : from.shape;
+    const node: GraphNode = { id: crypto.randomUUID(), shape, label: '', x: 0, y: 0,
+      ...(shape === from.shape && from.size ? { size: { ...from.size } } : {}), ...(from.style ? { style: { ...from.style } } : {}) };
+    const size = nodeSize(from), next = nodeSize(node), vector = portVector[port], gap = board ? 64 : 52;
+    let x = from.x + size.width / 2 - next.width / 2 + vector.x * (size.width / 2 + gap + next.width / 2);
+    let y = from.y + size.height / 2 - next.height / 2 + vector.y * (size.height / 2 + gap + next.height / 2);
+    const rects = layoutGraph(current).nodes.map(nodeRect);
+    const occupied = () => rects.some(rect => x < rect.x + rect.width + 12 && x + next.width + 12 > rect.x
+      && y < rect.y + rect.height + 12 && y + next.height + 12 > rect.y);
+    for (let step = 0; step < 10 && occupied(); step++) {
+      if (vector.x) y += next.height + 28; else x += next.width + 36;
+    }
+    node.x = Math.round(x);
+    node.y = Math.round(y);
+    const edge: GraphEdge = { id: crypto.randomUUID(), source: id, target: node.id, sourcePort: port, targetPort: opposite(port) };
+    choose('select');
+    editing.current = { kind: 'node', id: node.id, label: '' };
+    markFresh([node.id]);
+    commit({ ...current, nodes: [...current.nodes, node], edges: [...current.edges, edge] }, true, { node: node.id });
+  }
+
+  function arrange(mode: Arrange) {
+    const current = graph.current, tree = topicTree(current), selected = selectionIds().nodes;
+    const placed = new Map(layoutGraph(current).nodes.map(node => [node.id, node]));
+    const items = current.nodes.filter(node => selected.has(node.id) && !tree.incoming.has(node.id) && placed.has(node.id))
+      .map(node => ({ id: node.id, rect: nodeRect(placed.get(node.id)!) }));
+    if (items.length < 2 || ((mode === 'spreadX' || mode === 'spreadY') && items.length < 3)) return;
+    const left = Math.min(...items.map(item => item.rect.x)), top = Math.min(...items.map(item => item.rect.y));
+    const right = Math.max(...items.map(item => item.rect.x + item.rect.width));
+    const bottom = Math.max(...items.map(item => item.rect.y + item.rect.height));
+    const moves = new Map<string, Point>();
+    for (const { id, rect } of items) {
+      const dx = mode === 'left' ? left - rect.x : mode === 'right' ? right - rect.x - rect.width
+        : mode === 'center' ? (left + right) / 2 - rect.x - rect.width / 2 : 0;
+      const dy = mode === 'top' ? top - rect.y : mode === 'bottom' ? bottom - rect.y - rect.height
+        : mode === 'middle' ? (top + bottom) / 2 - rect.y - rect.height / 2 : 0;
+      moves.set(id, { x: dx, y: dy });
+    }
+    if (mode === 'spreadX' || mode === 'spreadY') {
+      const horizontal = mode === 'spreadX';
+      const sorted = items.slice().sort((a, b) => horizontal ? a.rect.x - b.rect.x : a.rect.y - b.rect.y);
+      const total = sorted.reduce((sum, item) => sum + (horizontal ? item.rect.width : item.rect.height), 0);
+      const space = ((horizontal ? right - left : bottom - top) - total) / (sorted.length - 1);
+      let cursor = horizontal ? left : top;
+      for (const { id, rect } of sorted) {
+        moves.set(id, horizontal ? { x: cursor - rect.x, y: 0 } : { x: 0, y: cursor - rect.y });
+        cursor += (horizontal ? rect.width : rect.height) + space;
+      }
+    }
+    if ([...moves.values()].every(move => Math.abs(move.x) < .01 && Math.abs(move.y) < .01)) return;
+    const nodes = current.nodes.map(node => {
+      const move = moves.get(node.id);
+      return move ? { ...node, x: Math.round((node.x + move.x) * 100) / 100, y: Math.round((node.y + move.y) * 100) / 100 } : node;
+    });
+    commit({ ...current, nodes }, true, undefined, true);
   }
 
   function connect({ source, target, sourceHandle, targetHandle }: Connection) {
@@ -714,6 +1372,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       node.y -= port.y;
       const edge = { ...draft.edge, target: node.id, targetPort: side };
       editing.current = { kind: 'node', id: node.id, label: node.label };
+      markFresh([node.id]);
       commit({ ...current, nodes: [...current.nodes, node], edges: [...current.edges, edge] }, true, { node: node.id });
     } else if (keepLine) {
       commit({ ...current, edges: [...current.edges, draft.edge] }, true, { edge: graphEdgeId(draft.edge) });
@@ -785,7 +1444,12 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
 
   function canvasContext(event: React.MouseEvent<HTMLDivElement>) {
     if (!(event.target instanceof Element)) return;
-    if (event.target.closest('input,textarea,.canvas-dock,.canvas-object-tools')) { event.stopPropagation(); return; }
+    if (event.target.closest('input,textarea,.canvas-dock,.canvas-object-tools,.canvas-outline')) { event.stopPropagation(); return; }
+    if (!allowContext.current && (rightPanGesture.current || performance.now() < suppressContextUntil.current)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
     const node = event.target.closest<HTMLElement>('.react-flow__node:not(.diagram-anchor-node)')?.dataset.id;
     const edge = event.target.closest<SVGGElement>('.react-flow__edge')?.dataset.id;
     const selected = selectionIds();
@@ -854,6 +1518,66 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     }
   }
 
+  async function exportImage(mode: 'download' | 'copy', scope: 'all' | 'selection') {
+    if (!canvas.current) return;
+    let target: GraphBlock;
+    if (scope === 'selection') {
+      const selected = selectionIds();
+      target = readSelection(selected.nodes, selected.edges);
+    } else {
+      target = graph.current;
+    }
+    if (!target.nodes.length && !target.edges.length) {
+      setFeedback(scope === 'selection' ? '请先选择要导出的内容' : '画布为空，无法导出');
+      return;
+    }
+    try {
+      const blob = await renderGraphPng(target, canvas.current, loadImage);
+      if (!blob) {
+        if (alive.current) setFeedback('导出图片失败');
+        return;
+      }
+      if (mode === 'download') {
+        downloadPng(blob, exportFileName(target, scope === 'selection'));
+        if (alive.current) setFeedback(scope === 'selection' ? '已下载选中区域图片' : '已下载图片');
+      } else {
+        try {
+          await desktop.copyImage(blob);
+          if (alive.current) setFeedback(scope === 'selection' ? '已复制选中区域图片到粘贴板' : '已复制图片到粘贴板');
+        } catch {
+          if (alive.current) setFeedback('无法写入粘贴板，请使用「下载为图片」');
+        }
+      }
+    } catch {
+      if (alive.current) setFeedback('导出图片失败');
+    }
+  }
+  exportRef.current = (mode, scope) => { void exportImage(mode, scope); };
+
+  async function exportMarkdown(mode: 'download' | 'copy') {
+    const md = mindToMarkdown(graph.current);
+    if (!md.trim()) { setFeedback('导图为空，无法导出'); return; }
+    if (mode === 'copy') {
+      try {
+        await desktop.copyText(md);
+        if (alive.current) setFeedback('已复制 Markdown 大纲到粘贴板');
+      } catch {
+        if (alive.current) setFeedback('粘贴板写入失败');
+      }
+      return;
+    }
+    const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${blockName(graph.current)}.md`;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if (alive.current) setFeedback('已下载 Markdown 大纲');
+  }
+
   function pasteAt(text: string, at?: Point) {
     const topic = selectedTopic();
     const fragment = readBlockSource(text);
@@ -861,6 +1585,29 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       if ((mind || topic) && !fragment.nodes.length) return;
       insertFragment(fragment, at, topic?.id);
       return;
+    }
+    const parsed = (topic || mind) ? parseMarkdownTopics(text) : null;
+    if (parsed?.length) {
+      const current = graph.current;
+      const tree = topicTree(current);
+      const anchorId = topic?.id ?? tree.roots[0];
+      if (anchorId) {
+        const addedNodes: GraphNode[] = [];
+        const addedEdges: GraphEdge[] = [];
+        const walk = (item: ParsedTopicItem, parentId: string) => {
+          const id = crypto.randomUUID();
+          addedNodes.push({
+            id, x: 0, y: 0, shape: 'process', label: item.label,
+            topic: item.todo ? { todo: item.todo } : {},
+          });
+          addedEdges.push(branch(parentId, id));
+          for (const child of item.children) walk(child, id);
+        };
+        for (const item of parsed) walk(item, anchorId);
+        const nodes = current.nodes.map(n => n.id === anchorId && n.topic?.collapsed ? { ...n, topic: { ...n.topic, collapsed: false } } : n);
+        commit({ ...current, nodes: [...nodes, ...addedNodes], edges: [...current.edges, ...addedEdges] }, true, { node: addedNodes[0]?.id }, true);
+        return;
+      }
     }
     const label = text.trim().replace(/\s+/g, ' ').slice(0, 160);
     if (!label || !canvas.current) return;
@@ -882,10 +1629,58 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
 
   function pasteEvent(event: ReactClipboardEvent<HTMLDivElement>) {
     if (event.target instanceof HTMLElement && event.target.closest('input,textarea,[contenteditable=true]')) return;
+    if (board && saveImage) {
+      const files: File[] = [];
+      for (const file of Array.from(event.clipboardData.files)) {
+        if (file.type.startsWith('image/')) files.push(file);
+      }
+      if (!files.length) {
+        for (const item of Array.from(event.clipboardData.items)) {
+          if (item.kind === 'file' && item.type.startsWith('image/')) {
+            const file = item.getAsFile();
+            if (file) files.push(file);
+          }
+        }
+      }
+      if (files.length) {
+        event.preventDefault();
+        const origin = centerOfCanvas();
+        void (async () => {
+          for (let i = 0; i < files.length; i++) {
+            const file = files[i];
+            const image = await saveImage(file, file.name);
+            if (image && alive.current) place('image', { x: origin.x + i * 24, y: origin.y + i * 24 }, { image });
+          }
+        })();
+        return;
+      }
+    }
     const text = event.clipboardData.getData('text/plain');
     if (!text) return;
     event.preventDefault();
     pasteAt(text);
+  }
+
+  function dragOverCanvas(event: ReactDragEvent<HTMLDivElement>) {
+    if (!board || !saveImage) return;
+    if (Array.from(event.dataTransfer?.items ?? []).some(item => item.kind === 'file' && item.type.startsWith('image/'))) {
+      event.preventDefault();
+    }
+  }
+
+  function dropOnCanvas(event: ReactDragEvent<HTMLDivElement>) {
+    if (!board || !saveImage) return;
+    const files = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith('image/'));
+    if (!files.length) return;
+    event.preventDefault();
+    const at = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    void (async () => {
+      for (let i = 0; i < files.length; i++) {
+        const file = files[i];
+        const image = await saveImage(file, file.name);
+        if (image && alive.current) place('image', { x: at.x + i * 24, y: at.y + i * 24 }, { image });
+      }
+    })();
   }
 
   function toggleGrid() {
@@ -906,59 +1701,153 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     if (!node.data.node.topicView) return;
     const tree = topicTree(graph.current);
     const family = new Set(topicFamily(tree.children, node.id));
-    const descendants = new Map(flow.getNodes().filter(entry => entry.id !== node.id && family.has(entry.id))
+    const nodes = flow.getNodes();
+    const descendants = new Map(nodes.filter(entry => entry.id !== node.id && family.has(entry.id))
       .map(entry => [entry.id, entry.position]));
-    topicDrag.current = { id: node.id, root: !tree.incoming.has(node.id), origin: node.position, family, descendants };
+    // A coarse grid of drop targets so each pointer move checks a handful of topics, not the whole map.
+    const buckets = new Map<string, DropCandidate[]>();
+    const pad = 10;
+    for (const entry of nodes) {
+      const view = entry.data.node.topicView;
+      if (!view || family.has(entry.id)) continue;
+      const size = nodeSize(entry.data.node), rect = { ...entry.position, ...size };
+      for (let bx = Math.floor((rect.x - pad) / bucketSize); bx <= Math.floor((rect.x + rect.width + pad) / bucketSize); bx++) {
+        for (let by = Math.floor((rect.y - pad) / bucketSize); by <= Math.floor((rect.y + rect.height + pad) / bucketSize); by++) {
+          const key = bx + ':' + by, list = buckets.get(key);
+          const candidate: DropCandidate = { id: entry.id, rect, depth: view.depth, side: view.side, layout: view.layout };
+          if (list) list.push(candidate); else buckets.set(key, [candidate]);
+        }
+      }
+    }
+    topicDrag.current = { id: node.id, root: !tree.incoming.has(node.id), origin: node.position, family, descendants, buckets };
   }
 
-  function branchDrop(event: MouseEvent | TouchEvent, moving: TopicDrag) {
-    const screen = eventPoint(event);
+  function branchDrop(screen: Point | undefined, moving: TopicDrag) {
     if (!screen) return;
     const point = flow.screenToFlowPosition(screen);
-    for (const candidate of flow.getNodes()) {
-      if (!candidate.data.node.topicView || moving.family.has(candidate.id)) continue;
-      const { x, y } = candidate.position, size = nodeSize(candidate.data.node);
-      if (point.x < x || point.x > x + size.width || point.y < y || point.y > y + size.height) continue;
-      const fraction = (point.y - y) / size.height;
-      const mode = candidate.data.node.topicView.depth && fraction < .25 ? 'before'
-        : candidate.data.node.topicView.depth && fraction > .75 ? 'after' : 'child';
-      return { id: candidate.id, mode } as const;
+    const pad = 10;
+    for (const { id, rect, depth, side, layout } of moving.buckets.get(bucketKey(point.x, point.y)) ?? []) {
+      if (point.x < rect.x - pad || point.x > rect.x + rect.width + pad || point.y < rect.y - pad || point.y > rect.y + rect.height + pad) continue;
+      const axis = side === 'down' ? 'x' : 'y';
+      const fraction = axis === 'x'
+        ? Math.max(0, Math.min(1, (point.x - rect.x) / Math.max(1, rect.width)))
+        : Math.max(0, Math.min(1, (point.y - rect.y) / Math.max(1, rect.height)));
+      const mode = depth && fraction < .25 ? 'before' : depth && fraction > .75 ? 'after' : 'child';
+      const preferredSide = mode === 'child' && layout === 'both'
+        ? (point.x < rect.x + rect.width / 2 ? 'left' : 'right')
+        : undefined;
+      return { id, mode, axis, preferredSide } as const;
     }
   }
 
   function showBranchDrop(target?: ReturnType<typeof branchDrop>) {
     const next = target && canvas.current?.querySelector<HTMLElement>('.react-flow__node[data-id="' + CSS.escape(target.id) + '"]');
-    if (dropHighlight.current && dropHighlight.current !== next) delete dropHighlight.current.dataset.topicDrop;
-    if (next && target) next.dataset.topicDrop = target.mode;
+    if (dropHighlight.current && dropHighlight.current !== next) {
+      delete dropHighlight.current.dataset.topicDrop;
+      delete dropHighlight.current.dataset.topicDropAxis;
+    }
+    if (next && target) {
+      next.dataset.topicDrop = target.mode;
+      next.dataset.topicDropAxis = target.axis;
+    }
     dropHighlight.current = next ?? null;
   }
 
   function previewTopicDrag(event: MouseEvent | TouchEvent, node: CanvasNode) {
     const moving = topicDrag.current;
     if (!moving || moving.id !== node.id) return;
-    const dx = node.position.x - moving.origin.x, dy = node.position.y - moving.origin.y;
-    if (moving.descendants.size) flow.setNodes(nodes => nodes.map(entry => {
-      const start = moving.descendants.get(entry.id);
-      return start ? { ...entry, position: { x: start.x + dx, y: start.y + dy } } : entry;
-    }));
-    if (!moving.root) showBranchDrop(branchDrop(event, moving));
+    // Coalesce pointer moves into one scene update per frame.
+    topicPending.current = { point: eventPoint(event), position: node.position };
+    if (topicFrame.current) return;
+    topicFrame.current = requestAnimationFrame(() => {
+      topicFrame.current = 0;
+      const pending = topicPending.current, active = topicDrag.current;
+      if (!pending || active !== moving) return;
+      const dx = pending.position.x - moving.origin.x, dy = pending.position.y - moving.origin.y;
+      if (moving.descendants.size) flow.setNodes(nodes => nodes.map(entry => {
+        const start = moving.descendants.get(entry.id);
+        return start ? { ...entry, position: { x: start.x + dx, y: start.y + dy } } : entry;
+      }));
+      if (!moving.root) showBranchDrop(branchDrop(pending.point, moving));
+    });
   }
 
   function finishTopicDrag(event: MouseEvent | TouchEvent, node: CanvasNode) {
     const moving = topicDrag.current;
     topicDrag.current = null;
+    cancelAnimationFrame(topicFrame.current);
+    topicFrame.current = 0;
+    topicPending.current = null;
     showBranchDrop();
     if (!moving || moving.id !== node.id || moving.root) return;
-    const target = branchDrop(event, moving);
-    const next = target && topicMove(graph.current, node.id, target.id, target.mode);
-    if (next) commit(next, true, { node: node.id });
+    const screen = eventPoint(event);
+    const target = branchDrop(screen, moving);
+    let next = target && topicMove(graph.current, node.id, target.id, target.mode, target.preferredSide);
+    if (!next && !target && screen) {
+      const point = flow.screenToFlowPosition(screen);
+      const tree = topicTree(graph.current);
+      const parentId = tree.incoming.get(node.id)?.source;
+      const parentFlow = parentId ? flow.getNode(parentId) : undefined;
+      if (parentFlow?.data.node.topicView?.layout === 'both') {
+        const parentCenterX = parentFlow.position.x + nodeSize(parentFlow.data.node).width / 2;
+        const nextSide = point.x < parentCenterX ? 'left' : 'right';
+        if (node.data.node.topicView?.side !== nextSide) {
+          next = {
+            ...graph.current,
+            nodes: graph.current.nodes.map(entry => entry.id === node.id ? { ...entry, topic: { ...entry.topic, side: nextSide } } : entry),
+          };
+        }
+      }
+    }
+    if (next) commit(next, true, { node: node.id }, true);
     else replaceScene(graph.current);
+  }
+
+  function beginDrag(node: CanvasNode | undefined, nodes: CanvasNode[]) {
+    cancelLayoutAnim();
+    if (node) beginTopicDrag(node);
+    const moving = nodes.filter(entry => entry.type === 'diagram' && !entry.data.node.topicView);
+    if (!moving.length || moving.length !== nodes.length) { dragSnap.current = null; return; }
+    const ids = new Set(moving.map(entry => entry.id));
+    dragSnap.current = { index: snapIndex(flow.getNodes(), ids), ids, offset: { x: 0, y: 0 } };
+  }
+
+  function snapDrag(event: { metaKey: boolean; ctrlKey: boolean; altKey: boolean }, nodes: CanvasNode[]) {
+    const snap = dragSnap.current;
+    if (!snap) return;
+    if (bypassSnap(event)) {
+      snap.offset = { x: 0, y: 0 };
+      drawGuides([]);
+      return;
+    }
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const node of nodes) {
+      const rect = nodeRect({ ...node.data.node, x: node.position.x, y: node.position.y });
+      left = Math.min(left, rect.x); top = Math.min(top, rect.y);
+      right = Math.max(right, rect.x + rect.width); bottom = Math.max(bottom, rect.y + rect.height);
+    }
+    const result = snapRect({ x: left, y: top, width: right - left, height: bottom - top }, snap.index, 6 / flow.getZoom());
+    snap.offset = { x: result.dx, y: result.dy };
+    drawGuides(result.guides);
+    if (result.dx || result.dy) flow.setNodes(all => all.map(entry => snap.ids.has(entry.id)
+      ? { ...entry, position: { x: entry.position.x + result.dx, y: entry.position.y + result.dy } } : entry));
+  }
+
+  function endDrag() {
+    dragSnap.current = null;
+    drawGuides([]);
   }
 
   function recordMoves(changes: NodeChange<CanvasNode>[]) {
     const moved = new Map<string, Point>();
+    const snap = dragSnap.current;
+    let snapped = false;
     for (const change of changes) {
-      if (change.type === 'position' && change.position && !change.dragging) moved.set(change.id, change.position);
+      if (change.type !== 'position' || !change.position || change.dragging) continue;
+      if (snap?.ids.has(change.id) && (snap.offset.x || snap.offset.y)) {
+        snapped = true;
+        moved.set(change.id, { x: change.position.x + snap.offset.x, y: change.position.y + snap.offset.y });
+      } else moved.set(change.id, change.position);
     }
     if (!moved.size) return;
     const current = graph.current;
@@ -967,12 +1856,14 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     let layoutChanged = false;
     const nodes = current.nodes.map(node => {
       const position = moved.get(node.id);
-      if (!position || tree.incoming.has(node.id) || (node.x === position.x && node.y === position.y)) return node;
+      // Positions on screen are projected (topic layout, label auto-fit); store the movement, not the projection.
+      const shown = flow.getNode(node.id)?.data.node ?? node;
+      if (!position || tree.incoming.has(node.id) || (shown.x === position.x && shown.y === position.y)) return node;
       changed = true;
-      layoutChanged ||= tree.topics.has(node.id);
-      return { ...node, ...position };
+      layoutChanged ||= tree.topics.has(node.id) || shown !== node;
+      return { ...node, x: node.x + position.x - shown.x, y: node.y + position.y - shown.y };
     });
-    if (changed) commit({ ...current, nodes }, layoutChanged);
+    if (changed) commit({ ...current, nodes }, layoutChanged || snapped);
   }
 
   function fitGraph(duration: number, selected = false) {
@@ -985,15 +1876,35 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     }
     const bounds = selected ? (ids.nodes.size ? flow.getNodesBounds([...ids.nodes]) : null) : graphBounds(graph.current);
     if (selected && !bounds) return;
-    const next = bounds ? getViewportForBounds(bounds, surface.clientWidth, surface.clientHeight, .15, 1.1, .25)
-      : { x: 0, y: 0, zoom: 1 };
-    void flow.setViewport(next, { duration });
+    // Fit inside the area the floating docks leave free (tool dock on the left, view docks at the bottom).
+    const inset = { left: 78, right: 24 + (outlineOpen.current ? 336 : 0), top: 52, bottom: 70 };
+    let width = surface.clientWidth - inset.left - inset.right, height = surface.clientHeight - inset.top - inset.bottom;
+    if (width < 200 || height < 160) {
+      width = surface.clientWidth;
+      height = surface.clientHeight;
+      inset.left = inset.top = 0;
+    }
+    const next = bounds ? getViewportForBounds(bounds, width, height, .15, 1.1, .08) : { x: 0, y: 0, zoom: 1 };
+    zoomTarget.current = null;
+    void flow.setViewport({ x: next.x + inset.left, y: next.y + inset.top, zoom: next.zoom }, { duration });
   }
-  const fit = () => fitGraph(viewportDuration());
+  const fit = () => fitGraph(viewportDuration(true));
 
-  const zoomIn = () => void flow.zoomIn({ duration: viewportDuration() });
-  const zoomOut = () => void flow.zoomOut({ duration: viewportDuration() });
-  const resetZoom = () => void flow.zoomTo(1, { duration: viewportDuration() });
+  /** Steps from the zoom the previous press is heading to, so rapid presses compound instead of restarting mid-animation. */
+  function zoomStep(factor: number) {
+    const now = performance.now(), target = zoomTarget.current;
+    const base = target && now < target.until ? target.value : flow.getZoom();
+    const value = Math.max(.15, Math.min(2.5, base * factor));
+    const duration = viewportDuration();
+    zoomTarget.current = { value, until: now + duration + 60 };
+    void flow.zoomTo(value, { duration });
+  }
+  const zoomIn = () => zoomStep(1.2);
+  const zoomOut = () => zoomStep(1 / 1.2);
+  const resetZoom = () => {
+    zoomTarget.current = { value: 1, until: performance.now() + viewportDuration() + 60 };
+    void flow.zoomTo(1, { duration: viewportDuration() });
+  };
 
   function navigateTopic(node: LayoutNode, key: string) {
     const current = graph.current, tree = topicTree(current);
@@ -1001,12 +1912,32 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     const view = node.topicView!;
     const visible = new Map(flow.getNodes().map(entry => [entry.id, entry.data.node]));
     let target: string | undefined;
-    if (key === 'arrowleft' || key === 'arrowright') {
+    if (view.layout === 'fishbone' && view.depth === 0) {
+      if (key === 'arrowleft') target = tree.children.get(node.id)?.find(id => visible.has(id));
+      else if (key === 'arrowup' || key === 'arrowdown') {
+        const kids = (tree.children.get(node.id) ?? []).filter(id => visible.has(id))
+          .sort((a, b) => visible.get(a)!.y - visible.get(b)!.y);
+        target = key === 'arrowup' ? kids[0] : kids[kids.length - 1];
+      }
+    } else if (view.side === 'down') {
+      if (key === 'arrowup') target = parent;
+      else if (key === 'arrowdown') target = tree.children.get(node.id)?.find(id => visible.has(id));
+      else if (parent) {
+        const siblings = (tree.children.get(parent) ?? []).filter(id => visible.has(id))
+          .sort((a, b) => visible.get(a)!.x - visible.get(b)!.x);
+        const index = siblings.indexOf(node.id);
+        target = siblings[index + (key === 'arrowleft' ? -1 : 1)];
+      }
+    } else if (key === 'arrowleft' || key === 'arrowright') {
       const side = key === 'arrowleft' ? 'left' : 'right';
-      target = parent && view.side !== side ? parent
-        : tree.children.get(node.id)?.find(id => visible.get(id)?.topicView?.side === side);
+      target = parent && view.side !== side && !(view.side === 'tree' && side === 'right') ? parent
+        : tree.children.get(node.id)?.find(id => visible.has(id) && (view.side === 'tree' || visible.get(id)?.topicView?.side === side));
     } else if (parent) {
-      const siblings = (tree.children.get(parent) ?? []).filter(id => visible.get(id)?.topicView?.side === view.side);
+      const parentView = visible.get(parent)?.topicView;
+      const filterSameSide = parentView?.layout !== 'fishbone';
+      const siblings = (tree.children.get(parent) ?? [])
+        .filter(id => visible.has(id) && (!filterSameSide || visible.get(id)?.topicView?.side === view.side))
+        .sort((a, b) => visible.get(a)!.y - visible.get(b)!.y);
       const index = siblings.indexOf(node.id);
       target = siblings[index + (key === 'arrowup' ? -1 : 1)];
     }
@@ -1037,11 +1968,23 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     }
   }
 
+  function soleEditable(selected: { nodes: Set<string>; edges: Set<string> }) {
+    if (tool !== 'select' || spaceHeld.current || selected.nodes.size + selected.edges.size !== 1) return false;
+    if (selected.nodes.size) {
+      const node = flow.getNode([...selected.nodes][0])?.data.node;
+      return !!node && node.shape !== 'ink' && !(node.shape === 'image' && node.image);
+    }
+    const edge = flow.getEdge([...selected.edges][0]);
+    return !!edge?.data?.controls;
+  }
+
   const keyboard = useRef<(event: KeyboardEvent) => void>(() => {});
   keyboard.current = event => {
     const target = event.target instanceof HTMLElement ? event.target : null;
+    // The hidden type-to-edit field counts as the canvas until the first character arrives.
+    const primedTarget = !!target?.matches('[data-primed]');
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229
-      || target?.closest('input,textarea,select,[contenteditable=true]')) return;
+      || (!primedTarget && target?.closest('input,textarea,select,[contenteditable=true]'))) return;
     const key = event.key.toLowerCase();
     const mod = event.metaKey || event.ctrlKey;
     const run = (action: () => void) => {
@@ -1055,6 +1998,8 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       return;
     }
     if (key === 'escape' && shortcutsOpen) { run(() => setShortcutsOpen(false)); return; }
+    if (key === 'escape' && mindSearchOpen) { run(() => { setMindSearchOpen(false); canvas.current?.focus({ preventScroll: true }); }); return; }
+    if (key === 'escape' && relatingRef.current) { run(() => { clearRelating(); setFeedback(''); }); return; }
     if (key === 'escape' && picker) { run(() => setPicker(null)); return; }
     if (key === 'escape' && quick.current) { run(() => closeQuick(false)); return; }
     if (adjustment.current || adjusting || quick.current || contextOpen || shortcutsOpen || picker
@@ -1064,10 +2009,10 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     const hasSelection = selected.nodes.size > 0 || selected.edges.size > 0;
     const topic = selectedTopic();
     if (key === 'escape') {
+      // Esc never leaves the editor: it cancels the tool, then clears the selection, then does nothing.
       run(() => {
         if (gesture.current || tool !== 'select') choose('select');
         else if (hasSelection) selectOnly({});
-        else onExit();
       });
       return;
     }
@@ -1075,11 +2020,18 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       run(() => toggleTopic(topic.id));
       return;
     }
-    if (event.altKey) return;
+    if (event.altKey) {
+      if (topic && (key === 'arrowup' || key === 'arrowdown' || key === 'arrowleft' || key === 'arrowright')) {
+        const dir = key.slice(5) as 'up' | 'down' | 'left' | 'right';
+        run(() => reorderTopic(topic.id, dir));
+      }
+      return;
+    }
     if (key === '=' || key === '+') { run(zoomIn); return; }
     if (key === '-') { run(zoomOut); return; }
     if (mod) {
       if (key === 'a') run(selectAll);
+      else if (key === 'f' && mind) run(openMindSearch);
       else if (key === '0') run(resetZoom);
       else if ((key === 'c' || key === 'x') && hasSelection) run(() => void copySelection(key === 'x'));
       else if (key === 'v') run(() => void pasteFromMenu());
@@ -1096,14 +2048,21 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       });
       return;
     }
-    if (event.shiftKey) {
+    if (event.shiftKey && (event.code === 'Digit1' || key === '!')) { run(fit); return; }
+    if (event.shiftKey && (event.code === 'Digit2' || key === '@')) { run(() => fitGraph(viewportDuration(true), true)); return; }
+    const typing = soleEditable(selected);
+    if (typing && event.key.length === 1 && key !== ' ') {
+      // Type-to-edit: the character lands in the item's (focused, invisible) label field, which IME also composes into.
+      if (primedTarget) return;
+      canvas.current?.querySelector<HTMLElement>('[data-primed]')?.focus({ preventScroll: true });
+      return;
+    }
+    if (event.shiftKey && !hasSelection) {
       if (key === 'g') { run(toggleGrid); return; }
       if (key === 'q' && !mind) { run(toggleQuick); return; }
       if (key === 'm' && board) { run(() => choose('mindmap')); return; }
-      if (event.code === 'Digit1' || key === '!') { run(fit); return; }
-      if (event.code === 'Digit2' || key === '@') { run(() => fitGraph(viewportDuration(), true)); return; }
     }
-    if (key === 'm' && !mind && !event.repeat) { run(() => togglePicker('shapes', true)); return; }
+    if (key === 'm' && !mind && !event.repeat && !hasSelection) { run(() => togglePicker('shapes', true)); return; }
     if (key === 'delete' || key === 'backspace') { if (hasSelection) run(deleteSelected); return; }
     if (key === 'tab' && topic && !target?.closest('button,[role="button"]') && !event.repeat) {
       run(() => addTopic(topic.id, event.shiftKey ? 'parent' : 'child'));
@@ -1123,6 +2082,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       }
       return;
     }
+    if (hasSelection) return;
     if (key === '0') { run(fit); return; }
     const toolKey = (['select', 'hand', ...tools, ...(!mind ? ['line'] as const : [])] as const)
       .find(candidate => canvasTools[candidate].shortcut.toLowerCase() === key);
@@ -1134,6 +2094,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
     alive.current = true;
     const listener = (event: KeyboardEvent) => keyboard.current(event);
     const releaseSpace = () => {
+      endRightPan();
       if (!spaceHeld.current) return;
       spaceHeld.current = false;
       setSpace(false);
@@ -1149,18 +2110,87 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       window.removeEventListener('keyup', releaseKey, true);
       window.removeEventListener('blur', releaseSpace);
       cancelAnimationFrame(previewFrame.current);
+      cancelAnimationFrame(relatingFrame.current);
+      cancelLayoutAnim();
+      window.clearTimeout(freshTimer.current);
     };
   }, []);
 
+  const firstOutline = useRef(true);
+  useEffect(() => {
+    // Opening or closing the outline changes the free area; re-fit so the map isn't hidden under the panel.
+    if (firstOutline.current) { firstOutline.current = false; return; }
+    fitGraph(viewportDuration(true));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [outline]);
+
   useEffect(() => {
     if (!feedback) return;
+    setFeedbackText(feedback);
     const timer = window.setTimeout(() => setFeedback(''), 2900);
     return () => window.clearTimeout(timer);
   }, [feedback]);
 
   const changedSelection = useCallback(({ nodes, edges }: { nodes: CanvasNode[]; edges: CanvasEdge[] }) => {
     setSelection(nodes.length + edges.length);
+    setSole(nodes.length + edges.length === 1 ? nodes[0]?.id ?? edges[0].id : null);
   }, []);
+  const outlineFocused = useCallback(() => setOutlineFocus(null), []);
+
+  const outlineActions = {
+    rename(id: string, label: string) {
+      const current = graph.current;
+      if (!current.nodes.some(node => node.id === id && node.label !== label)) return;
+      commit({ ...current, nodes: current.nodes.map(node => node.id === id ? { ...node, label } : node) }, true, { node: id });
+    },
+    insert(id: string) {
+      const tree = topicTree(graph.current);
+      const result = topicInsert(graph.current, id, tree.incoming.has(id) ? 'sibling' : 'child');
+      if (!result) return;
+      commit(result.next, true, { node: result.id }, true);
+      setOutlineFocus(result.id);
+    },
+    indent(id: string) {
+      const tree = topicTree(graph.current), parent = tree.incoming.get(id)?.source;
+      const siblings = parent ? tree.children.get(parent) ?? [] : [];
+      const before = siblings[siblings.indexOf(id) - 1];
+      const next = before && topicMove(graph.current, id, before, 'child');
+      if (!next) return;
+      commit(next, true, { node: id }, true);
+      setOutlineFocus(id);
+    },
+    outdent(id: string) {
+      const tree = topicTree(graph.current), parent = tree.incoming.get(id)?.source;
+      const next = parent && tree.incoming.has(parent) && topicMove(graph.current, id, parent, 'after');
+      if (!next) return;
+      commit(next, true, { node: id }, true);
+      setOutlineFocus(id);
+    },
+    toggle(id: string) {
+      toggleTopic(id);
+    },
+    patch(id: string, change: Partial<MindTopic>) {
+      patchTopic(id, change);
+    },
+    remove(id: string) {
+      const tree = topicTree(graph.current);
+      if (!tree.incoming.has(id) || tree.children.get(id)?.length) return;
+      removeElements(new Set([id]), new Set());
+    },
+    select(id: string) {
+      selectOnly({ node: id });
+      keepTopicInView(id, graph.current);
+    },
+    close() {
+      setOutline(false);
+      canvas.current?.focus({ preventScroll: true });
+    },
+  };
+
+  function toggleOutline() {
+    setOutline(value => !value);
+    setRevision(value => value + 1);
+  }
 
   function toolButton(value: keyof typeof canvasTools) {
     const { icon: Icon, shortcut, name } = canvasTools[value];
@@ -1175,18 +2205,39 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
   const topicHasChildren = topicSelected && !!topicTree(graph.current).children.get(topicSelected.id)?.length;
   const contextEdge = context?.edge;
   const canvasContent = <div ref={canvas} tabIndex={-1} className="block-canvas" data-kind={initial.kind}
-    data-tool={space ? 'hand' : tool} data-placement={!space && isShapeTool(tool)} data-adjusting={adjusting} data-multiple={selection > 1}
+    data-tool={panning ? 'hand' : tool} data-right-pan={rightPan || undefined} data-relating={relatingFrom ? 'true' : undefined}
+    data-placement={!panning && isShapeTool(tool)} data-adjusting={adjusting} data-multiple={selection > 1}
     onContextMenuCapture={canvasContext} onPaste={pasteEvent}
-    onPointerDownCapture={startPlacement} onPointerMove={isShapeTool(tool) || isLineTool(tool) ? movePlacement : undefined} onPointerUpCapture={finishPlacement}
+    onDragOver={dragOverCanvas} onDrop={dropOnCanvas}
+    onPointerDownCapture={startPlacement} onPointerMoveCapture={moveRightPan}
+    onPointerMove={relatingFrom ? moveRelatingPreview : isShapeTool(tool) || isLineTool(tool) ? movePlacement : undefined}
+    onPointerUpCapture={finishPlacement} onPointerCancelCapture={event => endRightPan(event, false)}
     onPointerLeave={() => { if (!gesture.current) hidePlacement(); }}
-    onLostPointerCapture={event => { if (gesture.current?.id === event.pointerId) cancelPlacement(); }}>
+    onDoubleClick={event => {
+      // Double-click on empty canvas creates a floating topic (mind) or text box (board/flow).
+      if (tool !== 'select' || panning || !(event.target instanceof Element) || !event.target.classList.contains('react-flow__pane')) return;
+      const at = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+      if (mind) addTopic(undefined, 'child', { x: at.x - 68, y: at.y - 24 });
+      else place('text', at);
+    }}
+    onLostPointerCapture={event => {
+      endRightPan(event, false);
+      if (gesture.current?.id === event.pointerId) cancelPlacement();
+    }}>
     <ReactFlow<CanvasNode, CanvasEdge> defaultNodes={initialScene.nodes} defaultEdges={initialScene.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
       onNodesChange={recordMoves} onSelectionChange={changedSelection}
-      onNodeDragStart={(_, node) => beginTopicDrag(node)}
-      onNodeDrag={previewTopicDrag} onNodeDragStop={finishTopicDrag}
+      onNodeDragStart={(_, node, nodes) => beginDrag(node, nodes)}
+      onNodeDrag={(event, node, nodes) => { previewTopicDrag(event, node); snapDrag(event, nodes); }}
+      onNodeDragStop={(event, node) => { endDrag(); finishTopicDrag(event, node); }}
+      onSelectionDragStart={(_, nodes) => beginDrag(undefined, nodes)}
+      onSelectionDrag={(event, nodes) => snapDrag(event, nodes)} onSelectionDragStop={endDrag}
       onNodeDoubleClick={(_, node) => { if (tool === 'select') startText(node.data.node); }}
       onNodeClick={(_, node) => {
-        if (!isLineTool(tool) || space || node.data.node.shape === 'ink') return;
+        if (relatingRef.current && node.data.node.topicView) {
+          completeRelating(node.id);
+          return;
+        }
+        if (!isLineTool(tool) || panning || node.data.node.shape === 'ink') return;
         if (source.current && source.current !== node.id) {
           connect({ source: source.current, target: node.id, sourceHandle: null, targetHandle: null });
           source.current = null;
@@ -1195,23 +2246,73 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
           selectOnly({ node: node.id });
         }
       }}
-      onPaneClick={() => { source.current = null; }}
-      onEdgeDoubleClick={(_, edge) => { if (!mind && tool === 'select') startEdgeText(edge.id); }}
+      onPaneClick={() => {
+        source.current = null;
+        if (relatingRef.current) clearRelating();
+      }}
+      onEdgeDoubleClick={(_, edge) => { if (tool === 'select' && !edge.data?.edge.branch) startEdgeText(edge.id); }}
       onConnect={edge => { connect(edge); source.current = null; }}
       onConnectEnd={endConnection} onReconnect={reconnect}
       onReconnectStart={() => { reconnecting.current = true; setAdjusting(true); }} onReconnectEnd={endReconnect}
       connectionMode={ConnectionMode.Loose} connectionLineType={tool === 'line' ? ConnectionLineType.Straight : ConnectionLineType.SmoothStep} connectionRadius={24}
       isValidConnection={edge => edge.source !== edge.target}
-      nodesDraggable={!space && tool === 'select'} nodesConnectable={!space && !mind && (tool === 'select' || isLineTool(tool))}
-      elementsSelectable={!space && (tool === 'select' || isLineTool(tool))}
-      edgesReconnectable={!mind && !space && tool === 'select'} reconnectRadius={6} deleteKeyCode={null}
-      panOnDrag={space || tool === 'hand' ? true : [1]} panActivationKeyCode={null}
-      panOnScroll={tool !== 'pen' || space} zoomOnScroll={false} zoomActivationKeyCode={['Meta', 'Control']}
-      zoomOnDoubleClick={false} zoomOnPinch={tool !== 'pen'} selectionOnDrag={!space && tool === 'select'} selectionMode={SelectionMode.Partial}
+      nodesDraggable={!panning && tool === 'select'} nodesConnectable={!panning && !mind && (tool === 'select' || isLineTool(tool))}
+      elementsSelectable={!panning && (tool === 'select' || isLineTool(tool))}
+      edgesReconnectable={!mind && !panning && tool === 'select'} reconnectRadius={6} deleteKeyCode={null}
+      panOnDrag={panning || tool === 'hand' ? true : [1]} panActivationKeyCode={null}
+      panOnScroll={tool !== 'pen' || panning} zoomOnScroll={false} zoomActivationKeyCode={['Meta', 'Control']}
+      zoomOnDoubleClick={false} zoomOnPinch={tool !== 'pen'} selectionOnDrag={!panning && tool === 'select'} selectionMode={SelectionMode.Partial}
       minZoom={0.15} maxZoom={2.5} onInit={() => fitGraph(0)}
       onlyRenderVisibleElements={cullNodes} proOptions={{ hideAttribution: true }}>
       {grid && <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />}
+      {mind && <ViewportPortal>
+        <MindDecorations block={graph.current} onSelectTopic={id => selectOnly({ node: id })} onPatchTopic={patchTopic} />
+        {relatingFrom && <svg className="canvas-relating-preview" aria-hidden="true"><path ref={relatingPreview} /></svg>}
+      </ViewportPortal>}
+      <SnapGuides path={guidePath} />
+      <SelectionFrame arrange={arrange} tools={!mind && tool === 'select' && !panning && !adjusting}
+        onExport={mode => void exportImage(mode, 'selection')} />
     </ReactFlow>
+    {mind && mindSearchOpen && <div className="canvas-search-bar" role="search" aria-label="搜索主题">
+      <Search size={14} />
+      <input ref={mindSearchInput} type="text" value={mindQuery} placeholder="搜索主题、标签或备注…"
+        onChange={event => {
+          const val = event.target.value;
+          setMindQuery(val);
+          setMindMatchIndex(0);
+          const term = val.trim().toLowerCase();
+          if (term) {
+            const first = graph.current.nodes.find(node => isTopic(graph.current, node)
+              && [node.label, ...(node.topic?.tags ?? []), node.topic?.note ?? ''].some(field => field.toLowerCase().includes(term)));
+            if (first) focusSearchMatch(first.id);
+          }
+        }}
+        onKeyDown={event => {
+          event.stopPropagation();
+          if (event.key === 'Escape') { setMindSearchOpen(false); canvas.current?.focus({ preventScroll: true }); }
+          else if (event.key === 'Enter') { event.preventDefault(); stepSearchMatch(event.shiftKey ? -1 : 1); }
+        }} />
+      {mindQuery.trim() && <span className="canvas-search-count">
+        {mindMatches.length ? `${(mindMatchIndex % mindMatches.length) + 1} / ${mindMatches.length}` : '0 / 0'}
+      </span>}
+      <IconButton label="上一个匹配" disabled={!mindMatches.length} onClick={() => stepSearchMatch(-1)}><ChevronUp size={15} /></IconButton>
+      <IconButton label="下一个匹配" disabled={!mindMatches.length} onClick={() => stepSearchMatch(1)}><ChevronDown size={15} /></IconButton>
+      <IconButton label="关闭搜索" onClick={() => { setMindSearchOpen(false); canvas.current?.focus({ preventScroll: true }); }}><X size={15} /></IconButton>
+    </div>}
+    {summary === 'empty' && !mind && <div className="canvas-empty" role="note">
+      <strong>{board ? '空白画板' : '空白流程图'}</strong>
+      <ul>
+        <li>从左侧工具栏选择图形{board ? '、便签或画笔' : ''}，点击画布放置</li>
+        <li>双击空白处添加文字</li>
+        <li>粘贴文字可直接放到画布上{board ? '，图片用「插入图片」添加' : ''}</li>
+        <li>按 <kbd>?</kbd> 查看全部快捷键</li>
+      </ul>
+    </div>}
+    {summary === 'lonely' && mind && <div className="canvas-hint" role="note">
+      选中主题后按 <kbd>Tab</kbd> 添加子主题，按 <kbd>Enter</kbd> 添加同级主题，直接输入即可改名
+    </div>}
+    {outlinePresence.mounted && mind && <MindOutline block={graph.current} focus={outlineFocus} selectedId={sole} onFocused={outlineFocused} actions={outlineActions} state={outlinePresence.state} />}
+    <div ref={measureHud} className="canvas-measure-hud" hidden aria-hidden="true" />
     {isShapeTool(tool) && <div ref={ghost} className={'canvas-placement is-' + tool} hidden aria-hidden="true">
       {isGraphShape(tool) ? <ShapeArt shape={tool} className="diagram-shape-art" /> : <span className="diagram-shape"
         style={tool === 'note' ? { backgroundColor: noteColor } : undefined} />}
@@ -1223,9 +2324,23 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       <span className="canvas-separator" />
       {toolButton('select')}{toolButton('hand')}
       <span className="canvas-separator" />
-      {mind ? <IconButton label="添加主题" shortcut={topicKeys.child} onClick={() => addTopic(selectedTopic()?.id)}>
-        <Plus size={18} />
-      </IconButton> : <>
+      {mind ? <>
+        <IconButton label="添加子主题" shortcut={topicKeys.child} onClick={() => addTopic(selectedTopic()?.id)}>
+          <GitBranchPlus size={18} />
+        </IconButton>
+        <IconButton label={outline ? '关闭大纲' : '大纲'} aria-pressed={outline} onClick={toggleOutline}><ListTree size={18} /></IconButton>
+        <Menu.Root>
+          <Menu.Trigger asChild><IconButton label="展开或折叠层级"><FoldVertical size={18} /></IconButton></Menu.Trigger>
+          <MenuContent side="bottom" align="start">
+            <MenuItem onSelect={() => applyFoldDepth(null)}>展开全部主题</MenuItem>
+            <MenuItem onSelect={() => applyFoldDepth(1)}>折叠至 1 级</MenuItem>
+            <MenuItem onSelect={() => applyFoldDepth(2)}>折叠至 2 级</MenuItem>
+          </MenuContent>
+        </Menu.Root>
+        <IconButton label="搜索主题" shortcut={modifier + ' F'} aria-pressed={mindSearchOpen} onClick={() => mindSearchOpen ? setMindSearchOpen(false) : openMindSearch()}>
+          <Search size={18} />
+        </IconButton>
+      </> : <>
         <ShapePicker open={picker === 'shapes'} active={isGraphShape(tool)} defaultCategory={board ? '基础图形' : '流程图'}
           onOpenChange={open => togglePicker('shapes', open)} onPick={choose} />
         {tools.map(value => value === 'note'
@@ -1245,31 +2360,43 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
       {selection > 0 && (mind || selection > 1) && <><span className="canvas-separator" />
         <IconButton label="删除选中项" shortcut="Delete" onClick={deleteSelected}><Trash2 size={16} /></IconButton></>}
     </div>
-    <CanvasZoom fit={fit} kind={initial.kind} help={shortcutsOpen} onHelp={setShortcutsOpen} />
+    <CanvasZoom fit={fit} zoomIn={zoomIn} zoomOut={zoomOut} reset={resetZoom} kind={initial.kind}
+      help={shortcutsOpen} onHelp={setShortcutsOpen} selection={selection}
+      onExport={(mode, scope) => void exportImage(mode, scope)}
+      onExportMarkdown={mind ? mode => void exportMarkdown(mode) : undefined} />
     {quickLink && <QuickShapes at={quickLink.screen} onPick={shape => closeQuick(false, shape)} onClose={closeQuick} />}
-    {feedback && <div className="canvas-feedback" role="status">{feedback}</div>}
+    {feedbackPresence.mounted && <div className="canvas-feedback" data-state={feedbackPresence.state} role="status">{feedback || feedbackText}</div>}
   </div>;
 
   const item = (label: string, icon: React.ReactNode, action: () => void, shortcut?: string, danger = false) =>
     <ContextMenu.Item className={'menu-item' + (danger ? ' danger' : '')} onSelect={action}>
       {icon}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}
     </ContextMenu.Item>;
-  return <ContextMenu.Root onOpenChange={setContextOpen}>
+  return <CanvasState.Provider value={canvasState}><ContextMenu.Root onOpenChange={setContextOpen}>
     <ContextMenu.Trigger asChild>{canvasContent}</ContextMenu.Trigger>
     <ContextMenu.Content className="menu canvas-context" aria-label="画板菜单" collisionPadding={12}>
       {(shapeSelected || contextEdge) && <>
         {item('剪切', <Scissors size={15} />, () => void copySelection(true), modifier + ' X')}
         {item('复制', <Copy size={15} />, () => void copySelection(), modifier + ' C')}
-        {shapeSelected && item('创建副本', <Copy size={15} />, () => duplicateNodes([shapeSelected.id]), modifier + ' D')}
+        {shapeSelected && item('创建副本', <CopyPlus size={15} />, () => duplicateNodes([shapeSelected.id]), modifier + ' D')}
+        <ContextMenu.Separator className="menu-separator" />
+        {item('下载为图片', <Download size={15} />, () => void exportImage('download', 'selection'))}
+        {item('复制图片到粘贴板', <Copy size={15} />, () => void exportImage('copy', 'selection'))}
         <ContextMenu.Separator className="menu-separator" />
       </>}
       {item('粘贴到此处', <Clipboard size={15} />, () => void pasteFromMenu(context?.point), modifier + ' V')}
       <ContextMenu.Separator className="menu-separator" />
       {topicSelected ? <>
-        {item('添加子级', <GitFork size={15} />, () => addTopic(topicSelected.id, 'child'), topicKeys.child)}
-        {item('添加同级', <Plus size={15} />, () => addTopic(topicSelected.id, 'sibling'), topicKeys.sibling)}
-        {item('插入父级', <ArrowUpToLine size={15} />, () => addTopic(topicSelected.id, 'parent'), topicKeys.parent)}
-        {topicHasChildren && item(topicSelected.topic?.collapsed ? '展开子级' : '折叠子级', <GitFork size={15} />,
+        {item('添加子级', <GitBranchPlus size={15} />, () => addTopic(topicSelected.id, 'child'), topicKeys.child)}
+        {item('添加同级', <BetweenHorizontalEnd size={15} />, () => addTopic(topicSelected.id, 'sibling'), topicKeys.sibling)}
+        {item('插入父级', <IndentDecrease size={15} />, () => addTopic(topicSelected.id, 'parent'), topicKeys.parent)}
+        {item('关联到其他主题', <Link2 size={15} />, () => startRelating(topicSelected.id))}
+        {item(topicSelected.topic?.boundary ? '移除外框' : '添加外框', <CopyPlus size={15} />,
+          () => patchTopic(topicSelected.id, { boundary: topicSelected.topic?.boundary ? undefined : { label: '重点区域' } }))}
+        {topicHasChildren && item(topicSelected.topic?.summary ? '移除概要' : '添加概要', <FileText size={15} />,
+          () => patchTopic(topicSelected.id, { summary: topicSelected.topic?.summary ? undefined : '阶段小结' }))}
+        {topicHasChildren && item(topicSelected.topic?.collapsed ? '展开子级' : '折叠子级',
+          topicSelected.topic?.collapsed ? <UnfoldHorizontal size={15} /> : <FoldHorizontal size={15} />,
           () => toggleTopic(topicSelected.id), topicKeys.fold)}
         <ContextMenu.Separator className="menu-separator" />
         {item('编辑主题', <Type size={15} />, () => startText(topicSelected), 'F2')}
@@ -1282,18 +2409,29 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage }: GraphPr
         {item('编辑连线文字', <Type size={15} />, () => startEdgeText(contextEdge))}
         {item('删除连线', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
       </> : <>
-        {(mind || board) && item(mind ? '添加中心主题' : '插入思维导图', <GitFork size={15} />,
+        {(mind || board) && item(mind ? '添加中心主题' : '插入思维导图', <Network size={15} />,
           () => addTopic(undefined, 'child', context?.point), board ? canvasKeys.mindmap : undefined)}
+        {mind && <>
+          {item('搜索主题', <Search size={15} />, openMindSearch, modifier + ' F')}
+          {item('展开全部主题', <UnfoldHorizontal size={15} />, () => applyFoldDepth(null))}
+          {item('折叠至 1 级', <FoldHorizontal size={15} />, () => applyFoldDepth(1))}
+        </>}
         {item(grid ? '隐藏网格' : '显示网格', <Grid2X2 size={15} />, toggleGrid, '⇧ G')}
-        {!mind && item(quickCreate ? '关闭快速创建' : '开启快速创建', quickCreate ? <Check size={15} /> : <Waypoints size={15} />, toggleQuick, '⇧ Q')}
+        {!mind && <ContextMenu.CheckboxItem className="menu-item canvas-menu-check" checked={quickCreate} onSelect={toggleQuick}>
+          <Zap size={15} /><span>拖出连线后快速创建</span>
+          <ContextMenu.ItemIndicator className="canvas-menu-indicator"><Check size={14} /></ContextMenu.ItemIndicator><kbd>⇧ Q</kbd>
+        </ContextMenu.CheckboxItem>}
         <ContextMenu.Separator className="menu-separator" />
         {item('放大', <ZoomIn size={15} />, zoomIn, '+')}
         {item('缩小', <ZoomOut size={15} />, zoomOut, '−')}
-        {item('恢复 100%', <Frame size={15} />, resetZoom, modifier + ' 0')}
-        {item('画布全览', <Frame size={15} />, fit, canvasKeys.fit)}
+        {item('恢复 100%', <span className="canvas-menu-glyph" aria-hidden="true">1:1</span>, resetZoom, modifier + ' 0')}
+        {item('画布全览', <Maximize size={15} />, fit, canvasKeys.fit)}
+        <ContextMenu.Separator className="menu-separator" />
+        {item('下载为图片', <Download size={15} />, () => void exportImage('download', 'all'))}
+        {item('复制图片到粘贴板', <Copy size={15} />, () => void exportImage('copy', 'all'))}
       </>}
     </ContextMenu.Content>
-  </ContextMenu.Root>;
+  </ContextMenu.Root></CanvasState.Provider>;
 }
 
 export const GraphEditor = memo(function GraphEditor(props: GraphProps) {

@@ -1,19 +1,21 @@
+import { createDataBlock, readDataBlock, stripFormulas, viewTypes, type DataBlock, type ViewType } from './data-model';
 import { graphShape, isGraphShape, type GraphShape } from './graph-shapes';
+
+export type { DataBlock };
 
 export const blockLanguage = 'nolora-block';
 const fence = '\x60\x60\x60';
-export const maxBlockSource = 256 * 1024;
+/** Large enough for a table with tens of thousands of records; graphs stay far below it. */
+export const maxBlockSource = 8 * 1024 * 1024;
 
 export const graphNames = { board: '画板', mind: '思维导图', flow: '流程图' } as const;
-export const dataViews = { grid: '数据表', gallery: '画册', kanban: '看板' } as const;
-export const recordStatuses = { todo: '待处理', doing: '进行中', done: '已完成' } as const;
+export const dataViews = viewTypes;
 const otherShapes = {
   note: '便签', image: '图片', text: '文字', ink: '笔迹',
 } as const;
 
 export type GraphKind = keyof typeof graphNames;
-export type DataView = keyof typeof dataViews;
-export type RecordStatus = keyof typeof recordStatuses;
+export type DataView = ViewType;
 export type NodeShape = GraphShape | keyof typeof otherShapes;
 export type Point = { x: number; y: number };
 export type Ink = { width: number; height: number; path: string };
@@ -24,8 +26,25 @@ export const edgeArrows = ['none', 'start', 'end', 'both'] as const;
 export type Port = typeof ports[number];
 export type LineStyle = { stroke?: string; weight?: number; dashed?: boolean };
 export type ShapeStyle = LineStyle & { fill?: string };
-export type MindLayout = 'right' | 'both';
-export type MindTopic = { collapsed?: boolean; layout?: MindLayout };
+export type MindLayout = 'both' | 'right' | 'left' | 'down' | 'tree' | 'fishbone';
+export const mindLayouts = ['both', 'right', 'left', 'down', 'tree', 'fishbone'] as const;
+export const topicMarkers = ['p1', 'p2', 'p3', 'star', 'flag', 'warn', 'idea', 'question'] as const;
+export type TopicMarker = typeof topicMarkers[number];
+export type MindBoundary = { label?: string; color?: string };
+/** `color` pins a first-level branch colour so it survives inserts and layout switches. */
+export type MindTopic = {
+  collapsed?: boolean;
+  layout?: MindLayout;
+  side?: 'left' | 'right';
+  color?: string;
+  marker?: TopicMarker;
+  todo?: 'open' | 'done';
+  tags?: string[];
+  note?: string;
+  link?: string;
+  boundary?: MindBoundary;
+  summary?: string;
+};
 export type GraphNode = Point & {
   id: string; label: string; shape: NodeShape; size?: Size; image?: string; ink?: Ink;
   rotation?: number; style?: ShapeStyle; topic?: MindTopic;
@@ -40,17 +59,14 @@ export type GraphEdge = {
 };
 export type GraphBlock = { version: 1; kind: GraphKind; nodes: GraphNode[]; edges: GraphEdge[] };
 
-export type DataField = { id: string; name: string };
-export type DataRecord = { id: string; title: string; status: RecordStatus; cover: string; values: Record<string, string> };
-export type DataBlock = { version: 1; kind: 'data'; view: DataView; fields: DataField[]; records: DataRecord[] };
 export type NoteBlock = GraphBlock | DataBlock;
 
 export function blockName(block: NoteBlock) {
-  return block.kind === 'data' ? dataViews[block.view] : graphNames[block.kind];
+  return block.kind === 'data' ? '多维表格' : graphNames[block.kind];
 }
 
 export function createBlock(kind: GraphKind | DataView): NoteBlock {
-  if (Object.hasOwn(dataViews, kind)) return { version: 1, kind: 'data', view: kind as DataView, fields: [], records: [] };
+  if (Object.hasOwn(dataViews, kind)) return createDataBlock(kind as DataView);
   const graph = kind as GraphKind;
   if (graph === 'board') return { version: 1, kind: graph, nodes: [], edges: [] };
   if (graph === 'mind') return {
@@ -66,7 +82,12 @@ export function createBlock(kind: GraphKind | DataView): NoteBlock {
 }
 
 export function blockSource(block: NoteBlock) {
-  return fence + blockLanguage + '\n' + JSON.stringify(block, null, 2) + '\n' + fence;
+  if (block.kind !== 'data') return fence + blockLanguage + '\n' + JSON.stringify(block, null, 2) + '\n' + fence;
+  // Tables keep one record per line: compact for big tables, and a change shows up as a one-line diff.
+  const { records, ...rest } = stripFormulas(block);
+  const head = JSON.stringify({ ...rest, records: [] }, null, 2);
+  const rows = records.map(record => '    ' + JSON.stringify(record)).join(',\n');
+  return fence + blockLanguage + '\n' + head.replace('"records": []', records.length ? '"records": [\n' + rows + '\n  ]' : '"records": []') + '\n' + fence;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -101,9 +122,23 @@ function validStyle(value: unknown) {
     && (value.weight === undefined || (typeof value.weight === 'number' && Number.isFinite(value.weight) && value.weight >= 0 && value.weight <= 12));
 }
 
+function validBoundary(value: unknown) {
+  return object(value) && (value.label === undefined || typeof value.label === 'string')
+    && (value.color === undefined || color(value.color));
+}
+
 function validTopic(value: unknown) {
   return object(value) && (value.collapsed === undefined || typeof value.collapsed === 'boolean')
-    && (value.layout === undefined || value.layout === 'right' || value.layout === 'both');
+    && (value.layout === undefined || mindLayouts.includes(value.layout as MindLayout))
+    && (value.side === undefined || value.side === 'left' || value.side === 'right')
+    && (value.color === undefined || color(value.color))
+    && (value.marker === undefined || topicMarkers.includes(value.marker as TopicMarker))
+    && (value.todo === undefined || value.todo === 'open' || value.todo === 'done')
+    && (value.tags === undefined || (Array.isArray(value.tags) && value.tags.every(item => typeof item === 'string')))
+    && (value.note === undefined || typeof value.note === 'string')
+    && (value.link === undefined || typeof value.link === 'string')
+    && (value.boundary === undefined || validBoundary(value.boundary))
+    && (value.summary === undefined || typeof value.summary === 'string');
 }
 
 function validEdge(edge: unknown, ids: Set<string>, mind: boolean): edge is GraphEdge {
@@ -129,22 +164,15 @@ export function readBlock(json: string): NoteBlock | null {
   if (json.length > maxBlockSource) return null;
   let value: unknown;
   try { value = JSON.parse(json); } catch { return null; }
-  if (!object(value) || value.version !== 1) return null;
-  if (value.kind === 'data') {
-    const { view, fields, records } = value;
-    if (!key(view, dataViews) || !Array.isArray(fields) || !identifiers(fields) || !Array.isArray(records) || !identifiers(records)) return null;
-    if (!fields.every(field => typeof field.name === 'string')) return null;
-    if (!records.every(record => typeof record.title === 'string' && typeof record.cover === 'string'
-      && key(record.status, recordStatuses) && object(record.values)
-      && Object.values(record.values).every(text => typeof text === 'string'))) return null;
-    return value as DataBlock;
-  }
+  if (!object(value)) return null;
+  if (value.kind === 'data') return readDataBlock(value);
+  if (value.version !== 1) return null;
   const { nodes, edges } = value;
   if (!key(value.kind, graphNames) || !Array.isArray(nodes) || !identifiers(nodes) || !Array.isArray(edges)) return null;
   if (!nodes.every(node => typeof node.label === 'string' && typeof node.shape === 'string'
     && (isGraphShape(node.shape) || key(node.shape, otherShapes))
     && Number.isFinite(node.x) && Number.isFinite(node.y)
-    && (node.size === undefined || ((isGraphShape(node.shape) || node.shape === 'note') && validSize(node.size)))
+    && (node.size === undefined || ((isGraphShape(node.shape) || node.shape === 'note' || node.shape === 'text') && validSize(node.size)))
     && (node.shape !== 'ink' || validInk(node.ink))
     && (node.image === undefined || typeof node.image === 'string')
     && (node.rotation === undefined || Number.isFinite(node.rotation))
@@ -182,7 +210,7 @@ export function nodeShapeName(shape: NodeShape) {
 
 export function nodeSize(node: Pick<GraphNode, 'shape' | 'size' | 'ink'>): Size {
   if (node.shape === 'ink' && node.ink) return { width: node.ink.width, height: node.ink.height };
-  if (node.shape === 'note' && node.size) return node.size;
+  if ((node.shape === 'note' || node.shape === 'text') && node.size) return node.size;
   if (isGraphShape(node.shape)) {
     const { width, height } = node.size ?? graphShape(node.shape);
     return { width, height };

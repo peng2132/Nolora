@@ -27,10 +27,10 @@ export const IconButton = forwardRef<HTMLButtonElement, ComponentPropsWithoutRef
 ));
 IconButton.displayName = 'IconButton';
 
-export function MenuContent({ children, align = 'end', side = 'bottom' }: {
-  children: ReactNode; align?: 'start' | 'end'; side?: 'top' | 'bottom';
+export function MenuContent({ children, align = 'end', side = 'bottom', className = '' }: {
+  children: ReactNode; align?: 'start' | 'end'; side?: 'top' | 'bottom'; className?: string;
 }) {
-  return <Menu.Portal><Menu.Content className="menu" align={align} side={side} sideOffset={7}>
+  return <Menu.Portal><Menu.Content className={className ? 'menu ' + className : 'menu'} align={align} side={side} sideOffset={7}>
     {children}
   </Menu.Content></Menu.Portal>;
 }

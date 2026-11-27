@@ -103,6 +103,18 @@ class ImageWidget extends WidgetType {
     frame.type = 'button';
     frame.className = 'cm-live-image';
     frame.setAttribute('aria-label', this.alt || '图片');
+    if (this.target.startsWith('nolora-uploading://')) {
+      frame.classList.add('uploading');
+      const spinner = document.createElement('span');
+      spinner.className = 'cm-live-image-spin';
+      spinner.setAttribute('aria-hidden', 'true');
+      const label = document.createElement('span');
+      label.className = 'cm-live-image-label';
+      label.textContent = this.alt || '正在上传图片…';
+      frame.append(spinner, label);
+      frame.addEventListener('mousedown', event => event.preventDefault());
+      return frame;
+    }
     const image = document.createElement('img');
     image.alt = this.alt;
     image.decoding = 'async';
@@ -118,7 +130,6 @@ class ImageWidget extends WidgetType {
       observer.disconnect();
       void this.load(this.target).then(url => {
         if (frame.isConnected) image.src = url;
-        else URL.revokeObjectURL(url);
       }).catch(() => { frame.classList.add('missing'); view.requestMeasure(); });
     }, { rootMargin: '100px' });
     observer.observe(frame);
@@ -127,8 +138,6 @@ class ImageWidget extends WidgetType {
   }
   destroy(dom: HTMLElement) {
     imageObservers.get(dom)?.disconnect();
-    const source = dom.querySelector('img')?.getAttribute('src');
-    if (source) URL.revokeObjectURL(source);
   }
 }
 const imageObservers = new WeakMap<HTMLElement, IntersectionObserver>();
@@ -296,10 +305,11 @@ function createDecorations(state: EditorState, area: Area, caret: number, docume
         if (name === 'Image') {
           const alt = state.sliceDoc(open.to, close.from);
           const line = state.doc.lineAt(from);
-          if (/^(https?:)?\/\//i.test(target)) {
-            replaceText(node, new TextWidget(alt || target, 'cm-live-link', target));
-          } else if (to <= line.to && !state.sliceDoc(line.from, from).trim() && !state.sliceDoc(to, line.to).trim()) {
+          const standalone = to <= line.to && !state.sliceDoc(line.from, from).trim() && !state.sliceDoc(to, line.to).trim();
+          if (standalone) {
             range.push(Decoration.replace({ block: true, widget: new ImageWidget(target, alt, document.loadImage) }).range(from, to));
+          } else if (/^(https?:)?\/\//i.test(target)) {
+            replaceText(node, new TextWidget(alt || target, 'cm-live-link', target));
           } else {
             return;
           }

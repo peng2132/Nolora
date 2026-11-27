@@ -14,8 +14,25 @@ export interface Vault {
   vaultId: string;
   sessionId: string;
   name: string;
+  path?: string;
   writable: boolean;
   preferences: Preferences;
+}
+
+export interface VaultStats {
+  path: string;
+  assetsDir: string;
+  notes: number;
+  folders: number;
+  images: number;
+  totalBytes: number;
+  orphanImages: number;
+}
+
+export interface BackupResult {
+  path: string;
+  files: number;
+  bytes: number;
 }
 
 export interface Format {

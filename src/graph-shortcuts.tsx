@@ -24,12 +24,13 @@ export function CanvasShortcuts({ kind, open, onOpenChange }: {
   const edit = [
     ['全选', modifier + ' A'], ['复制 / 剪切 / 粘贴', modifier + ' C / X / V'],
     ['创建副本', modifier + ' D'], ['撤销 / 重做', modifier + ' Z / ' + modifier + ' ⇧ Z'],
-    ['删除选中项', 'Delete'], ['编辑文字', 'F2'],
+    ['删除选中项', 'Delete'], ['编辑文字', 'F2 / 直接输入'],
+    ['对齐时临时不吸附', modifier + ' / ⌥ + 拖动'],
   ];
   const viewport = [
-    ['临时平移', 'Space + 拖动'], ['缩放', '+ / −'], ['恢复 100%', modifier + ' 0'],
+    ['临时平移', 'Space / 右键拖动'], ['缩放', '+ / −'], ['恢复 100%', modifier + ' 0'],
     ['画布全览', canvasKeys.fit], ['缩放到选中', canvasKeys.fitSelection], ['切换网格', canvasKeys.grid],
-    ['取消操作 / 返回', 'Esc'],
+    ['取消操作 / 取消选择', 'Esc'],
   ];
   const drawing = [
     ['选择 / 抓手', canvasKeys.select + ' / ' + canvasKeys.hand], ['图形库', canvasKeys.shapes],
@@ -43,7 +44,8 @@ export function CanvasShortcuts({ kind, open, onOpenChange }: {
   ];
   const topics = [
     ['添加子级', topicKeys.child], ['添加同级', topicKeys.sibling], ['插入父级', topicKeys.parent],
-    ['在主题间移动', '↑ ↓ ← →'], ['展开或折叠', topicKeys.fold],
+    ['调整同级顺序', '⌥ ↑ / ↓ / ← / →'], ['在主题间移动', '↑ ↓ ← →'], ['展开或折叠', topicKeys.fold],
+    ['新建自由主题', '双击空白画布'], ['搜索主题', modifier + ' F'],
   ];
   const groups = [
     ...(kind !== 'mind' ? [{ title: '绘图', values: drawing }] : []),

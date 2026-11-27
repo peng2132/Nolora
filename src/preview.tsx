@@ -6,6 +6,7 @@ import { attachmentUrl } from './attachment';
 import { blockCard, observeAssets } from './block-card';
 import { desktop } from './desktop';
 import { exampleSession } from './examples';
+import { prefersReducedMotion } from './motion';
 import { blockLanguage, readBlock } from './note-blocks';
 import { IconButton } from './ui';
 import type { Note, Snapshot } from './types';
@@ -76,6 +77,8 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
   const [rendered, setRendered] = useState<Rendered | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
+  const [activeHeading, setActiveHeading] = useState<string | null>(null);
+  const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const { path, text, editSeq } = snapshot;
 
@@ -99,7 +102,54 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
     return observeAssets(content.current, target => attachmentUrl(session, path, target));
   }, [path, rendered, session]);
 
+  useEffect(() => {
+    if (!outline || !rendered?.headings.length || !content.current) {
+      setActiveHeading(null);
+      return;
+    }
+    const scroller = content.current.closest<HTMLElement>('.preview-scroller');
+    if (!scroller) return;
+    let frame = 0;
+    const sync = () => {
+      frame = 0;
+      const top = scroller.getBoundingClientRect().top + 92;
+      const nodes = content.current?.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]');
+      if (!nodes?.length) return;
+      let current = nodes[0].id;
+      for (const node of nodes) {
+        if (node.getBoundingClientRect().top <= top) current = node.id;
+        else break;
+      }
+      setActiveHeading(prev => (prev === current ? prev : current));
+    };
+    const onScroll = () => { if (!frame) frame = requestAnimationFrame(sync); };
+    sync();
+    scroller.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      cancelAnimationFrame(frame);
+      scroller.removeEventListener('scroll', onScroll);
+    };
+  }, [outline, rendered]);
+
+  useEffect(() => {
+    if (!lightbox) return;
+    function onKey(event: KeyboardEvent) {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setLightbox(null);
+      }
+    }
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lightbox]);
+
   function follow(event: MouseEvent) {
+    const img = (event.target as HTMLElement).closest<HTMLImageElement>('img[data-asset]');
+    if (img?.src && img.classList.contains('loaded')) {
+      event.preventDefault();
+      setLightbox({ src: img.src, alt: img.alt });
+      return;
+    }
     const link = (event.target as HTMLElement).closest<HTMLAnchorElement>('a');
     if (!link) return;
     event.preventDefault();
@@ -109,7 +159,7 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
       try { hash = decodeURIComponent(hash); } catch { return; }
       const id = headingId(hash);
       [...(content.current?.querySelectorAll<HTMLElement>('[id]') ?? [])].find(heading => heading.id === id || heading.id === hash)
-        ?.scrollIntoView({ block: 'start' });
+        ?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
       return;
     }
     if (!target) return;
@@ -132,10 +182,21 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
     {outline && <aside className="outline-panel" aria-label="笔记大纲">
       <div className="outline-heading"><ListTree size={15} />大纲<IconButton label="关闭大纲" onClick={() => onOutline(false)}><X size={15} /></IconButton></div>
       {rendered?.headings.length ? rendered.headings.map(heading => <button key={heading.id}
+        aria-current={activeHeading === heading.id ? 'location' : undefined}
         style={{ paddingInlineStart: 10 + Math.max(0, heading.level - 2) * 12 }}
         onClick={() => [...(content.current?.querySelectorAll<HTMLElement>('[id]') ?? [])]
-          .find(node => node.id === heading.id)?.scrollIntoView({ block: 'start', behavior: 'smooth' })}>{heading.text}</button>)
+          .find(node => node.id === heading.id)?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })}>{heading.text}</button>)
         : <p>暂无小标题</p>}
     </aside>}
+    {lightbox && <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={lightbox.alt || '图片预览'}
+      onClick={() => setLightbox(null)}>
+      <button type="button" className="image-lightbox-close" aria-label="关闭大图预览" onClick={() => setLightbox(null)}>
+        <X size={18} />
+      </button>
+      <div className="image-lightbox-body" onClick={event => event.stopPropagation()}>
+        <img src={lightbox.src} alt={lightbox.alt} />
+        {lightbox.alt && <p>{lightbox.alt}</p>}
+      </div>
+    </div>}
   </div>;
 }

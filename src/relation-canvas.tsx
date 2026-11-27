@@ -42,10 +42,32 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
     } | null = null;
     let motion: ReturnType<typeof startRelationMotion> = null;
     let motionFrame: number | undefined;
+    let tween: { fromX: number; fromY: number; fromScale: number; toX: number; toY: number; toScale: number; start: number; duration: number } | null = null;
+    let zoomTarget: { scale: number; until: number } | null = null;
+    let focusBlend = 0;
+    let lastBlendTime: number | undefined;
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let lastClickNode = -1, doubleClickNode = -1;
     let palette = nodeColors.map(() => '#466957');
     let ink = '#29342e', line = '#60746c', accent = '#466957', paper = '#fbfcfa';
+
+    function cancelTween() {
+      tween = null;
+      zoomTarget = null;
+    }
+
+    function tweenTo(toX: number, toY: number, toScale: number, duration: number) {
+      if (reduceMotion.matches || duration <= 0) {
+        cancelTween();
+        x = toX;
+        y = toY;
+        scale = toScale;
+        schedule();
+        return;
+      }
+      tween = { fromX: x, fromY: y, fromScale: scale, toX, toY, toScale, start: performance.now(), duration };
+      schedule();
+    }
 
     function readColors() {
       const style = getComputedStyle(canvas);
@@ -62,7 +84,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       if (!frame) frame = requestAnimationFrame(draw);
     }
 
-    function fit() {
+    function fit(animate = false) {
       if (!width || !height) return;
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       for (let i = 0; i < nodes.length; i++) {
@@ -75,13 +97,28 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       const spaceY = Math.max(120, height - (nodes.length < 35 ? 218 : 110));
       fitted = Math.min(1.7, spaceX / Math.max(62, maxX - minX), spaceY / Math.max(62, maxY - minY));
       minScale = Math.min(0.12, fitted * 0.35);
-      scale = fitted;
-      x = width / 2 - (minX + maxX) * scale / 2;
-      y = height / 2 - (minY + maxY) * scale / 2;
-      schedule();
+      const toScale = fitted;
+      const toX = width / 2 - (minX + maxX) * toScale / 2;
+      const toY = height / 2 - (minY + maxY) * toScale / 2;
+      zoomTarget = null;
+      tweenTo(toX, toY, toScale, animate ? 240 : 0);
     }
 
-    function zoomAt(factor: number, px: number, py: number) {
+    function zoomAt(factor: number, px: number, py: number, duration = 0) {
+      if (duration > 0 && !reduceMotion.matches) {
+        const now = performance.now();
+        const active = zoomTarget && now < zoomTarget.until;
+        const baseScale = active ? zoomTarget!.scale : scale;
+        const baseX = active && tween ? tween.toX : x;
+        const baseY = active && tween ? tween.toY : y;
+        const next = clamp(baseScale * factor, minScale, 6);
+        const nextX = px - (px - baseX) * next / baseScale;
+        const nextY = py - (py - baseY) * next / baseScale;
+        zoomTarget = { scale: next, until: now + duration + 60 };
+        tweenTo(nextX, nextY, next, duration);
+        return;
+      }
+      cancelTween();
       const next = clamp(scale * factor, minScale, 6);
       x = px - (px - x) * next / scale;
       y = py - (py - y) * next / scale;
@@ -110,6 +147,15 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
 
     function draw(time: number) {
       frame = 0;
+      if (tween) {
+        const progress = reduceMotion.matches ? 1 : clamp((time - tween.start) / tween.duration, 0, 1);
+        const eased = 1 - Math.pow(1 - progress, 3);
+        x = tween.fromX + (tween.toX - tween.fromX) * eased;
+        y = tween.fromY + (tween.toY - tween.fromY) * eased;
+        scale = tween.fromScale * Math.pow(tween.toScale / tween.fromScale, eased);
+        if (progress >= 1) tween = null;
+        else schedule();
+      }
       if (motion) {
         const seconds = motionFrame === undefined ? 1 / 60 : Math.min(0.05, (time - motionFrame) / 1000);
         if (!reduceMotion.matches && motion.advance(seconds, scale)) {
@@ -123,6 +169,19 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       const ctx = context!;
       const hover = drag?.node ?? (point ? hit(point.x, point.y) : -1);
       const focus = hover !== -1 ? hover : live.current.selected;
+      const targetBlend = focus !== -1 ? 1 : 0;
+      if (reduceMotion.matches) {
+        focusBlend = targetBlend;
+        lastBlendTime = undefined;
+      } else if (Math.abs(targetBlend - focusBlend) > 0.004) {
+        const dt = lastBlendTime === undefined ? 1 / 60 : Math.min(0.05, (time - lastBlendTime) / 1000);
+        focusBlend += (targetBlend - focusBlend) * (1 - Math.exp(-dt * 15));
+        lastBlendTime = time;
+        schedule();
+      } else {
+        focusBlend = targetBlend;
+        lastBlendTime = undefined;
+      }
       const adjacent = connected[focus];
       const inFocus = (id: number) => id === focus || adjacent?.has(id);
       canvas!.style.cursor = drag ? 'grabbing' : hover !== -1 ? 'move' : 'grab';
@@ -156,7 +215,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
             ctx.lineTo(arrowX - ux * 6 - uy * 3, arrowY - uy * 6 + ux * 3);
           }
         }
-        ctx.globalAlpha = highlight ? 0.72 : focus < 0 ? 0.24 : 0.065;
+        ctx.globalAlpha = highlight ? 0.72 * focusBlend : 0.24 - 0.175 * focusBlend;
         ctx.strokeStyle = highlight ? accent : line;
         ctx.lineWidth = relationDefaults.linkThickness * (highlight ? 1.4 : 1);
         ctx.stroke();
@@ -165,7 +224,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       if (focus !== -1) drawEdges(true);
 
       function drawNodes(highlight: boolean) {
-        ctx.globalAlpha = highlight ? 1 : focus === -1 ? 0.83 : 0.23;
+        ctx.globalAlpha = highlight ? 1 : 0.83 - 0.60 * focusBlend;
         swatches.forEach((ids, color) => {
           ctx.beginPath();
           for (const id of ids) {
@@ -187,9 +246,11 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       if (ring >= 0) {
         ctx.beginPath();
         ctx.arc(xs[ring], ys[ring], radius(ring) + 4, 0, 2 * Math.PI);
+        ctx.globalAlpha = focus !== -1 ? Math.max(0.2, focusBlend) : 1;
         ctx.strokeStyle = accent;
         ctx.lineWidth = 1;
         ctx.stroke();
+        ctx.globalAlpha = 1;
       }
 
       ctx.font = '12px "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif';
@@ -244,6 +305,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
 
     function pointerDown(event: PointerEvent) {
       if (event.button !== 0 || !event.isPrimary) return;
+      cancelTween();
       const px = event.offsetX, py = event.offsetY;
       const node = hit(px, py);
       if (node >= 0 && motion?.source !== node) {
@@ -328,13 +390,13 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
     function keyboard(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       switch (event.key) {
-        case 'ArrowLeft': x += 44; break;
-        case 'ArrowRight': x -= 44; break;
-        case 'ArrowUp': y += 44; break;
-        case 'ArrowDown': y -= 44; break;
-        case '+': case '=': zoomAt(1.22, width / 2, height / 2); break;
-        case '-': zoomAt(1 / 1.22, width / 2, height / 2); break;
-        case '0': fit(); break;
+        case 'ArrowLeft': tweenTo(x + 44, y, scale, 120); break;
+        case 'ArrowRight': tweenTo(x - 44, y, scale, 120); break;
+        case 'ArrowUp': tweenTo(x, y + 44, scale, 120); break;
+        case 'ArrowDown': tweenTo(x, y - 44, scale, 120); break;
+        case '+': case '=': zoomAt(1.22, width / 2, height / 2, 150); break;
+        case '-': zoomAt(1 / 1.22, width / 2, height / 2, 150); break;
+        case '0': fit(true); break;
         case 'Enter': if (live.current.selected >= 0) live.current.onOpen(live.current.selected); break;
         default: return;
       }
@@ -343,13 +405,12 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
     }
 
     controls.current = {
-      fit, zoom: factor => zoomAt(factor, width / 2, height / 2), paint: schedule,
+      fit: () => fit(true), zoom: factor => zoomAt(factor, width / 2, height / 2, 150), paint: schedule,
       locate(node) {
-        scale = Math.max(scale, 0.88);
-        x = width / 2 - coordinates[node * 2] * scale;
-        y = height / 2 - coordinates[node * 2 + 1] * scale;
+        const nextScale = Math.max(scale, 0.88);
         point = null;
-        schedule();
+        zoomTarget = null;
+        tweenTo(width / 2 - coordinates[node * 2] * nextScale, height / 2 - coordinates[node * 2 + 1] * nextScale, nextScale, 240);
       },
     };
     const listeners = new AbortController();
@@ -368,7 +429,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
     const size = new ResizeObserver(onResize);
     size.observe(canvas);
     const theme = new MutationObserver(readColors);
-    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'data-palette'] });
+    theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     readColors();
     onResize();
     return () => {

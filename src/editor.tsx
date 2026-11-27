@@ -10,8 +10,10 @@ import { GFM } from '@lezer/markdown';
 import { attachmentUrl } from './attachment';
 import { BlockWorkspace } from './block-workspace';
 import { desktop, mac, native } from './desktop';
+import { loadImageBedConfig } from './image-bed';
 import { frontmatterEnd, liveMarkdown, wikiLinks } from './live-markdown';
 import { blockSource, maxBlockSource, readBlockSource, type NoteBlock } from './note-blocks';
+import { createNoteSearchPanel, editorPhrases } from './editor-search';
 import { slashMenu } from './slash-menu';
 import { problem } from './types';
 import './blocks.css';
@@ -32,6 +34,84 @@ function isPlainLine(element: Element | null | undefined) {
   return element?.className === 'cm-line'
     && (element.childElementCount === 0
       || (element.childElementCount === 1 && element.firstElementChild?.tagName === 'BR'));
+}
+
+export function insertImageMarkdown(view: EditorView, target: string, alt = '图片', at?: number) {
+  const pos = at ?? view.state.selection.main.from;
+  const end = at ?? view.state.selection.main.to;
+  const cleanAlt = alt.replace(/[\[\]\r\n]/g, '').trim() || '图片';
+  const line = view.state.doc.lineAt(pos);
+  const needsNewline = pos > line.from && view.state.sliceDoc(line.from, pos).trim().length > 0;
+  const text = (needsNewline ? '\n' : '') + `![${cleanAlt}](${target})\n`;
+  view.dispatch({
+    changes: { from: pos, to: end, insert: text },
+    selection: { anchor: pos + text.length },
+    userEvent: 'input',
+  });
+  view.focus();
+}
+
+export function insertImageUploadPlaceholder(view: EditorView, alt = '图片', at?: number): string {
+  const token = `nolora-uploading://${crypto.randomUUID()}`;
+  const pos = at ?? view.state.selection.main.from;
+  const end = at ?? view.state.selection.main.to;
+  const cleanAlt = alt.replace(/[\[\]\r\n]/g, '').trim() || '图片';
+  const line = view.state.doc.lineAt(pos);
+  const needsNewline = pos > line.from && view.state.sliceDoc(line.from, pos).trim().length > 0;
+  const text = (needsNewline ? '\n' : '') + `![正在上传 ${cleanAlt}…](${token})\n`;
+  view.dispatch({
+    changes: { from: pos, to: end, insert: text },
+    selection: { anchor: pos + text.length },
+    userEvent: 'input',
+  });
+  view.focus();
+  return token;
+}
+
+export function resolveImageUploadPlaceholder(view: EditorView, token: string, target: string | null, alt = '图片') {
+  const doc = view.state.doc.toString();
+  const marker = `(${token})`;
+  const markerEnd = doc.indexOf(marker);
+  if (markerEnd === -1) {
+    if (target) insertImageMarkdown(view, target, alt);
+    return;
+  }
+  const start = doc.lastIndexOf('![', markerEnd);
+  if (start === -1) {
+    if (target) insertImageMarkdown(view, target, alt);
+    return;
+  }
+  const end = markerEnd + marker.length;
+  const cleanAlt = alt.replace(/[\[\]\r\n]/g, '').trim() || '图片';
+  if (target) {
+    view.dispatch({
+      changes: { from: start, to: end, insert: `![${cleanAlt}](${target})` },
+      userEvent: 'input',
+    });
+  } else {
+    const removeTo = doc[end] === '\n' ? end + 1 : end;
+    view.dispatch({
+      changes: { from: start, to: removeTo, insert: '' },
+      userEvent: 'input',
+    });
+  }
+}
+
+function droppedImageFiles(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const files: File[] = [];
+  for (const file of Array.from(data.files)) {
+    if (file.type.startsWith('image/')) files.push(file);
+  }
+  if (!files.length) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind === 'file' && item.type.startsWith('image/')) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+  }
+  return files;
 }
 
 const editingKeys = defaultKeymap.flatMap(binding => {
@@ -77,14 +157,22 @@ export function Editor({ text, readOnly, visible, focus, source, session, path, 
   const presentation = useRef<Extension | null>(null);
   const blockRange = useRef<{ from: number; to: number; text: string } | null>(null);
   const [activeBlock, setActiveBlock] = useState<NoteBlock | null>(null);
+  const [draggingImage, setDraggingImage] = useState(false);
+  const dragDepth = useRef(0);
   const loadImage = useCallback((target: string) => attachmentUrl(session, path, target), [session, path]);
   const initial = useRef({ text, readOnly, source, session, path });
   const events = useRef({ attach, change, onLink, notify });
   events.current = { attach, change, onLink, notify };
   const pickImage = useCallback(async () => {
-    try { return await desktop.pickImage(session, path); }
+    try { return await desktop.pickImage(session, path, message => events.current.notify(message)); }
     catch (error) { events.current.notify(problem(error).message); return null; }
   }, [session, path]);
+  const saveImage = useCallback(async (file: Blob, name?: string) => {
+    try { return await desktop.saveImage(session, path, file, name, message => events.current.notify(message)); }
+    catch (error) { events.current.notify(problem(error).message); return null; }
+  }, [session, path]);
+  const imageSaver = useRef(saveImage);
+  imageSaver.current = saveImage;
 
   useLayoutEffect(() => {
     let compositionChanged = false;
@@ -114,7 +202,8 @@ export function Editor({ text, readOnly, visible, focus, source, session, path, 
         extensions: [
           history(), indentOnInput(), bracketMatching(),
           markdown({ extensions: [GFM, wikiLinks] }),
-          syntaxHighlighting(highlighting), search({ top: true }), placeholder('写下你的第一个念头…'),
+          EditorState.phrases.of(editorPhrases),
+          syntaxHighlighting(highlighting), search({ top: true, createPanel: createNoteSearchPanel }), placeholder('写下你的第一个念头…'),
           EditorView.lineWrapping,
           lock.current.of(EditorState.readOnly.of(initial.current.readOnly)),
           appearance.current.of(initial.current.source ? sourceAppearance : presentation.current),
@@ -128,6 +217,54 @@ export function Editor({ text, readOnly, visible, focus, source, session, path, 
               compositionChanged = false;
               events.current.change(update.view);
             }
+          }),
+          EditorView.domEventHandlers({
+            paste(event, editor) {
+              if (editor.state.readOnly) return false;
+              const files = droppedImageFiles(event.clipboardData);
+              if (!files.length) return false;
+              event.preventDefault();
+              void (async () => {
+                for (const file of files) {
+                  const alt = file.name.replace(/\.[^.]+$/, '') || '截图';
+                  const token = insertImageUploadPlaceholder(editor, alt);
+                  const target = await imageSaver.current(file, file.name);
+                  if (view.current === editor) {
+                    resolveImageUploadPlaceholder(editor, token, target, alt);
+                  }
+                }
+              })();
+              return true;
+            },
+            dragover(event) {
+              if (!Array.from(event.dataTransfer?.items ?? []).some(item => item.kind === 'file' && item.type.startsWith('image/'))) return false;
+              event.preventDefault();
+              return true;
+            },
+            drop(event, editor) {
+              setDraggingImage(false);
+              dragDepth.current = 0;
+              if (editor.state.readOnly) return false;
+              const files = droppedImageFiles(event.dataTransfer);
+              if (!files.length) return false;
+              event.preventDefault();
+              let at = editor.posAtCoords({ x: event.clientX, y: event.clientY }) ?? editor.state.selection.main.to;
+              const placeholders = files.map(file => {
+                const alt = file.name.replace(/\.[^.]+$/, '') || '图片';
+                const token = insertImageUploadPlaceholder(editor, alt, at);
+                at = editor.state.selection.main.to;
+                return { file, alt, token };
+              });
+              void (async () => {
+                for (const item of placeholders) {
+                  const target = await imageSaver.current(item.file, item.file.name);
+                  if (view.current === editor) {
+                    resolveImageUploadPlaceholder(editor, item.token, target, item.alt);
+                  }
+                }
+              })();
+              return true;
+            },
           }),
           EditorView.domEventObservers({
             compositionend(_, view) {
@@ -204,11 +341,34 @@ export function Editor({ text, readOnly, visible, focus, source, session, path, 
     return true;
   }
 
+  function hasImageDrag(items: DataTransferItemList | undefined) {
+    return Array.from(items ?? []).some(item => item.kind === 'file' && item.type.startsWith('image/'));
+  }
+
   return <>
-    <div className={'editor-mount' + (source ? '' : ' live-editor')} ref={mount} hidden={!visible} />
+    <div className="editor-shell" hidden={!visible}
+      onDragEnter={event => {
+        if (readOnly || !hasImageDrag(event.dataTransfer?.items)) return;
+        dragDepth.current++;
+        setDraggingImage(true);
+      }}
+      onDragLeave={() => {
+        if (dragDepth.current <= 0) return;
+        dragDepth.current--;
+        if (dragDepth.current === 0) setDraggingImage(false);
+      }}
+      onDrop={() => {
+        dragDepth.current = 0;
+        setDraggingImage(false);
+      }}>
+      <div className={'editor-mount' + (source ? '' : ' live-editor')} ref={mount} />
+      {draggingImage && !readOnly && <div className="editor-drop-overlay" aria-hidden="true">
+        <span>{loadImageBedConfig().provider !== 'local' ? '松开即可上传图片到图床' : '松开即可插入图片'}</span>
+      </div>}
+    </div>
     {activeBlock && visible && !source &&
       <BlockWorkspace block={activeBlock} onReturn={closeBlock} write={writeBlock} save={save} status={status} saveIssue={saveIssue}
-        onSession={onBlockEditing} loadImage={loadImage} pickImage={pickImage} />
+        onSession={onBlockEditing} loadImage={loadImage} pickImage={pickImage} saveImage={saveImage} />
     }
   </>;
 }

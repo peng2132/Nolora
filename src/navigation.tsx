@@ -1,14 +1,13 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownAZ, ArrowDownWideNarrow, BookOpen, ChevronDown, ChevronRight, Clock3, FilePlus2, FileText,
-  Folder, FolderOpen, FolderPlus, Hash, Layers, MoreHorizontal, Network, PanelLeft, PencilLine, Plus, Search, Settings2, Star, Trash2,
+  Folder, FolderOpen, FolderPlus, FolderTree, Hash, Layers, MoreHorizontal, Network, PencilLine, Plus, Search, Settings2, Star, Trash2,
 } from 'lucide-react';
-import { mac, modifier } from './desktop';
+import { mac, modifier, native } from './desktop';
 import { exampleSession } from './examples';
 import { NoteActions, type NoteActionOptions } from './note-actions';
 import { ContextMenu, ContextMenuContent, IconButton, Menu, MenuContent, MenuItem, openContextFromKeyboard } from './ui';
 import { fileName, folderName, noteName, type Catalog, type Note, type Preferences, type Scope, type Vault } from './types';
-import logo from './assets/nolora.png';
 
 const mainScopes = [
   { kind: 'all', name: '全部笔记', icon: Layers },
@@ -23,15 +22,20 @@ export function scopeName(scope: Scope) {
 }
 
 const revealLabel = mac ? '在访达中显示' : '在文件管理器中显示';
+const macTitlebar = native && mac;
+const compareTitles = new Intl.Collator('zh-CN').compare;
 export type FolderAction = 'open' | 'note' | 'folder' | 'rename' | 'reveal' | 'trash';
 
 function FolderActions({ options, onSelect, context = false }: {
   options: NoteActionOptions; onSelect: (action: FolderAction) => void; context?: boolean;
 }) {
-  if (!options.files) return <MenuItem context={context} icon={<FolderOpen />} onSelect={() => onSelect('open')}>在列表中查看</MenuItem>;
+  const openList = <MenuItem context={context} icon={<FolderOpen />} onSelect={() => onSelect('open')}>在列表中查看</MenuItem>;
+  if (!options.files) return openList;
   const Separator = context ? ContextMenu.Separator : Menu.Separator;
   const locked = options.busy || !options.writable;
   return <>
+    {openList}
+    <Separator className="menu-separator" />
     <MenuItem context={context} icon={<FilePlus2 />} disabled={locked} onSelect={() => onSelect('note')}>新建笔记…</MenuItem>
     <MenuItem context={context} icon={<FolderPlus />} disabled={locked} onSelect={() => onSelect('folder')}>新建子文件夹…</MenuItem>
     <Separator className="menu-separator" />
@@ -63,12 +67,12 @@ function duplicateLocations(notes: Note[]) {
   return locations;
 }
 
-export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onFolderAction, onSettings, onDrafts, onExample, open, navigationVisible, onToggle, graphOpen, onGraph }: {
+export const Sidebar = memo(function Sidebar({ vault, catalog, preferences, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onFolderAction, onSettings, onDrafts, onExample, open, drawerState, navigationVisible, swapMotion, onToggle, graphOpen, onGraph }: {
   vault: Vault | null; catalog: Catalog; preferences: Preferences; scope: Scope; onScope: (scope: Scope) => void;
   activePath?: string; onNote: (path: string) => void; actions: NoteActionOptions;
   onSearch: () => void; onOpenVault: () => void; onFolder: () => void; onSettings: () => void;
   onFolderAction: (action: FolderAction, path: string) => void; onRevealVault: () => void;
-  onDrafts: () => void; onExample: () => void; open: boolean; navigationVisible: boolean; onToggle: () => void;
+  onDrafts: () => void; onExample: () => void; open: boolean; drawerState?: 'open' | 'closed'; navigationVisible: boolean; swapMotion?: boolean; onToggle: () => void;
   graphOpen: boolean; onGraph: () => void;
 }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -76,11 +80,17 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
   const [showTags, setShowTags] = useState(true);
   const [libraryMenu, setLibraryMenu] = useState(false);
   const directorySearch = useRef<HTMLButtonElement>(null);
+  const directoryScroll = useRef<HTMLDivElement>(null);
+  const directoryOffset = useRef(0);
   const selectedFolder = scope.kind === 'folder' ? scope.value : '';
   const vaultName = vault?.name ?? '笔记库';
   useLayoutEffect(() => {
     if (open) directorySearch.current?.focus({ preventScroll: true });
   }, [open]);
+  useLayoutEffect(() => {
+    if (navigationVisible && directoryScroll.current) directoryScroll.current.scrollTop = directoryOffset.current;
+  }, [navigationVisible]);
+  useEffect(() => { if (!navigationVisible) setLibraryMenu(false); }, [navigationVisible]);
   useEffect(() => { setExpanded(new Set()); }, [vault?.sessionId]);
   useEffect(() => {
     const ancestor = folderName(selectedFolder);
@@ -94,7 +104,7 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
   const tags = useMemo(() => {
     const result = new Map<string, number>();
     for (const note of catalog.notes) for (const tag of note.tags) result.set(tag, (result.get(tag) ?? 0) + 1);
-    return [...result].sort(([a], [b]) => a.localeCompare(b, 'zh-CN'));
+    return [...result].sort(([a], [b]) => compareTitles(a, b));
   }, [catalog.notes]);
   const branches = useMemo(() => {
     const folders = new Map<string, string[]>();
@@ -104,7 +114,7 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
       siblings.push(path);
       folders.set(parent, siblings);
     }
-    for (const children of folders.values()) children.sort((a, b) => a.localeCompare(b, 'zh-CN'));
+    for (const children of folders.values()) children.sort(compareTitles);
     return folders;
   }, [catalog.folders]);
   const folderNotes = useMemo(() => {
@@ -115,11 +125,12 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
       siblings.push(note);
       notes.set(folder, siblings);
     }
-    for (const siblings of notes.values()) siblings.sort((a, b) => (a.title || a.path).localeCompare(b.title || b.path, 'zh-CN'));
+    for (const siblings of notes.values()) siblings.sort((a, b) => compareTitles(a.title || a.path, b.title || b.path));
     return notes;
   }, [catalog.notes]);
   const favorites = useMemo(() => new Set(preferences.favorites), [preferences.favorites]);
   const isExample = vault?.sessionId === exampleSession;
+  const rootNotes = folderNotes.get('') ?? [];
 
   function toggleFolder(path: string) {
     setExpanded(before => {
@@ -130,32 +141,35 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
     });
   }
 
+  function noteRows(notes: Note[]) {
+    const locations = duplicateLocations(notes);
+    return notes.slice(0, 80).map(note => <NoteRow key={note.path} note={note} selected={note.path === activePath}
+      favorite={favorites.has(note.path)} onSelect={onNote} actions={actions} location={locations.get(note.path)} />);
+  }
+
   function rows(parent: string, depth = 0) {
     const indent = Math.min(depth, 5) * 11;
     return (branches.get(parent) ?? []).map(path => {
       const selected = !graphOpen && scope.kind === 'folder' && scope.value === path;
       const notes = folderNotes.get(path) ?? [];
-      const children = branches.has(path) || notes.length > 0;
+      const empty = !catalog.indexing && !branches.has(path) && !notes.length;
       const visible = expanded.has(path);
       const currentParent = visible && activePath?.startsWith(path + '/');
-      const locations = visible ? duplicateLocations(notes) : undefined;
-      const FolderIcon = selected || visible ? FolderOpen : Folder;
+      const FolderIcon = visible ? FolderOpen : Folder;
       const label = '「' + fileName(path) + '」的文件夹操作';
       const selectAction = (action: FolderAction) => onFolderAction(action, path);
       return <div key={path}>
         <ContextMenu.Root>
           <ContextMenu.Trigger asChild>
             <div className={'folder-row' + (selected ? ' selected' : '')}
-              data-current-parent={currentParent || undefined} style={{ paddingInlineStart: indent }}>
-              {children ? <button type="button" className="folder-disclosure" aria-label={(visible ? '折叠' : '展开') + fileName(path)}
-                aria-expanded={visible} onKeyDown={openContextFromKeyboard}
-                onClick={event => { if (!mac || !event.ctrlKey) toggleFolder(path); }}>{visible ? <ChevronDown /> : <ChevronRight />}</button>
-                : <span className="folder-indent" />}
-              <button type="button" className="folder-link" aria-current={selected ? 'page' : undefined}
+              data-current-parent={currentParent || undefined}>
+              <button type="button" className="folder-link" aria-expanded={visible} aria-current={selected ? 'page' : undefined}
+                style={{ paddingInlineStart: indent }}
                 onKeyDown={openContextFromKeyboard} onClick={event => {
-                  if (!mac || !event.ctrlKey) onScope({ kind: 'folder', value: path });
+                  if (!mac || !event.ctrlKey) toggleFolder(path);
                 }} title={path}>
-                <FolderIcon /><span>{fileName(path)}</span>
+                <span className="folder-disclosure" aria-hidden="true"><ChevronRight className="chevron-indicator" /></span>
+                <FolderIcon aria-hidden="true" /><span className="folder-name">{fileName(path)}</span>
               </button>
               {actions.files && <Menu.Root>
                 <Menu.Trigger asChild>
@@ -169,9 +183,9 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
         </ContextMenu.Root>
         {visible && <>
           {rows(path, depth + 1)}
-          {notes.length > 0 && <div className="tree-notes" style={{ marginInlineStart: 19 + indent }}>
-            {notes.slice(0, 80).map(note => <NoteRow key={note.path} note={note} selected={note.path === activePath}
-              favorite={favorites.has(note.path)} onSelect={onNote} actions={actions} location={locations?.get(note.path)} />)}
+          {(notes.length > 0 || empty) && <div className="tree-notes" style={{ marginInlineStart: 19 + indent }}>
+            {noteRows(notes)}
+            {empty && <p className="tree-empty">暂无笔记</p>}
             {notes.length > 80 && <button type="button" className="text-button tree-more"
               onClick={() => onScope({ kind: 'folder', value: path })}>查看全部 {notes.length} 篇</button>}
           </div>}
@@ -181,15 +195,16 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
   }
 
   return <>
+    {macTitlebar && <div className="window-titlebar" data-tauri-drag-region aria-hidden="true" />}
     <nav className="app-rail" aria-label="常用导航">
-      <div className="rail-brand" data-tauri-drag-region="deep"><img src={logo} alt="Nolora" /></div>
       <div className="rail-actions">
         <div className="rail-group">
-          <IconButton label="文件夹和标签" aria-controls="library-navigation" aria-expanded={navigationVisible} onClick={onToggle}><PanelLeft /></IconButton>
+          <IconButton label="文件夹和标签" aria-controls={navigationVisible ? 'library-navigation' : undefined}
+            aria-expanded={navigationVisible} onClick={onToggle}><FolderTree aria-hidden="true" /></IconButton>
         </div>
         <div className="rail-group">
           {mainScopes.map(({ kind, name, icon: Icon }) => <IconButton key={kind} label={name}
-            aria-current={!graphOpen && scope.kind === kind ? 'page' : undefined} onClick={() => onScope({ kind })}>
+            aria-current={!navigationVisible && !graphOpen && scope.kind === kind ? 'page' : undefined} onClick={() => onScope({ kind })}>
             <Icon />
           </IconButton>)}
           <IconButton label="关系图谱" aria-current={graphOpen ? 'page' : undefined} disabled={!vault} onClick={onGraph}><Network /></IconButton>
@@ -198,26 +213,33 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
       </div>
       <div className="rail-footer"><IconButton label="设置" onClick={onSettings}><Settings2 /></IconButton></div>
     </nav>
-    <aside id="library-navigation" className={'sidebar' + (open ? ' sidebar-open' : '')} aria-label="笔记库导航">
+    {navigationVisible && <aside id="library-navigation" className={'sidebar' + (open ? ' sidebar-open' : '')}
+      data-state={open ? (drawerState ?? 'open') : undefined}
+      data-swap={!open && swapMotion ? 'left' : undefined}
+      inert={open && drawerState === 'closed'}
+      aria-label="笔记库导航">
       <header className="sidebar-header" data-tauri-drag-region="deep">
         <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={onSearch}>
           <Search aria-hidden="true" /><span>搜索笔记</span><kbd aria-hidden="true">{modifier} K</kbd>
         </button>
         <div className="group-header">
           <button type="button" aria-expanded={showFolders} onClick={() => setShowFolders(!showFolders)}>
-            {showFolders ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<span>文件夹</span>
+            <ChevronRight size={12} className="chevron-indicator" /><span>文件夹</span>
           </button>
           <IconButton label="新建文件夹" onClick={onFolder} disabled={!vault?.writable}><Plus size={14} /></IconButton>
         </div>
       </header>
-      <div className="sidebar-scroll">
+      <div className="sidebar-scroll" ref={directoryScroll} onScroll={event => { directoryOffset.current = event.currentTarget.scrollTop; }}>
         {showFolders && <div className="folder-tree">{rows('')}
+          {noteRows(rootNotes)}
+          {rootNotes.length > 80 && <button type="button" className="text-button tree-more"
+            onClick={() => onScope({ kind: 'all' })}>查看全部笔记</button>}
           {!catalog.folders.length && !catalog.indexing && vault?.writable &&
             <button className="folder-link create-folder-link" onClick={onFolder}><FolderPlus size={16} />新建文件夹</button>}
         </div>}
         {tags.length > 0 && <section className="tag-group">
           <div className="group-header"><button type="button" aria-expanded={showTags} onClick={() => setShowTags(!showTags)}>
-            {showTags ? <ChevronDown size={12} /> : <ChevronRight size={12} />}<span>标签</span>
+            <ChevronRight size={12} className="chevron-indicator" /><span>标签</span>
           </button></div>
           {showTags && <div className="tag-nav">{tags.map(([tag, count]) => <button type="button" key={tag} className="tag-row"
             aria-current={!graphOpen && scope.kind === 'tag' && scope.value === tag ? 'page' : undefined}
@@ -247,9 +269,9 @@ export function Sidebar({ vault, catalog, preferences, scope, activePath, onNote
           </MenuContent>
         </Menu.Root>
       </div>
-    </aside>
+    </aside>}
   </>;
-}
+});
 
 function NoteRow({ note, selected, favorite, actions, onSelect, location }: {
   note: Note; selected: boolean; favorite: boolean; actions: NoteActionOptions;
@@ -284,8 +306,8 @@ function NoteRow({ note, selected, favorite, actions, onSelect, location }: {
   </ContextMenu.Root>;
 }
 
-export function NoteList({ notes, scope, activePath, favorites, indexing, skipped, inert, onNew, onSelect, actions }: {
-  notes: Note[]; scope: Scope; activePath?: string; favorites: string[]; indexing: boolean; skipped: number; inert: boolean;
+export const NoteList = memo(function NoteList({ notes, scope, activePath, favorites, indexing, skipped, visible, inert, swapMotion, onNew, onSelect, actions }: {
+  notes: Note[]; scope: Scope; activePath?: string; favorites: string[]; indexing: boolean; skipped: number; visible: boolean; inert: boolean; swapMotion?: boolean;
   onNew: () => void; onSelect: (path: string) => void;
   actions: NoteActionOptions;
 }) {
@@ -293,15 +315,24 @@ export function NoteList({ notes, scope, activePath, favorites, indexing, skippe
   const [limit, setLimit] = useState(80);
   const sentinel = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
+  const scrollOffset = useRef(0);
   const title = scopeName(scope);
   const sorted = useMemo(() => {
-    if (sort === 'name') return [...notes].sort((a, b) => (a.title || a.path).localeCompare(b.title || b.path, 'zh-CN'));
+    if (!visible) return [];
+    if (sort === 'name') return [...notes].sort((a, b) => compareTitles(a.title || a.path, b.title || b.path));
     if (scope.kind === 'recent') return notes;
     return [...notes].sort((a, b) => b.modified - a.modified);
-  }, [notes, sort, scope.kind]);
-  const locations = useMemo(() => duplicateLocations(notes), [notes]);
+  }, [notes, sort, scope.kind, visible]);
+  const locations = useMemo(() => visible ? duplicateLocations(notes) : null, [notes, visible]);
   const pinned = useMemo(() => new Set(favorites), [favorites]);
-  useEffect(() => { setLimit(80); if (list.current) list.current.scrollTop = 0; }, [title, sort]);
+  useLayoutEffect(() => {
+    scrollOffset.current = 0;
+    if (list.current) list.current.scrollTop = 0;
+  }, [title, sort]);
+  useEffect(() => { setLimit(80); }, [title, sort]);
+  useLayoutEffect(() => {
+    if (visible && list.current) list.current.scrollTop = scrollOffset.current;
+  }, [visible]);
   useEffect(() => {
     if (sorted.length <= limit || !sentinel.current) return;
     const observer = new IntersectionObserver(entries => {
@@ -310,8 +341,9 @@ export function NoteList({ notes, scope, activePath, favorites, indexing, skippe
     observer.observe(sentinel.current);
     return () => observer.disconnect();
   }, [limit, sorted.length]);
-  const visible = sorted.slice(0, limit);
-  return <section className="note-list" aria-label={title} inert={inert}>
+  if (!visible) return null;
+  const rows = sorted.slice(0, limit);
+  return <section className="note-list" aria-label={title} inert={inert} data-swap={swapMotion ? 'right' : undefined}>
     <header className="list-header" data-tauri-drag-region="deep">
       <div className="list-title">
         <h2 title={title}>{title}</h2>
@@ -330,9 +362,9 @@ export function NoteList({ notes, scope, activePath, favorites, indexing, skippe
         <IconButton label="新建笔记" shortcut={modifier + ' N'} className="new-note" onClick={onNew}><Plus /></IconButton>
       </div>
     </header>
-    <div className="note-rows" ref={list}>
-      {visible.map(note => <NoteRow key={note.path} note={note} selected={note.path === activePath}
-        favorite={pinned.has(note.path)} actions={actions} onSelect={onSelect} location={locations.get(note.path)} />)}
+    <div className="note-rows" ref={list} onScroll={event => { scrollOffset.current = event.currentTarget.scrollTop; }}>
+      {rows.map(note => <NoteRow key={note.path} note={note} selected={note.path === activePath}
+        favorite={pinned.has(note.path)} actions={actions} onSelect={onSelect} location={locations?.get(note.path)} />)}
       {!notes.length && !indexing && <div className="list-empty">
         <FileText size={24} /><p>{scope.kind === 'favorites' ? '还没有收藏的笔记' : scope.kind === 'recent' ? '还没有打开过笔记' : '这里还没有笔记'}</p>
         {(scope.kind === 'all' || scope.kind === 'folder') && <button type="button" className="text-button" onClick={onNew}>新建笔记</button>}
@@ -340,4 +372,4 @@ export function NoteList({ notes, scope, activePath, favorites, indexing, skippe
       {sorted.length > limit && <div ref={sentinel} />}
     </div>
   </section>;
-}
+});

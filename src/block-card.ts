@@ -4,16 +4,18 @@ import flowIcon from 'lucide-static/icons/workflow.svg?raw';
 import gridIcon from 'lucide-static/icons/table-2.svg?raw';
 import galleryIcon from 'lucide-static/icons/images.svg?raw';
 import kanbanIcon from 'lucide-static/icons/columns-3.svg?raw';
+import calendarIcon from 'lucide-static/icons/calendar-days.svg?raw';
 import openIcon from 'lucide-static/icons/arrow-up-right.svg?raw';
-import { edgeGeometry, nodeCenter, resolveEnd, rotatedSize, shapeTextColor } from './graph-geometry';
+import { edgeGeometry, labelLayout, nodeCenter, resolveEnd, rotatedSize, shapeTextColor, wrapText } from './graph-geometry';
 import { graphShape, isGraphShape } from './graph-shapes';
 import { layoutGraph, topicLines } from './mind-map';
+import { cellText, groupRecords, hasOptions, materialize, optionsOf, viewRecords, type CellValue, type DataField, type DataRecord } from './data-model';
 import {
-  blockName, nodeSize, recordStatuses, stickyNoteColor,
+  blockName, nodeSize, stickyNoteColor,
   type DataBlock, type GraphBlock, type NoteBlock,
 } from './note-blocks';
 
-const icons = { board: boardIcon, mind: mindIcon, flow: flowIcon, grid: gridIcon, gallery: galleryIcon, kanban: kanbanIcon };
+const icons = { board: boardIcon, mind: mindIcon, flow: flowIcon, grid: gridIcon, gallery: galleryIcon, kanban: kanbanIcon, calendar: calendarIcon };
 
 function element<K extends keyof HTMLElementTagNameMap>(tag: K, className: string, text?: string) {
   const node = document.createElement(tag);
@@ -37,7 +39,14 @@ function graphPreview(block: GraphBlock) {
     const to = resolveEnd(edge.target, edge.targetPort ?? 'left', byId);
     return from && to ? [{ edge, from, to, geometry: edgeGeometry(edge, from, to, block.kind) }] : [];
   });
-  if (!nodes.length && !lines.length) return element('p', 'note-block-empty', '空画布');
+  if (!nodes.length && !lines.length) {
+    const empty = element('div', 'note-block-canvas is-empty');
+    const icon = element('span', 'note-block-empty-icon');
+    icon.setAttribute('aria-hidden', 'true');
+    icon.innerHTML = icons[block.kind];
+    empty.append(icon, element('p', 'note-block-empty', block.kind === 'board' ? '空白画板，点击开始绘制' : '空白' + blockName(block) + '，点击开始编辑'));
+    return empty;
+  }
   const bounds = nodes.flatMap(node => {
     const center = nodeCenter(node), size = rotatedSize(node);
     return [{ x: center.x - size.width / 2, y: center.y - size.height / 2 },
@@ -54,11 +63,13 @@ function graphPreview(block: GraphBlock) {
   const height = Math.max(...bounds.map(point => point.y)) - y + margin;
   const canvas = svgElement('svg', {
     class: 'note-block-diagram', viewBox: [x, y, width, height].join(' '), role: 'img', 'aria-label': blockName(block),
+    preserveAspectRatio: 'xMidYMid meet',
   });
-  if (block.kind === 'board') {
-    canvas.setAttribute('width', String(width));
-    canvas.setAttribute('height', String(height));
-  }
+  // Natural size at most (never upscaled), following the content's aspect ratio; CSS clamps the height.
+  canvas.style.aspectRatio = width + ' / ' + height;
+  canvas.style.maxWidth = Math.ceil(width) + 'px';
+  const frame = element('div', 'note-block-canvas');
+  frame.append(canvas);
   for (const { edge, geometry } of lines) {
     const line = svgElement('path', { class: 'note-block-connector', d: geometry.path });
     line.style.strokeWidth = String(geometry.weight);
@@ -139,65 +150,114 @@ function graphPreview(block: GraphBlock) {
       'data-asset': node.image, x: x+4, y: y+3, width: w-8, height: h-6, preserveAspectRatio: 'xMidYMid meet',
     }));
     if (node.label && (!node.image || shape !== 'image')) {
-      const label = svgElement('text', { x: x+w/2, y: y+h/2, 'dominant-baseline': 'central', 'text-anchor': 'middle' });
-      const characters = Array.from(node.label);
-      label.textContent = characters.length > 9 ? characters.slice(0, 8).join('') + '…' : node.label;
+      // Same inscribed text box and wrapping as the editor; lines that don't fit end with an ellipsis.
+      const { box, padX, padY, line: lineHeight } = labelLayout(node);
+      const size = shape === 'text' ? 15 : 12, rowHeight = Math.round(lineHeight * size / (shape === 'text' ? 16 : 13));
+      const rows = wrapText(node.label, Math.max(12, box.width - padX * 2), size, shape === 'text' ? 400 : 500);
+      const fits = Math.max(1, Math.floor((box.height - padY * 2 + 2) / rowHeight));
+      if (rows.length > fits) {
+        rows.length = fits;
+        rows[fits - 1] = Array.from(rows[fits - 1]).slice(0, -1).join('') + '…';
+      }
+      const label = svgElement('text', { 'text-anchor': 'middle', 'dominant-baseline': 'central', class: shape === 'text' ? 'is-text' : '' });
+      const middle = y + box.y + box.height / 2;
+      rows.forEach((row, index) => {
+        const span = svgElement('tspan', { x: x + box.x + box.width / 2, y: middle + (index - (rows.length - 1) / 2) * rowHeight });
+        span.textContent = row;
+        label.append(span);
+      });
       label.style.fill = shapeTextColor(node.style?.fill) ?? '';
       group.append(label);
     }
     canvas.append(group);
   }
-  return canvas;
+  return frame;
 }
 
-function dataPreview(block: DataBlock) {
-  const { view, records, fields } = block;
+function chip(text: string, color: string) {
+  const tag = element('span', 'data-tag', text);
+  tag.dataset.color = color;
+  return tag;
+}
+
+/** Fills a preview cell the way the table shows it: coloured option tags, ticks and plain text for the rest. */
+function previewCell(cell: HTMLElement, field: DataField, value: CellValue | undefined) {
+  if (hasOptions(field.type)) {
+    for (const item of optionsOf(field, value)) cell.append(chip(item.name, item.color));
+  } else if (field.type === 'checkbox') {
+    cell.textContent = value === true ? '☑' : '☐';
+    cell.className = 'note-block-check';
+  } else cell.textContent = cellText(field, value);
+}
+
+function dataPreview(stored: DataBlock) {
+  const block = materialize(stored);
+  const view = block.views.find(item => item.id === block.active) ?? block.views[0];
+  const records = viewRecords(block, view);
+  const primary = block.fields[0];
+  const title = (record: DataRecord) => cellText(primary, record.values[primary.id]) || '未命名记录';
   if (!records.length) return element('p', 'note-block-empty', '暂无记录');
-  if (view === 'gallery') {
-    const gallery = element('div', 'note-block-gallery');
-    for (const record of records.slice(0, 6)) {
-      const card = element('div', 'note-block-photo');
-      const frame = element('div', 'note-block-cover');
-      if (record.cover) {
-        const image = element('img', '');
-        image.dataset.asset = record.cover;
-        image.alt = record.title;
-        frame.append(image);
-      } else frame.textContent = '暂无封面';
-      card.append(frame, element('span', '', record.title));
-      gallery.append(card);
+  const dateField = block.fields.find(field => field.id === view.date && field.type === 'date');
+  if (view.type === 'calendar' && dateField) {
+    // Upcoming first: what a calendar card is for when glanced at inside a note.
+    const now = new Date();
+    const today = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
+    const dated = records.filter(record => typeof record.values[dateField.id] === 'string' && record.values[dateField.id])
+      .sort((a, b) => String(a.values[dateField.id]).localeCompare(String(b.values[dateField.id])));
+    const upcoming = [...dated.filter(record => String(record.values[dateField.id]) >= today), ...dated.filter(record => String(record.values[dateField.id]) < today).reverse()];
+    const list = element('ul', 'note-block-agenda');
+    for (const record of upcoming.slice(0, 6)) {
+      const item = element('li', '');
+      const day = String(record.values[dateField.id]);
+      item.append(element('time', day < today ? 'past' : '', day.slice(5).replace('-', '/')), element('span', '', title(record)));
+      list.append(item);
     }
-    return gallery;
+    if (!upcoming.length) return element('p', 'note-block-empty', '还没有安排日期的记录');
+    return list;
   }
-  if (view === 'kanban') {
+  const stack = block.fields.find(field => field.id === view.stack && field.type === 'select');
+  if (view.type === 'kanban' && stack) {
     const board = element('div', 'note-block-kanban');
-    for (const [status, name] of Object.entries(recordStatuses)) {
+    for (const group of groupRecords(stack, records).filter(group => group.option || group.records.length).slice(0, 4)) {
       const column = element('div', 'note-block-lane');
-      column.append(element('strong', '', name));
-      for (const record of records.filter(record => record.status === status).slice(0, 3)) {
-        column.append(element('span', 'note-block-task', record.title));
-      }
+      const heading = element('strong', '');
+      heading.append(group.option ? chip(group.label, group.option.color) : element('span', '', group.label), element('span', '', String(group.records.length)));
+      column.append(heading);
+      for (const record of group.records.slice(0, 3)) column.append(element('span', 'note-block-task', title(record)));
       board.append(column);
     }
     return board;
   }
+  if (view.type === 'gallery') {
+    const cover = block.fields.find(field => field.id === view.cover && field.type === 'image');
+    const gallery = element('div', 'note-block-gallery');
+    for (const record of records.slice(0, 6)) {
+      const card = element('div', 'note-block-photo');
+      const frame = element('div', 'note-block-cover');
+      const image = cover && Array.isArray(record.values[cover.id]) ? (record.values[cover.id] as string[])[0] : '';
+      if (image) {
+        const picture = element('img', '');
+        picture.dataset.asset = image;
+        picture.alt = title(record);
+        frame.append(picture);
+      } else frame.textContent = '暂无封面';
+      card.append(frame, element('span', '', title(record)));
+      gallery.append(card);
+    }
+    return gallery;
+  }
   const frame = element('div', 'note-block-grid');
   const table = element('table', '');
+  const fields = block.fields.filter(field => !view.hidden.includes(field.id) && field.type !== 'image').slice(0, 5);
   const heading = table.createTHead().insertRow();
-  const visibleFields = fields.slice(0, 5);
-  for (const name of ['名称', '状态', ...visibleFields.map(field => field.name)]) {
-    heading.append(element('th', '', name));
-  }
+  for (const field of fields) heading.append(element('th', '', field.name));
   const body = table.createTBody();
   for (const record of records.slice(0, 6)) {
     const row = body.insertRow();
-    row.insertCell().textContent = record.title;
-    row.insertCell().textContent = recordStatuses[record.status];
-    for (const field of visibleFields) {
-      row.insertCell().textContent = Object.hasOwn(record.values, field.id) ? record.values[field.id] : '';
-    }
+    for (const field of fields) previewCell(row.insertCell(), field, record.values[field.id]);
   }
   frame.append(table);
+  if (records.length > 6) frame.append(element('p', 'note-block-more', '还有 ' + (records.length - 6) + ' 条记录'));
   return frame;
 }
 
@@ -205,27 +265,10 @@ export function blockCard(block: NoteBlock, edit?: () => void) {
   const name = blockName(block);
   const card = element('section', 'note-block');
   card.setAttribute('aria-label', name);
-  if (block.kind === 'board') {
-    card.classList.add('note-block--board');
-    if (block.nodes.length) card.append(graphPreview(block));
-    if (edit) {
-      const button = element('button', 'note-board-edit');
-      button.type = 'button';
-      button.setAttribute('aria-label', '编辑画板');
-      const icon = element('span', 'note-block-open-icon');
-      icon.setAttribute('aria-hidden', 'true');
-      icon.innerHTML = openIcon;
-      button.append(icon);
-      button.addEventListener('mousedown', event => event.preventDefault());
-      button.addEventListener('click', edit);
-      card.append(button);
-    }
-    return card;
-  }
   const header = element('header', 'note-block-heading');
   const icon = element('span', 'note-block-icon');
   icon.setAttribute('aria-hidden', 'true');
-  icon.innerHTML = icons[block.kind === 'data' ? block.view : block.kind];
+  icon.innerHTML = icons[block.kind === 'data' ? (block.views.find(view => view.id === block.active) ?? block.views[0]).type : block.kind];
   header.append(icon, element('strong', '', name));
   if (block.kind === 'data' && block.records.length) {
     header.append(element('span', 'note-block-count', String(block.records.length) + ' 条记录'));
@@ -251,7 +294,6 @@ export function observeAssets(root: HTMLElement, load: (target: string) => Promi
   let live = true;
   let active = 0;
   const pending: Element[] = [];
-  const urls: string[] = [];
   function pump() {
     while (live && active < 2 && pending.length) {
       const image = pending.shift()!;
@@ -261,8 +303,7 @@ export function observeAssets(root: HTMLElement, load: (target: string) => Promi
       image.addEventListener('load', () => { image.classList.add('loaded'); onLoad?.(); }, { once: true });
       image.addEventListener('error', () => image.classList.add('missing'), { once: true });
       void load(target).then(url => {
-        if (!live) { URL.revokeObjectURL(url); return; }
-        urls.push(url);
+        if (!live) return;
         image.setAttribute(image instanceof HTMLImageElement ? 'src' : 'href', url);
       }).catch(() => { if (live) image.classList.add('missing'); })
         .finally(() => { active--; pump(); });
@@ -280,6 +321,5 @@ export function observeAssets(root: HTMLElement, load: (target: string) => Promi
   return () => {
     live = false;
     observer.disconnect();
-    urls.forEach(url => URL.revokeObjectURL(url));
   };
 }

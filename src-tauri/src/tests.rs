@@ -272,3 +272,44 @@ fn another_instance_cannot_acquire_the_same_write_lock() {
         .unwrap()
         .is_some());
 }
+
+#[test]
+fn vault_stats_detect_orphans_and_zip_backup_writes_valid_archive() {
+    let run = tempfile::tempdir().unwrap();
+    let root_path = run.path().join("vault");
+    let data_path = run.path().join("data");
+    let cache_path = run.path().join("cache");
+    fs::create_dir_all(root_path.join("assets")).unwrap();
+    let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+    fs::write(root_path.join("assets/used.png"), png).unwrap();
+    fs::write(root_path.join("assets/unused.png"), png).unwrap();
+    fs::write(root_path.join("笔记.md"), "# 标题\n\n![图](assets/used.png)\n").unwrap();
+
+    let root = files::root_handle(&root_path).unwrap();
+    let identity = files::directory_identity(&root, &root_path).unwrap();
+    let (vault, _rx) = crate::library::Vault::new(
+        root_path.clone(),
+        root,
+        identity,
+        Uuid::new_v4(),
+        &data_path,
+        &cache_path,
+    )
+    .unwrap();
+
+    let stats = crate::backup::collect_stats(&vault).unwrap();
+    assert_eq!(stats.notes, 1);
+    assert_eq!(stats.folders, 1);
+    assert_eq!(stats.images, 2);
+    assert_eq!(stats.orphan_images, 1);
+    assert_eq!(markdown::image_extension("image/png"), "png");
+
+    let dest = run.path().join("backup/test-backup.zip");
+    let backup = crate::backup::write_zip_backup(&vault, &dest).unwrap();
+    assert!(dest.exists());
+    // 3 vault files + .nolora-meta/preferences.json = 4 ZIP entries
+    assert_eq!(backup.files, 4);
+    let zip = fs::read(&dest).unwrap();
+    assert!(zip.starts_with(b"PK\x03\x04"));
+    assert_eq!(&zip[zip.len() - 22..zip.len() - 18], b"PK\x05\x06");
+}

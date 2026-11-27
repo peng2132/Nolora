@@ -1,14 +1,20 @@
-import { useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import * as Popover from '@radix-ui/react-popover';
 import {
-  ArrowDownToLine, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpToLine, Ban, ChevronDown,
-  Check, Copy, CornerDownRight, Ellipsis, Minus, Shapes, Spline, Square, StickyNote, Trash2, Type,
+  AlertTriangle, ArrowDownToLine, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpToLine, Ban, Check,
+  CheckSquare, ChevronDown, Copy, CornerDownRight, Download, Ellipsis, Flag, HelpCircle, Lightbulb,
+  Minus, Network, Shapes, Spline, Square, Star, StickyNote, Tag as TagIcon, Trash2, Type, X,
 } from 'lucide-react';
 import { useStore } from '@xyflow/react';
 import { isGraphShape } from './graph-shapes';
 import { ShapeChoices } from './graph-shape-picker';
-import { edgeArrows, edgeRoutes, stickyNoteColor, type GraphEdge, type GraphNode, type LineStyle, type Point } from './note-blocks';
+import type { Rect } from './graph-geometry';
+import { mindLayoutMeta } from './mind-map';
+import {
+  edgeArrows, edgeRoutes, mindLayouts, stickyNoteColor, topicMarkers,
+  type GraphEdge, type GraphNode, type LineStyle, type MindLayout, type MindTopic, type Point, type TopicMarker,
+} from './note-blocks';
 import { IconButton, Menu, MenuContent, MenuItem } from './ui';
 
 const palette = [
@@ -99,32 +105,78 @@ function LineSettings({ label, style, onChange, allowHidden }: {
   </StylePanel>;
 }
 
-export function CanvasToolbar({ at, offset = 18, width, label, avoid = [], children }: {
-  at: Point; offset?: number; width: number; label: string; avoid?: Point[]; children: ReactNode;
+export type Obstacles = { rects: Rect[]; points: Point[] };
+type Reserve = { top?: number; bottom?: number; side?: number };
+
+function overlap(a: Rect, b: Rect) {
+  const width = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+  const height = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+  return width > 0 && height > 0 ? width * height : 0;
+}
+
+/**
+ * Floating toolbar for the current selection. Prefers the space above the selection (clear of the rotate handle),
+ * then below and the sides, picking the spot that covers the fewest nearby shapes, connectors and labels.
+ */
+export function CanvasToolbar({ rect, label, avoid, reserve = {}, className, children }: {
+  rect: Rect; label: string; avoid?(near: Rect): Obstacles; reserve?: Reserve; className?: string; children: ReactNode;
 }) {
   const surface = useStore(state => state.domNode);
   const [x, y, zoom] = useStore(state => state.transform);
   const viewWidth = useStore(state => state.width);
   const viewHeight = useStore(state => state.height);
-  const anchorX = at.x * zoom + x, anchorY = at.y * zoom + y;
-  if (!surface || anchorX < 0 || anchorX > viewWidth || anchorY < 0 || anchorY > viewHeight) return null;
-  const left = Math.max(width / 2 + 64, Math.min(anchorX, viewWidth - width / 2 - 10));
-  const clamp = (value: number) => Math.max(8, Math.min(viewHeight - 46, value));
-  const preferred = anchorY + offset + 38 < viewHeight ? anchorY + offset : anchorY - 54;
-  const obstructed = avoid.filter(point => Math.abs(point.x * zoom + x - left) <= width / 2 + 12)
-    .map(point => point.y * zoom + y);
-  const candidates = [preferred, ...obstructed.flatMap(y => [y - 51, y + 13])]
-    .map(clamp).sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred));
-  const top = candidates.find(candidate => obstructed.every(y => y < candidate - 12 || y > candidate + 50)) ?? candidates[0];
-  return createPortal(<div className="canvas-object-tools nodrag nopan" role="group" aria-label={label}
-    style={{ left, top }} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
+  const toolbar = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ width: 200, height: 37 });
+  useLayoutEffect(() => {
+    const element = toolbar.current;
+    if (!element) return;
+    const next = { width: element.offsetWidth, height: element.offsetHeight };
+    if (next.width !== size.width || next.height !== size.height) setSize(next);
+  });
+  const outlineEl = surface?.parentElement?.querySelector<HTMLElement>('.canvas-outline[data-state="open"]');
+  const rightEdge = outlineEl ? Math.min(viewWidth - 8, outlineEl.offsetLeft - 8) : viewWidth - 8;
+  const screen = { x: rect.x * zoom + x, y: rect.y * zoom + y, width: rect.width * zoom, height: rect.height * zoom };
+  if (!surface || screen.x + screen.width < 0 || screen.x > viewWidth || screen.y + screen.height < 0 || screen.y > viewHeight) return null;
+  const { width, height } = size;
+  const top = reserve.top ?? 6, bottom = reserve.bottom ?? 6, side = reserve.side ?? 6;
+  const cx = screen.x + screen.width / 2, cy = screen.y + screen.height / 2;
+  const gap = 10;
+  const candidates = [
+    { x: cx - width / 2, y: screen.y - top - gap - height },
+    { x: cx - width / 2, y: screen.y + screen.height + bottom + gap },
+    { x: screen.x + screen.width + side + gap, y: cy - height / 2 },
+    { x: screen.x - side - gap - width, y: cy - height / 2 },
+    { x: screen.x, y: screen.y - top - gap - height },
+    { x: screen.x + screen.width - width, y: screen.y - top - gap - height },
+  ].map(({ x: left, y: upper }) => ({
+    x: Math.max(70, Math.min(Math.max(70, rightEdge - width), left)),
+    y: Math.max(8, Math.min(viewHeight - height - 62, upper)),
+  }));
+  const keep = { x: screen.x - side, y: screen.y - top, width: screen.width + side * 2, height: screen.height + top + bottom };
+  const found = avoid?.({ x: (keep.x - x) / zoom - 60, y: (keep.y - y) / zoom - 60,
+    width: keep.width / zoom + 120, height: keep.height / zoom + 120 }) ?? { rects: [], points: [] };
+  const rects = found.rects.map(item => ({ x: item.x * zoom + x, y: item.y * zoom + y, width: item.width * zoom, height: item.height * zoom }));
+  const points = found.points.map(point => ({ x: point.x * zoom + x, y: point.y * zoom + y }));
+  let best = candidates[0], bestScore = Infinity;
+  candidates.forEach((candidate, index) => {
+    const box = { ...candidate, width, height };
+    const padded = { x: box.x - 4, y: box.y - 4, width: width + 8, height: height + 8 };
+    let score = index * 40 + overlap(box, keep) * 1000;
+    for (const item of rects) score += overlap(padded, item);
+    for (const point of points) {
+      if (point.x > padded.x && point.x < padded.x + padded.width && point.y > padded.y && point.y < padded.y + padded.height) score += 140;
+    }
+    if (score < bestScore) { best = candidate; bestScore = score; }
+  });
+  return createPortal(<div ref={toolbar} className={'canvas-object-tools nodrag nopan' + (className ? ' ' + className : '')} role="group" aria-label={label}
+    style={{ left: best.x, top: best.y }} onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}>
     {children}
   </div>, surface);
 }
 
-export function NodeActions({ node, change, edit, duplicate, stack, remove }: {
+export function NodeActions({ node, change, edit, duplicate, stack, remove, onExport }: {
   node: GraphNode; change(change: Partial<GraphNode>): void; edit(): void;
-  duplicate(): void; stack(front: boolean): void; remove(): void;
+  duplicate(): void; stack(front: boolean): void; remove(): void; onExport?(mode: 'download' | 'copy'): void;
 }) {
   const shape = isGraphShape(node.shape) ? node.shape : undefined;
   return <>
@@ -154,6 +206,11 @@ export function NodeActions({ node, change, edit, duplicate, stack, remove }: {
         <MenuItem icon={<Copy size={15} />} onSelect={duplicate}>创建副本</MenuItem>
         <MenuItem icon={<ArrowUpToLine size={15} />} onSelect={() => stack(true)}>移到顶层</MenuItem>
         <MenuItem icon={<ArrowDownToLine size={15} />} onSelect={() => stack(false)}>移到底层</MenuItem>
+        {onExport && <>
+          <Menu.Separator className="menu-separator" />
+          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download')}>下载为图片</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy')}>复制图片到粘贴板</MenuItem>
+        </>}
         <Menu.Separator className="menu-separator" />
         <MenuItem icon={<Trash2 size={15} />} danger onSelect={remove}>删除</MenuItem>
       </MenuContent>
@@ -195,6 +252,265 @@ export function EdgeActions({ edge, change, edit, remove }: {
     <IconButton label="编辑连线文字" onClick={edit}><Type size={16} /></IconButton>
     <IconButton label="删除连线" onClick={remove}><Trash2 size={15} /></IconButton>
   </>;
+}
+
+const branchPalette = [
+  ['默认', undefined], ['松绿', '#4e896d'], ['葡萄紫', '#746db0'], ['陶橘', '#bc785a'],
+  ['湖蓝', '#478397'], ['莓紫', '#956e97'], ['琥珀', '#a18448'], ['海蓝', '#3e69b2'],
+] as const;
+
+export const topicMarkerInfo: Record<TopicMarker, { label: string; color: string; short?: string }> = {
+  p1: { label: '优先级 P1', color: '#cf5246', short: 'P1' },
+  p2: { label: '优先级 P2', color: '#dd7a30', short: 'P2' },
+  p3: { label: '优先级 P3', color: '#4a7fc1', short: 'P3' },
+  star: { label: '星标', color: '#c99a14' },
+  flag: { label: '红旗', color: '#cf5246' },
+  warn: { label: '风险提示', color: '#dd7a30' },
+  idea: { label: '灵感', color: '#4c9a63' },
+  question: { label: '疑问', color: '#8466c4' },
+};
+
+export function TopicMarkerGlyph({ marker, size = 12 }: { marker: TopicMarker; size?: number }) {
+  const info = topicMarkerInfo[marker];
+  if (info.short) {
+    return <span className="topic-marker-pill" style={{ '--marker-color': info.color } as React.CSSProperties}>{info.short}</span>;
+  }
+  const Icon = marker === 'star' ? Star : marker === 'flag' ? Flag : marker === 'warn' ? AlertTriangle
+    : marker === 'idea' ? Lightbulb : HelpCircle;
+  return <span className="topic-marker-icon" style={{ color: info.color }} aria-hidden="true"><Icon size={size} /></span>;
+}
+
+function StructureGlyph({ layout }: { layout: MindLayout }) {
+  switch (layout) {
+    case 'both':
+      return <svg viewBox="0 0 24 18" width="22" height="16" aria-hidden="true">
+        <rect x="9" y="6.5" width="6" height="5" rx="1.5" fill="currentColor" />
+        <path d="M9 9H4M15 9H20M4 5V13M20 5V13" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+      </svg>;
+    case 'right':
+      return <svg viewBox="0 0 24 18" width="22" height="16" aria-hidden="true">
+        <rect x="2" y="6.5" width="6" height="5" rx="1.5" fill="currentColor" />
+        <path d="M8 9h5m0-4v8m0-8h7m-7 4h7m-7 4h7" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+      </svg>;
+    case 'left':
+      return <svg viewBox="0 0 24 18" width="22" height="16" aria-hidden="true">
+        <rect x="16" y="6.5" width="6" height="5" rx="1.5" fill="currentColor" />
+        <path d="M16 9h-5m0-4v8m0-8H4m7 4H4m7 4H4" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+      </svg>;
+    case 'down':
+      return <svg viewBox="0 0 24 18" width="22" height="16" aria-hidden="true">
+        <rect x="9" y="2" width="6" height="4.5" rx="1.5" fill="currentColor" />
+        <path d="M12 6.5V10M5 10h14M5 10v4.5M12 10v4.5M19 10v4.5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+      </svg>;
+    case 'tree':
+      return <svg viewBox="0 0 24 18" width="22" height="16" aria-hidden="true">
+        <rect x="2.5" y="2" width="7" height="4" rx="1.2" fill="currentColor" />
+        <path d="M6 6v8.5M6 10h4.5M6 14.5h4.5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+        <rect x="12" y="8" width="8.5" height="3.5" rx="1.2" fill="currentColor" opacity=".75" />
+        <rect x="12" y="13" width="8.5" height="3.5" rx="1.2" fill="currentColor" opacity=".75" />
+      </svg>;
+    case 'fishbone':
+      return <svg viewBox="0 0 24 18" width="22" height="16" aria-hidden="true">
+        <rect x="16" y="6.5" width="6" height="5" rx="1.5" fill="currentColor" />
+        <path d="M3 9h13M7 9l-3-5M11 9L8 4M7 9l-3 5M11 9l-3 5" stroke="currentColor" strokeWidth="1.5" fill="none" strokeLinecap="round" />
+      </svg>;
+  }
+}
+
+export function MindStructurePicker({ value, inherited, isRoot, onChange }: {
+  value?: MindLayout; inherited?: MindLayout; isRoot?: boolean; onChange(next: MindLayout | undefined): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const effective = value ?? inherited ?? 'right';
+  const choices = isRoot ? mindLayouts : mindLayouts.filter(layout => layout !== 'fishbone');
+  return <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Trigger asChild>
+      <IconButton label={value ? '导图结构 · ' + mindLayoutMeta[value].label : '分支结构 · 跟随父级（' + mindLayoutMeta[effective].short + '）'} className="canvas-style-trigger">
+        <Network size={16} /><ChevronDown size={10} className="canvas-control-chevron" />
+      </IconButton>
+    </Popover.Trigger>
+    <Popover.Content className="canvas-style-panel canvas-panel canvas-structure-popover" side="bottom" align="center"
+      sideOffset={8} collisionPadding={12} aria-label="导图结构" onOpenAutoFocus={event => event.preventDefault()}>
+      {!isRoot && <button type="button" className="canvas-structure-item is-inherit" aria-pressed={value === undefined}
+        onClick={() => { onChange(undefined); setOpen(false); }}>
+        <span>跟随父级（默认）</span>
+      </button>}
+      <div className="canvas-structure-grid" role="group" aria-label="选择导图结构">
+        {choices.map(layout => <button key={layout} type="button" className="canvas-structure-item"
+          aria-pressed={value === layout} onClick={() => { onChange(layout); setOpen(false); }}>
+          <StructureGlyph layout={layout} />
+          <span>{mindLayoutMeta[layout].label}</span>
+        </button>)}
+      </div>
+    </Popover.Content>
+  </Popover.Root>;
+}
+
+export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
+  topic?: MindTopic; canSummarize: boolean; onPatch(change: Partial<MindTopic>): void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [tagDraft, setTagDraft] = useState('');
+  const [noteDraft, setNoteDraft] = useState(topic?.note ?? '');
+  const [linkDraft, setLinkDraft] = useState(topic?.link ?? '');
+  const [boundaryDraft, setBoundaryDraft] = useState(topic?.boundary?.label ?? '');
+  const [summaryDraft, setSummaryDraft] = useState(topic?.summary ?? '');
+
+  function syncDrafts(nextOpen: boolean) {
+    if (nextOpen) {
+      setNoteDraft(topic?.note ?? '');
+      setLinkDraft(topic?.link ?? '');
+      setBoundaryDraft(topic?.boundary?.label ?? '');
+      setSummaryDraft(topic?.summary ?? '');
+      setTagDraft('');
+    }
+    setOpen(nextOpen);
+  }
+
+  function addTag() {
+    const clean = tagDraft.trim().replace(/^#/, '').slice(0, 24);
+    if (!clean) return;
+    const current = topic?.tags ?? [];
+    if (!current.includes(clean)) onPatch({ tags: [...current, clean] });
+    setTagDraft('');
+  }
+
+  const normalizedLink = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    return /^[a-z]+:/i.test(trimmed) ? trimmed : 'https://' + trimmed;
+  };
+
+  return <Popover.Root open={open} onOpenChange={syncDrafts}>
+    <Popover.Trigger asChild>
+      <IconButton label="标记与属性" className="canvas-style-trigger">
+        <TagIcon size={15} /><ChevronDown size={10} className="canvas-control-chevron" />
+      </IconButton>
+    </Popover.Trigger>
+    <Popover.Content className="canvas-style-panel canvas-topic-meta" side="bottom" align="center" sideOffset={8}
+      collisionPadding={12} aria-label="主题标记与属性" onOpenAutoFocus={event => event.preventDefault()}
+      onPointerDown={event => event.stopPropagation()}>
+      <div className="topic-meta-section">
+        <div className="topic-meta-head">
+          <span>标记与任务</span>
+          <button type="button" className="topic-meta-toggle" aria-pressed={!!topic?.todo}
+            onClick={() => onPatch({ todo: topic?.todo ? undefined : 'open' })}>
+            <CheckSquare size={13} />{topic?.todo ? '取消待办' : '设为待办'}
+          </button>
+        </div>
+        <div className="topic-meta-markers" role="group" aria-label="主题标记">
+          <IconButton label="无标记" aria-pressed={!topic?.marker} onClick={() => onPatch({ marker: undefined })}>
+            <Ban size={13} />
+          </IconButton>
+          {topicMarkers.map(marker => <IconButton key={marker} label={topicMarkerInfo[marker].label}
+            aria-pressed={topic?.marker === marker} onClick={() => onPatch({ marker: topic?.marker === marker ? undefined : marker })}>
+            <TopicMarkerGlyph marker={marker} size={14} />
+          </IconButton>)}
+        </div>
+      </div>
+
+      <div className="topic-meta-section">
+        <div className="topic-meta-head"><span>分支配色</span></div>
+        <div className="topic-meta-colors" role="group" aria-label="分支配色">
+          {branchPalette.map(([name, value]) => <IconButton key={name} label={name} aria-pressed={topic?.color === value}
+            onClick={() => onPatch({ color: value })}>
+            <Swatch value={value} />
+          </IconButton>)}
+        </div>
+      </div>
+
+      <div className="topic-meta-section">
+        <div className="topic-meta-head"><span>标签</span></div>
+        <div className="topic-meta-tags">
+          {(topic?.tags ?? []).map(tag => <span key={tag} className="topic-tag is-editable">
+            #{tag}
+            <button type="button" aria-label={'移除标签 ' + tag} onClick={() => {
+              const next = (topic?.tags ?? []).filter(item => item !== tag);
+              onPatch({ tags: next.length ? next : undefined });
+            }}><X size={10} /></button>
+          </span>)}
+          <div className="topic-meta-tag-input">
+            <input type="text" value={tagDraft} placeholder="输入标签按回车" maxLength={24}
+              onChange={event => setTagDraft(event.target.value)}
+              onKeyDown={event => {
+                event.stopPropagation();
+                if (event.key === 'Enter') { event.preventDefault(); addTag(); }
+              }} />
+            {tagDraft.trim() && <button type="button" className="text-button" onClick={addTag}>添加</button>}
+          </div>
+        </div>
+      </div>
+
+      <div className="topic-meta-section topic-meta-fields">
+        <label>
+          <span>备注</span>
+          <textarea rows={2} value={noteDraft} placeholder="补充说明、细节或会议纪要…" maxLength={600}
+            onChange={event => setNoteDraft(event.target.value)}
+            onBlur={() => {
+              const next = noteDraft.trim() || undefined;
+              if (next !== topic?.note) onPatch({ note: next });
+            }}
+            onKeyDown={event => {
+              event.stopPropagation();
+              if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                onPatch({ note: noteDraft.trim() || undefined });
+                setOpen(false);
+              }
+            }} />
+        </label>
+        <label>
+          <span>超链接</span>
+          <input type="url" value={linkDraft} placeholder="https://example.com" maxLength={400}
+            onChange={event => setLinkDraft(event.target.value)}
+            onBlur={() => {
+              const next = normalizedLink(linkDraft);
+              if (next !== topic?.link) onPatch({ link: next });
+            }}
+            onKeyDown={event => {
+              event.stopPropagation();
+              if (event.key === 'Enter') {
+                event.preventDefault();
+                onPatch({ link: normalizedLink(linkDraft) });
+              }
+            }} />
+        </label>
+        <div className="topic-meta-extras">
+          <div className="topic-meta-extra-row">
+            <button type="button" className="topic-meta-toggle" aria-pressed={!!topic?.boundary}
+              onClick={() => onPatch({ boundary: topic?.boundary ? undefined : { label: boundaryDraft.trim() || '重点区域' } })}>
+              {topic?.boundary ? '移除外框' : '添加外框'}
+            </button>
+            {topic?.boundary && <input type="text" value={boundaryDraft} placeholder="外框名称" maxLength={40}
+              onChange={event => setBoundaryDraft(event.target.value)}
+              onBlur={() => onPatch({ boundary: { ...topic.boundary, label: boundaryDraft.trim() || undefined } })}
+              onKeyDown={event => {
+                event.stopPropagation();
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  onPatch({ boundary: { ...topic.boundary, label: boundaryDraft.trim() || undefined } });
+                }
+              }} />}
+          </div>
+          {canSummarize && <div className="topic-meta-extra-row">
+            <button type="button" className="topic-meta-toggle" aria-pressed={!!topic?.summary}
+              onClick={() => onPatch({ summary: topic?.summary ? undefined : (summaryDraft.trim() || '阶段小结') })}>
+              {topic?.summary ? '移除概要' : '添加概要'}
+            </button>
+            {topic?.summary !== undefined && <input type="text" value={summaryDraft} placeholder="概要文案" maxLength={60}
+              onChange={event => setSummaryDraft(event.target.value)}
+              onBlur={() => onPatch({ summary: summaryDraft.trim() || undefined })}
+              onKeyDown={event => {
+                event.stopPropagation();
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  onPatch({ summary: summaryDraft.trim() || undefined });
+                }
+              }} />}
+          </div>}
+        </div>
+      </div>
+    </Popover.Content>
+  </Popover.Root>;
 }
 
 export function QuickShapes({ at, onPick, onClose }: {

@@ -101,6 +101,7 @@ pub struct VaultInfo {
     pub vault_id: Uuid,
     pub session_id: Uuid,
     pub name: String,
+    pub path: String,
     pub writable: bool,
     pub preferences: Preferences,
 }
@@ -201,6 +202,7 @@ impl Vault {
                 || "笔记库".to_owned(),
                 |name| name.to_string_lossy().into_owned(),
             ),
+            path: self.root_path.to_string_lossy().into_owned(),
             writable: self.writable(),
             preferences: self.preferences.lock().unwrap().clone(),
         }

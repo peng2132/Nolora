@@ -5,20 +5,23 @@ import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import * as Toolbar from '@radix-ui/react-toolbar';
 import {
-  ArrowLeft, BookOpen, ChevronRight, CircleAlert, CircleCheck, FilePenLine, FilePlus2,
-  FileText, FolderOpen, ListTree, LoaderCircle, Maximize2, Minimize2, MoreHorizontal, Network,
-  PanelTopClose, PanelTopOpen, PencilLine, Redo2, Search, Undo2, X,
+  ArrowLeft, BookOpen, ChevronRight, CircleAlert, CircleCheck, Download, FileCode, FilePlus2,
+  FileText, FolderOpen, Image, ImagePlus, ListTree, LoaderCircle, Maximize2, Minimize2, MoreHorizontal, Network,
+  PanelTopClose, PanelTopOpen, PencilLine, Printer, Redo2, Search, Undo2, X,
   Bold, Italic, Heading2, List, ListChecks, Quote, Code, Link2, Copy, RotateCcw,
 } from 'lucide-react';
+import { attachmentUrl, clearAttachmentCache } from './attachment';
 import { useNoteBuffer } from './buffer';
 import { desktop, mac, modifier, native } from './desktop';
-import { applyMarkdown, Editor } from './editor';
+import { applyMarkdown, Editor, insertImageUploadPlaceholder, resolveImageUploadPlaceholder } from './editor';
 import { exampleSession, exampleWorkspace } from './examples';
 import { InsertMenu } from './insert-menu';
+import { usePresence } from './motion';
 import { NoteList, Sidebar, type FolderAction } from './navigation';
 import { markdownLink, NoteActions, type NoteActionOptions, type NoteTarget } from './note-actions';
-import { SearchDialog } from './search-dialog';
-import { SettingsDialog, useSettings } from './settings';
+import type { NoteExportFormat } from './note-export';
+import type { RelationHistory } from './relations';
+import { useSettings } from './use-settings';
 import { IconButton, Menu, MenuContent, MenuItem, Modal, TooltipProvider } from './ui';
 import {
   baseFormat, emptyCatalog, emptyPreferences, fileName, folderName, joinPath, noteFromText, noteName, problem,
@@ -29,7 +32,9 @@ import './styles.css';
 import './settings.css';
 
 const Preview = lazy(() => import('./preview').then(module => ({ default: module.Preview })));
-const Relations = lazy(() => import('./relations').then(module => ({ default: module.RelationWorkspace })));
+const RelationWorkspace = lazy(() => import('./relations').then(module => ({ default: module.RelationWorkspace })));
+const SearchDialog = lazy(() => import('./search-dialog').then(module => ({ default: module.SearchDialog })));
+const SettingsDialog = lazy(() => import('./settings').then(module => ({ default: module.SettingsDialog })));
 
 const formatGroups = [
   [['heading', '小标题', Heading2], ['bold', '粗体', Bold], ['italic', '斜体', Italic]],
@@ -58,6 +63,7 @@ export default function App() {
   const [preferences, setPreferences] = useState<Preferences>(emptyPreferences);
   const [scope, setScope] = useState<Scope>(all);
   const [graph, setGraph] = useState<{ center: string | null } | null>(null);
+  const relationHistory = useRef<RelationHistory | null>(null);
   const [mode, setMode] = useState<View>('write');
   const settings = useSettings();
   const { showFormatBar, setShowFormatBar } = settings;
@@ -74,20 +80,27 @@ export default function App() {
   const [compact, setCompact] = useState(() => matchMedia(compactNavigation).matches);
   const [mobileNote, setMobileNote] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsMounted, setSettingsMounted] = useState(false);
   const [form, setForm] = useState<Form | null>(null);
   const [name, setName] = useState('');
   const nameInput = useRef<HTMLInputElement>(null);
+  const nameFieldBox = useRef<HTMLDivElement>(null);
   const [formError, setFormError] = useState('');
+  const [formErrorCount, setFormErrorCount] = useState(0);
   const [remove, setRemove] = useState<Removal | null>(null);
   const [recover, setRecover] = useState<Draft[] | null>(null);
   const [backlinks, setBacklinks] = useState(false);
   const [search, setSearch] = useState(false);
+  const [searchMounted, setSearchMounted] = useState(false);
   const [searchMode, setSearchMode] = useState<SearchMode>('name');
   const [message, setMessage] = useState('');
+  const [toastText, setToastText] = useState('');
   const [busy, setBusy] = useState(false);
+  const [exporting, setExporting] = useState(false);
   const [blocked, setBlocked] = useState<{ text: string; next: () => Promise<void> } | null>(null);
   const currentSession = useRef<string | null>(null);
   const activeOperation = useRef(false);
+  const hasSwapped = useRef(false);
   const editingBlock = useRef<(() => boolean) | null>(null);
   const onBlockEditing = useCallback((finish: (() => boolean) | null) => {
     const returning = editingBlock.current && !finish;
@@ -103,6 +116,10 @@ export default function App() {
   const session = vault?.sessionId;
   const sample = session === exampleSession;
   const drawerOpen = compact && sidebar && !focusMode;
+  const drawerPresence = usePresence(drawerOpen, 200);
+  const toastPresence = usePresence(!!message, 150);
+  const navigationVisible = !focusMode && (compact ? drawerPresence.mounted : !hideSidebar);
+  const noteListVisible = !graph && !focusMode && (compact || hideSidebar);
 
   useEffect(() => {
     const media = matchMedia(compactNavigation);
@@ -126,10 +143,44 @@ export default function App() {
     return () => window.removeEventListener('keydown', closeOnEscape);
   }, [drawerOpen]);
 
+  useEffect(() => {
+    if (!formErrorCount || !nameFieldBox.current) return;
+    const el = nameFieldBox.current;
+    el.classList.remove('is-shaking');
+    void el.offsetWidth;
+    el.classList.add('is-shaking');
+  }, [formErrorCount]);
+
   function notify(text: string) {
+    setToastText(text);
     setMessage(text);
     window.clearTimeout(toastTimer.current);
     toastTimer.current = window.setTimeout(() => setMessage(''), 4300);
+  }
+
+  async function handleExport(format: NoteExportFormat) {
+    if (!doc || !session || exporting) return;
+    setExporting(true);
+    try {
+      const liveText = buffer.active.current?.view?.state.doc.toString() ?? doc.text;
+      const host = document.documentElement;
+      const { exportNote } = await import('./note-export');
+      const result = await exportNote({
+        format,
+        title: note?.title || noteName(doc.path),
+        path: doc.path,
+        text: liveText,
+        modified: note?.modified,
+        tags: note?.tags,
+        loadImage: target => attachmentUrl(session, doc.path, target),
+        host,
+      });
+      if (result.savedPath) notify(`已导出 ${result.label}`);
+    } catch (error) {
+      notify(problem(error).message);
+    } finally {
+      setExporting(false);
+    }
   }
 
   async function refresh(id: string) {
@@ -143,6 +194,7 @@ export default function App() {
   }
 
   function activate(workspace: Workspace) {
+    clearAttachmentCache();
     const { vault, document } = workspace;
     const id = vault?.sessionId ?? exampleSession;
     currentSession.current = id;
@@ -251,6 +303,7 @@ export default function App() {
     const stem = folderForm ? name.trim() : name.trim().replace(/\.md$/i, '');
     if (!stem || stem === '.' || stem.startsWith('.') || /[<>:"/\\|?*\u0000-\u001f]/.test(stem) || stem.endsWith('.')) {
       setFormError(folderForm ? '请输入有效的文件夹名称' : '请输入有效的文件名');
+      setFormErrorCount(c => c + 1);
       return;
     }
     await run(async () => {
@@ -303,6 +356,7 @@ export default function App() {
       } catch (error) {
         const issue = problem(error);
         setFormError(issue.code === 'conflict' || issue.code === 'exists' ? '这个名称已存在，或文件刚刚发生变化' : issue.message);
+        setFormErrorCount(c => c + 1);
       }
     }, form.kind === 'note' || (form.kind === 'rename' && form.target.path === buffer.active.current?.document.path)
       || (form.kind === 'rename-folder' && insideFolder(buffer.active.current?.document.path, form.path))
@@ -402,7 +456,12 @@ export default function App() {
     }, removesActive ? 'save' : 'none');
   }
 
-  const noteActions: NoteActionOptions = {
+  const noteActionHandlers = useRef({
+    favorite, openForm, notify,
+  });
+  noteActionHandlers.current = { favorite, openForm, notify };
+
+  const noteActions: NoteActionOptions = useMemo(() => ({
     files: native && !sample,
     writable: !!vault?.writable,
     busy,
@@ -410,25 +469,25 @@ export default function App() {
       if (!session) return;
       switch (action) {
         case 'favorite':
-          void favorite(target.path);
+          void noteActionHandlers.current.favorite(target.path);
           break;
         case 'link':
           void desktop.copyText(markdownLink(target, buffer.active.current?.document.path))
-            .then(() => notify('已复制 Markdown 链接'))
-            .catch(error => notify(problem(error).message));
+            .then(() => noteActionHandlers.current.notify('已复制 Markdown 链接'))
+            .catch(error => noteActionHandlers.current.notify(problem(error).message));
           break;
         case 'rename':
-          openForm({ kind: 'rename', initial: noteName(target.path), target });
+          noteActionHandlers.current.openForm({ kind: 'rename', initial: noteName(target.path), target });
           break;
         case 'reveal':
-          void desktop.reveal(session, target.path).catch(error => notify(problem(error).message));
+          void desktop.reveal(session, target.path).catch(error => noteActionHandlers.current.notify(problem(error).message));
           break;
         case 'trash':
           setRemove({ kind: 'trash', target });
           break;
       }
     },
-  };
+  }), [sample, vault?.writable, busy, session, buffer.active]);
 
   function changeMode(to: View) {
     try {
@@ -442,13 +501,16 @@ export default function App() {
     if (!session) return;
     setSidebar(false);
     setSearchMode(kind);
+    setSearchMounted(true);
     setSearch(true);
   }
 
   function selectScope(next: Scope) {
+    hasSwapped.current = true;
     setScope(next);
     setGraph(null);
     setSidebar(false);
+    if (!compact) setHideSidebar(true);
     setMobileNote(false);
   }
 
@@ -460,6 +522,7 @@ export default function App() {
   }
 
   function toggleSidebar() {
+    hasSwapped.current = true;
     if (compact) setSidebar(value => !value);
     else setHideSidebar(value => !value);
   }
@@ -511,12 +574,28 @@ export default function App() {
       void events.current.check();
     }
     function onKeyboard(event: KeyboardEvent) {
-      if (editingBlock.current || event.isComposing || event.keyCode === 229 || !(event.metaKey || event.ctrlKey) || event.altKey) return;
-      if (event.key === ',') { event.preventDefault(); setSettingsOpen(true); return; }
-      if (event.target instanceof Element && event.target.closest('.settings-modal')) return;
+      if (event.defaultPrevented || editingBlock.current || event.isComposing || event.keyCode === 229 || !(event.metaKey || event.ctrlKey) || event.altKey) return;
+      if (event.key === ',') { event.preventDefault(); setSettingsMounted(true); setSettingsOpen(true); return; }
+      if (event.target instanceof Element && (event.target.closest('.settings-modal') || event.target.closest('.search-dialog'))) return;
       switch (event.key.toLowerCase()) {
         case 'k': event.preventDefault(); events.current.openSearch(); break;
-        case 'f': if (event.shiftKey) { event.preventDefault(); events.current.openSearch('body'); } break;
+        case 'f':
+          if (event.shiftKey) {
+            event.preventDefault();
+            events.current.openSearch('body');
+          } else if (buffer.active.current?.document) {
+            event.preventDefault();
+            if (events.current.mode === 'read') events.current.changeMode('write');
+            window.setTimeout(() => {
+              const view = buffer.active.current?.view;
+              if (!view) return;
+              openSearchPanel(view);
+              window.requestAnimationFrame(() => {
+                view.dom.querySelector<HTMLInputElement>('.cm-search [main-field]')?.focus();
+              });
+            }, 20);
+          }
+          break;
         case 'n': event.preventDefault(); events.current.newNote(); break;
         case 's': event.preventDefault(); void events.current.save(); break;
         case 'e': event.preventDefault(); events.current.changeMode(events.current.mode === 'write' ? 'source' : 'write'); break;
@@ -653,18 +732,21 @@ export default function App() {
   return <TooltipProvider delayDuration={450} skipDelayDuration={200}>
     <div className={'app-shell' + (native && mac ? ' mac-native' : '') + (focusMode ? ' focus-mode' : '') +
       (hideSidebar ? ' sidebar-hidden' : '') + (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '')}>
-      {drawerOpen && <button type="button" className="sidebar-shade" tabIndex={-1} aria-label="关闭目录栏" onClick={() => setSidebar(false)} />}
+      {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
+        tabIndex={-1} aria-label="关闭目录栏" onClick={() => setSidebar(false)} />}
       <Sidebar vault={vault} catalog={catalog} preferences={preferences} scope={scope} onScope={selectScope}
         activePath={graph ? undefined : doc?.path} onNote={path => void openNote(path)} actions={noteActions}
         graphOpen={!!graph} onGraph={() => openGraph()}
         onSearch={() => openSearch()} onOpenVault={() => void chooseVault()} onFolder={() => openForm({ kind: 'folder', parent: '' })}
         onRevealVault={() => revealFolder('')} onFolderAction={folderAction}
-        onSettings={() => { setSidebar(false); setSettingsOpen(true); }} onDrafts={showDrafts} onExample={() => void run(async () => {
+        onSettings={() => { setSidebar(false); setSettingsMounted(true); setSettingsOpen(true); }} onDrafts={showDrafts} onExample={() => void run(async () => {
           await desktop.closeVault(); activate(exampleWorkspace());
-        }, 'allow-draft')} open={drawerOpen} navigationVisible={!focusMode && (compact ? drawerOpen : !hideSidebar)} onToggle={toggleSidebar} />
+        }, 'allow-draft')} open={compact && drawerPresence.mounted && !focusMode}
+        drawerState={compact ? drawerPresence.state : undefined}
+        navigationVisible={navigationVisible} swapMotion={!compact && hasSwapped.current} onToggle={toggleSidebar} />
       <NoteList notes={shown} scope={scope} activePath={doc?.path} favorites={preferences.favorites} actions={noteActions}
-        indexing={catalog.indexing} skipped={catalog.skipped} inert={drawerOpen} onNew={newNote}
-        onSelect={path => void openNote(path)} />
+        indexing={catalog.indexing} skipped={catalog.skipped} visible={noteListVisible} inert={drawerOpen}
+        swapMotion={!compact && hasSwapped.current} onNew={newNote} onSelect={path => void openNote(path)} />
       <main className="work-area" aria-label="笔记" hidden={!!graph} inert={drawerOpen}>
         <header className="workspace-toolbar" data-tauri-drag-region="deep">
           <div className="breadcrumbs">
@@ -683,10 +765,10 @@ export default function App() {
             {canFormat && <IconButton label={showFormatBar ? '收起格式栏' : '展开格式栏'} aria-expanded={showFormatBar}
               aria-controls="markdown-format-toolbar" onMouseDown={event => event.preventDefault()}
               onClick={() => setShowFormatBar(value => !value)}>
-              {showFormatBar ? <PanelTopClose /> : <PanelTopOpen />}
+              {showFormatBar ? <PanelTopClose key="close" className="icon-swap" /> : <PanelTopOpen key="open" className="icon-swap" />}
             </IconButton>}
             <IconButton label={focusMode ? '退出专注' : '专注模式'} className="focus-button" onClick={() => setFocusMode(!focusMode)}>
-              {focusMode ? <Minimize2 /> : <Maximize2 />}
+              {focusMode ? <Minimize2 key="min" className="icon-swap" /> : <Maximize2 key="max" className="icon-swap" />}
             </IconButton>
             <Menu.Root>
               <Menu.Trigger asChild><IconButton label="更多笔记操作"><MoreHorizontal /></IconButton></Menu.Trigger>
@@ -699,13 +781,35 @@ export default function App() {
                 <MenuItem icon={<Network />} onSelect={() => openGraph(doc.path)}>查看局部图谱</MenuItem>
                 <MenuItem icon={<Search size={16} />} onSelect={() => {
                   if (mode === 'read') changeMode('write');
-                  window.requestAnimationFrame(() => {
+                  window.setTimeout(() => {
                     const view = buffer.active.current?.view;
-                    if (view) openSearchPanel(view);
-                  });
+                    if (!view) return;
+                    openSearchPanel(view);
+                    window.requestAnimationFrame(() => {
+                      view.dom.querySelector<HTMLInputElement>('.cm-search [main-field]')?.focus();
+                    });
+                  }, 20);
                 }}>在笔记中查找</MenuItem>
                 {!sample && <MenuItem icon={<Copy size={16} />} disabled={!vault?.writable || busy}
                   onSelect={() => openForm({ kind: 'copy', initial: noteName(doc.path) + ' 副本' })}>另存为…</MenuItem>}
+                <Menu.Sub>
+                  <Menu.SubTrigger className="menu-item" disabled={exporting || !doc}>
+                    <Download size={16} /><span>导出笔记</span><ChevronRight className="menu-sub-chevron" />
+                  </Menu.SubTrigger>
+                  <Menu.Portal>
+                    <Menu.SubContent className="menu" sideOffset={2} alignOffset={-5} collisionPadding={10}
+                      onFocusOutside={event => {
+                        if (event.target instanceof Element && event.target.hasAttribute('data-radix-menu-content')) {
+                          event.preventDefault();
+                        }
+                      }}>
+                      <MenuItem icon={<FileText size={16} />} onSelect={() => void handleExport('docx')}>Word 文档 (.docx)</MenuItem>
+                      <MenuItem icon={<Printer size={16} />} onSelect={() => void handleExport('pdf')}>PDF 文档 (.pdf)</MenuItem>
+                      <MenuItem icon={<FileCode size={16} />} onSelect={() => void handleExport('md')}>Markdown (.md)</MenuItem>
+                      <MenuItem icon={<Image size={16} />} onSelect={() => void handleExport('png')}>照片 / 长图 (.png)</MenuItem>
+                    </Menu.SubContent>
+                  </Menu.Portal>
+                </Menu.Sub>
                 <Menu.Separator className="menu-separator" />
                 <NoteActions note={note ?? { path: doc.path, title: noteName(doc.path), revision: doc.baseRevision }}
                   favorite={liked} options={noteActions} />
@@ -724,26 +828,45 @@ export default function App() {
           </div>}
         </div>}
         {doc ? <>
-          {canFormat && <Toolbar.Root id="markdown-format-toolbar" className="format-bar" aria-label="Markdown 格式" hidden={!showFormatBar}>
-            <div className="format-group">
-              {mode === 'write' && <InsertMenu view={() => buffer.active.current?.view ?? null} notify={notify} disabled={busy} />}
-              <Toolbar.Button asChild disabled={busy || !canUndo}>
-                <IconButton label="撤销" shortcut={modifier + ' Z'} onMouseDown={event => event.preventDefault()}
-                  onClick={() => changeHistory(undo)}><Undo2 size={16} /></IconButton>
-              </Toolbar.Button>
-              <Toolbar.Button asChild disabled={busy || !canRedo}>
-                <IconButton label="重做" shortcut={modifier + ' ⇧ Z'} onMouseDown={event => event.preventDefault()}
-                  onClick={() => changeHistory(redo)}><Redo2 size={16} /></IconButton>
-              </Toolbar.Button>
+          {canFormat && <div className="format-bar-wrap" data-open={showFormatBar} inert={!showFormatBar}>
+            <div className="format-bar-inner">
+              <Toolbar.Root id="markdown-format-toolbar" className="format-bar" aria-label="Markdown 格式">
+                <div className="format-group">
+                  {mode === 'write' && <InsertMenu view={() => buffer.active.current?.view ?? null} notify={notify} disabled={busy} />}
+                  {mode === 'write' && <Toolbar.Button asChild disabled={busy || !doc?.writable}>
+                    <IconButton label="插入图片" onMouseDown={event => event.preventDefault()} onClick={() => {
+                      const editorView = buffer.active.current?.view;
+                      if (!editorView || !session || !doc) return;
+                      void desktop.pickImage(session, doc.path, notify, pickedName => {
+                        const cleanAlt = pickedName.replace(/\.[^.]+$/, '') || '图片';
+                        const token = insertImageUploadPlaceholder(editorView, cleanAlt);
+                        return target => {
+                          if (buffer.active.current?.view === editorView) {
+                            resolveImageUploadPlaceholder(editorView, token, target, cleanAlt);
+                          }
+                        };
+                      }).catch(error => notify(problem(error).message));
+                    }}><ImagePlus size={16} /></IconButton>
+                  </Toolbar.Button>}
+                  <Toolbar.Button asChild disabled={busy || !canUndo}>
+                    <IconButton label="撤销" shortcut={modifier + ' Z'} onMouseDown={event => event.preventDefault()}
+                      onClick={() => changeHistory(undo)}><Undo2 size={16} /></IconButton>
+                  </Toolbar.Button>
+                  <Toolbar.Button asChild disabled={busy || !canRedo}>
+                    <IconButton label="重做" shortcut={modifier + ' ⇧ Z'} onMouseDown={event => event.preventDefault()}
+                      onClick={() => changeHistory(redo)}><Redo2 size={16} /></IconButton>
+                  </Toolbar.Button>
+                </div>
+                {formatGroups.map(group => <div className="format-group" key={group[0][0]}>
+                  <Toolbar.Separator className="format-divider" />
+                  {group.map(([kind, label, Icon]) => <Toolbar.Button key={kind} asChild disabled={busy}>
+                    <IconButton label={label} onMouseDown={event => event.preventDefault()}
+                      onClick={() => applyMarkdown(buffer.active.current?.view ?? null, kind)}><Icon size={16} /></IconButton>
+                  </Toolbar.Button>)}
+                </div>)}
+              </Toolbar.Root>
             </div>
-            {formatGroups.map(group => <div className="format-group" key={group[0][0]}>
-              <Toolbar.Separator className="format-divider" />
-              {group.map(([kind, label, Icon]) => <Toolbar.Button key={kind} asChild disabled={busy}>
-                <IconButton label={label} onMouseDown={event => event.preventDefault()}
-                  onClick={() => applyMarkdown(buffer.active.current?.view ?? null, kind)}><Icon size={16} /></IconButton>
-              </Toolbar.Button>)}
-            </div>)}
-          </Toolbar.Root>}
+          </div>}
           <div className="document-view" key={buffer.loaded!.version}>
             {session && <Editor text={doc.text} readOnly={!doc.writable || busy} visible={mode !== 'read'} focus={focusEditor}
               source={mode === 'source'} session={session} path={doc.path} attach={attachEditor} change={changeText}
@@ -751,39 +874,46 @@ export default function App() {
               saveIssue={buffer.issue?.message}
               onLink={(target, wiki) => void follow(target, wiki).catch(error => notify(problem(error).message))} />}
             {mode === 'read' && preview?.draftId === doc.draftId && session && <div className="preview-scroller">
-              <Suspense fallback={null}>
+              <Suspense fallback={<div className="preview-loading" role="status" aria-label="正在载入阅读模式"><LoaderCircle size={20} className="spin" /></div>}>
                 <Preview session={session} snapshot={preview} note={note} outline={outline} onOutline={setOutline}
                   onTag={tag => selectScope({ kind: 'tag', value: tag })} onLink={follow} notify={notify} />
               </Suspense>
             </div>}
           </div>
         </> : <div className="empty-document">
-          <span className="empty-document-icon">{vault ? <FilePenLine size={24} /> : <BookOpen size={24} />}</span>
           <h1>{vault ? '选择一篇笔记' : '打开笔记库'}</h1>
-          {(!vault || (vault.writable && !catalog.notes.length && !catalog.indexing)) && <button type="button" className="button primary"
-            onClick={vault?.writable ? newNote : () => void chooseVault()}>
-            {vault?.writable ? <><FilePlus2 size={16} />新建笔记</> : <><FolderOpen size={16} />打开文件夹</>}
-          </button>}
+          <div className="empty-document-actions">
+            {(sample || vault?.writable) && <button type="button" className="button" onClick={newNote}>
+              <FilePlus2 size={15} />新建笔记
+            </button>}
+            {vault ? <button type="button" className="button" onClick={() => openSearch()}>
+              <Search size={15} />搜索笔记
+            </button> : <button type="button" className="button" onClick={() => void chooseVault()}>
+              <FolderOpen size={15} />打开文件夹
+            </button>}
+          </div>
         </div>}
         {doc && <footer className="status-bar">
           <div aria-live="polite">
             {status && <span className={'save-status ' + buffer.status}>
               {buffer.status === 'saving' ? <LoaderCircle size={13} className="spin" /> : buffer.status === 'error' ? <CircleAlert size={13} />
-                : buffer.status === 'dirty' || !doc?.writable ? <span className="status-dot" /> : <CircleCheck size={13} />}{status}
+                : buffer.status === 'dirty' || !doc?.writable ? <span className="status-dot" /> : <CircleCheck size={13} className="save-check" />}{status}
             </span>}
           </div>
           <span>{wordCount} 字</span>
         </footer>}
       </main>
-      {graph && session && <Suspense fallback={<div className="graph-loading" role="status">正在打开图谱…</div>}>
-        <Relations key={session} session={session} catalog={catalog.notes} indexing={catalog.indexing}
-          center={graph.center} activePath={doc?.path} inert={drawerOpen} onCenter={center => setGraph({ center })}
-          onExit={() => setGraph(null)} onOpen={path => void openNote(path)} />
-      </Suspense>}
+      {graph && session && <Suspense fallback={null}><RelationWorkspace key={session} session={session} catalog={catalog.notes}
+        indexing={catalog.indexing} history={relationHistory} center={graph.center} activePath={doc?.path}
+        inert={drawerOpen} onCenter={center => setGraph({ center })} onExit={() => setGraph(null)}
+        onOpen={path => void openNote(path)} /></Suspense>}
     </div>
-    {message && <div className="toast" role="status"><span>{message}</span><IconButton label="关闭提示" onClick={() => setMessage('')}><X size={16} /></IconButton></div>}
-    {session && <SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
-      initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} />}
+    {toastPresence.mounted && <div className="toast" data-state={toastPresence.state} role="status">
+      <span>{message || toastText}</span>
+      <IconButton label="关闭提示" onClick={() => setMessage('')}><X size={16} /></IconButton>
+    </div>}
+    {session && (search || searchMounted) && <Suspense fallback={null}><SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
+      initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} /></Suspense>}
     <Modal open={!!form} onOpenChange={value => { if (!value && !busy) setForm(null); }} title={formTitle}
       description={form?.kind === 'rename' ? form.target.path : form?.kind === 'rename-folder' ? form.path : form?.parent || undefined}
       onOpenAutoFocus={event => {
@@ -794,7 +924,7 @@ export default function App() {
       }}>
       <form className="dialog-form" onSubmit={submitName}>
         <label htmlFor="item-name">{folderForm ? '文件夹名称' : '文件名'}</label>
-        <div className="name-input"><input id="item-name" ref={nameInput} value={name} placeholder={folderForm ? '新文件夹' : '未命名'}
+        <div className="name-input" ref={nameFieldBox}><input id="item-name" ref={nameInput} value={name} placeholder={folderForm ? '新文件夹' : '未命名'}
           maxLength={180}
           onChange={event => { setName(event.target.value); setFormError(''); }} />
           {!folderForm && <span>{form?.kind === 'rename' ? fileName(form.target.path).slice(-3) : '.md'}</span>}
@@ -827,6 +957,8 @@ export default function App() {
         onClick={() => { setBacklinks(false); void openNote(note.path); }}><Link2 size={17} />{note.title || noteName(note.path)}<ChevronRight size={14} /></button>)}</div>
         : <p className="modal-description">还没有其他笔记链接到这里。</p>}
     </Modal>
-    <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings} />
+    {(settingsOpen || settingsMounted) && <Suspense fallback={null}><SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings}
+      vault={vault} session={session} onOpenVault={() => void chooseVault()}
+      onRevealVault={() => revealFolder('')} notify={notify} /></Suspense>}
   </TooltipProvider>;
 }

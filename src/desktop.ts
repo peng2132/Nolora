@@ -1,10 +1,12 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { readText, writeText } from '@tauri-apps/plugin-clipboard-manager';
+import { readText, writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type {
-  Batch, Catalog, Commit, DirectoryPage, Draft, NoteDocument, Preferences, Problem, Relations, SearchMode, Snapshot, Workspace,
+  BackupResult, Batch, Catalog, Commit, DirectoryPage, Draft, NoteDocument, Preferences, Problem,
+  Relations, SearchMode, Snapshot, VaultStats, Workspace,
 } from './types';
 import { exampleCatalog, exampleDocument, exampleSession, exampleWorkspace } from './examples';
+import { base64ToBytes, bytesToBase64, storeNoteImage } from './image-bed';
 import { folderName, noteName } from './types';
 
 export const native = isTauri();
@@ -62,6 +64,16 @@ export const desktop = {
   closeVault: () => invoke<void>('close_vault'),
   finishClose: () => invoke<void>('finish_close'),
   copyText: (text: string) => native ? writeText(text) : navigator.clipboard.writeText(text),
+  copyImage: async (blob: Blob) => {
+    if (native) {
+      await writeImage(new Uint8Array(await blob.arrayBuffer()));
+      return;
+    }
+    if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+      throw new Error('当前环境不支持复制图片到剪贴板');
+    }
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  },
   pasteText: () => native ? readText() : navigator.clipboard.readText(),
   catalog: (id: string) => local(id) ? Promise.resolve(exampleCatalog()) : request<Catalog>('catalog', id),
   async relations(id: string): Promise<Relations> {
@@ -109,7 +121,111 @@ export const desktop = {
     request<{ path: string; editSeq: number; html: string }>('render_preview', id, { path, editSeq, text }),
   asset: (id: string, path: string, target: string) =>
     request<{ mime: string; base64: string }>('resolve_asset', id, { path, target }),
-  pickImage: (id: string, path: string) => request<string | null>('pick_block_image', id, { path }),
+  pickImage: async (
+    id: string,
+    path: string,
+    onNotice?: (message: string) => void,
+    onUploading?: (name: string) => ((target: string | null) => void) | void,
+  ): Promise<string | null> => {
+    let fileBlob: Blob;
+    let fileName: string;
+    if (native && !local(id)) {
+      const picked = await request<{ name: string; mime: string; base64: string } | null>('pick_local_image', id);
+      if (!picked) return null;
+      const bytes = base64ToBytes(picked.base64);
+      const copy = new Uint8Array(bytes.byteLength);
+      copy.set(bytes);
+      fileBlob = new Blob([copy.buffer], { type: picked.mime });
+      fileName = picked.name;
+    } else {
+      const file = await new Promise<File | null>(resolve => {
+        const input = document.createElement('input');
+        input.type = 'file';
+        input.accept = 'image/png,image/jpeg,image/gif,image/webp,image/avif,image/*';
+        input.style.display = 'none';
+        let settled = false;
+        const finish = (value: File | null) => {
+          if (settled) return;
+          settled = true;
+          input.remove();
+          resolve(value);
+        };
+        input.addEventListener('change', () => finish(input.files?.[0] ?? null), { once: true });
+        input.addEventListener('cancel', () => finish(null), { once: true });
+        document.body.append(input);
+        input.click();
+      });
+      if (!file) return null;
+      fileBlob = file;
+      fileName = file.name;
+    }
+    const finishPlaceholder = onUploading?.(fileName);
+    try {
+      const url = await desktop.saveImage(id, path, fileBlob, fileName, onNotice);
+      finishPlaceholder?.(url);
+      return url;
+    } catch (error) {
+      finishPlaceholder?.(null);
+      throw error;
+    }
+  },
+  saveImage: async (
+    id: string,
+    path: string,
+    blob: Blob,
+    name?: string,
+    onNotice?: (message: string) => void,
+  ): Promise<string> => {
+    const saveLocal = async (file: Blob, renamedFilename: string): Promise<string> => {
+      if (!native || local(id)) return URL.createObjectURL(file);
+      const bytesBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
+      return request<string>('save_image_asset', id, { path, bytesBase64, name: renamedFilename });
+    };
+    const result = await storeNoteImage(blob, name, saveLocal);
+    if (result.remote) {
+      onNotice?.(`已上传图片到图床（${result.filename}）`);
+    } else if (result.fallbackError) {
+      onNotice?.(`图床上传失败（${result.fallbackError}），已自动保存到本地`);
+    }
+    return result.url;
+  },
+  vaultStats: async (id: string): Promise<VaultStats> => {
+    if (!native || local(id)) {
+      const catalog = exampleCatalog();
+      const totalBytes = catalog.notes.reduce((sum, note) => sum + new Blob([exampleDocument(note.path).text]).size, 0);
+      return {
+        path: '内置示例笔记库（内存模式）',
+        assetsDir: 'assets/',
+        notes: catalog.notes.length,
+        folders: catalog.folders.length,
+        images: 0,
+        totalBytes,
+        orphanImages: 0,
+      };
+    }
+    return request<VaultStats>('vault_stats', id);
+  },
+  backupVault: (id: string) => native && !local(id)
+    ? request<BackupResult | null>('backup_vault', id)
+    : Promise.reject(new Error('请在桌面端打开本地文件夹笔记库后再导出备份')),
+  saveExportFile: async (defaultName: string, extension: string, filterName: string, blob: Blob): Promise<string | null> => {
+    if (native) {
+      const bytesBase64 = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+      return invoke<string | null>('save_export_file', { defaultName, extension, filterName, bytesBase64 });
+    }
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = defaultName;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    return defaultName;
+  },
+  cleanOrphanImages: (id: string) => native && !local(id)
+    ? request<number>('clean_orphan_images', id)
+    : Promise.resolve(0),
   resolveLink: async (id: string, path: string, target: string, wiki: boolean) => {
     if (!local(id)) return request<string>('resolve_link', id, { path, target, wiki });
     if (target.startsWith('#')) return path;

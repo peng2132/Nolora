@@ -17,3 +17,11 @@ src-tauri/gen/
 
 # Logs
 *.log
+
+# Editor & desktop packaging artifacts
+.vscode/
+.idea/
+*.dmg
+*.app/
+*.tmp
+*.swp
