@@ -49,6 +49,27 @@ const examples: Record<string, string> = {
     '---', 'tags: [生活]', '---', '', '# 雨天的街道', '',
     '雨在快关门的花店前停下。路边的梧桐叶贴在湿漉漉的地砖上。', '',
   ].join('\n'),
+  '工作台/代码与公式示例.md': [
+    '---', 'tags: [设计]', '---', '', '# 代码与公式示例', '',
+    '行内公式如质能方程 $E = mc^2$ 或欧拉恒等式 $e^{i\\pi} + 1 = 0$ 会直接内嵌在段落中。', '',
+    '## 块级 TeX 公式', '',
+    '$$', 'x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}', '$$', '',
+    '$$', '\\int_{-\\infty}^{\\infty} e^{-x^2}\\,dx = \\sqrt{\\pi}', '$$', '',
+    '## 多语言代码块', '',
+    '```typescript',
+    'export function fib(n: number): number {',
+    '  if (n <= 1) return n;',
+    '  let a = 0, b = 1;',
+    '  for (let i = 2; i <= n; i++) [a, b] = [b, a + b];',
+    '  return b;',
+    '}',
+    '```', '',
+    '```python',
+    'def normalize(values: list[float]) -> list[float]:',
+    '    total = sum(values) or 1.0',
+    '    return [round(v / total, 4) for v in values]',
+    '```', '',
+  ].join('\n'),
 };
 
 const originalDirectories = ['工作台', '工作台/纸面试验', '随笔', '阅读', '收集箱'];
@@ -73,7 +94,7 @@ export function exampleDocument(path: string): NoteDocument {
 export function exampleCatalog(): Catalog {
   const today = new Date();
   today.setHours(15, 40, 0, 0);
-  const times = [0, 0, 1, 1, 2, 3, 3, 5];
+  const times = [0, 0, 0, 1, 1, 2, 3, 3, 5];
   return {
     folders: originalDirectories,
     notes: Object.entries(examples).map(([path, text], index) =>

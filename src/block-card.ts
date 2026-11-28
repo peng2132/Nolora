@@ -1,3 +1,4 @@
+import { onAssetChange } from './attachment';
 import boardIcon from 'lucide-static/icons/presentation.svg?raw';
 import mindIcon from 'lucide-static/icons/network.svg?raw';
 import flowIcon from 'lucide-static/icons/workflow.svg?raw';
@@ -92,9 +93,14 @@ function graphPreview(block: GraphBlock) {
   for (const node of nodes) {
     const { x, y, shape } = node;
     if (shape === 'ink' && node.ink) {
-      canvas.append(svgElement('path', {
+      const stroke = svgElement('path', {
         class: 'note-block-ink', d: node.ink.path, transform: 'translate(' + x + ' ' + y + ')',
-      }));
+      });
+      // Colour, width and dash chosen on the board; without them the stylesheet's default ink applies.
+      if (node.style?.stroke) stroke.style.stroke = node.style.stroke;
+      if (node.style?.weight) stroke.style.strokeWidth = String(node.style.weight);
+      if (node.style?.dashed) stroke.style.strokeDasharray = '7 6';
+      canvas.append(stroke);
       continue;
     }
     const { width: w, height: h } = nodeSize(node);
@@ -196,7 +202,8 @@ function dataPreview(stored: DataBlock) {
   const records = viewRecords(block, view);
   const primary = block.fields[0];
   const title = (record: DataRecord) => cellText(primary, record.values[primary.id]) || '未命名记录';
-  if (!records.length) return element('p', 'note-block-empty', '暂无记录');
+  // An empty table and a filter that hides every row are different things to tell the reader.
+  if (!records.length) return element('p', 'note-block-empty', block.records.length ? '当前视图的筛选条件下没有记录' : '暂无记录');
   const dateField = block.fields.find(field => field.id === view.date && field.type === 'date');
   if (view.type === 'calendar' && dateField) {
     // Upcoming first: what a calendar card is for when glanced at inside a note.
@@ -290,36 +297,75 @@ export function blockCard(block: NoteBlock, edit?: () => void) {
   return card;
 }
 
-export function observeAssets(root: HTMLElement, load: (target: string) => Promise<string>, onLoad?: () => void) {
+export function observeAssets(root: HTMLElement, load: (target: string, refresh?: boolean) => Promise<string>, onLoad?: () => void, visibilityRoot?: Element) {
   let live = true;
   let active = 0;
-  const pending: Element[] = [];
+  const pending = new Set<Element>();
+  const versions = new Map<Element, number>();
+  const images = root.querySelectorAll('img[data-asset], image[data-asset]');
+  if (!images.length) return () => {};
+  const observed = (image: Element) => visibilityRoot ?? image;
+
+  function loaded(event: Event) {
+    const image = event.currentTarget as Element;
+    image.classList.add('loaded');
+    image.classList.remove('missing');
+    onLoad?.();
+  }
+  function missing(image: Element) {
+    image.classList.remove('loaded');
+    image.classList.add('missing');
+    onLoad?.();
+  }
+  function failed(event: Event) { missing(event.currentTarget as Element); }
   function pump() {
-    while (live && active < 2 && pending.length) {
-      const image = pending.shift()!;
+    while (live && active < 2 && pending.size) {
+      const image = pending.values().next().value!;
+      pending.delete(image);
       const target = image.getAttribute('data-asset');
       if (!target) continue;
+      const version = versions.get(image) ?? 0;
       active++;
-      image.addEventListener('load', () => { image.classList.add('loaded'); onLoad?.(); }, { once: true });
-      image.addEventListener('error', () => image.classList.add('missing'), { once: true });
-      void load(target).then(url => {
-        if (!live) return;
-        image.setAttribute(image instanceof HTMLImageElement ? 'src' : 'href', url);
-      }).catch(() => { if (live) image.classList.add('missing'); })
-        .finally(() => { active--; pump(); });
+      void load(target, version > 0).then(url => {
+        if (live && version === (versions.get(image) ?? 0)) {
+          image.setAttribute(image instanceof HTMLImageElement ? 'src' : 'href', url);
+        }
+      }).catch(() => {
+        if (live && version === (versions.get(image) ?? 0)) {
+          image.removeAttribute(image instanceof HTMLImageElement ? 'src' : 'href');
+          missing(image);
+        }
+      }).finally(() => { active--; pump(); });
     }
   }
   const observer = new IntersectionObserver(entries => {
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       observer.unobserve(entry.target);
-      pending.push(entry.target);
+      pending.add(entry.target === visibilityRoot ? images[0] : entry.target);
     }
     pump();
   }, { rootMargin: '160px' });
-  root.querySelectorAll('img[data-asset], image[data-asset]').forEach(image => observer.observe(image));
+  images.forEach(image => {
+    image.addEventListener('load', loaded);
+    image.addEventListener('error', failed);
+    observer.observe(observed(image));
+  });
+  const unsubscribe = onAssetChange(changed => {
+    images.forEach(image => {
+      if (!changed(image.getAttribute('data-asset') ?? '')) return;
+      versions.set(image, (versions.get(image) ?? 0) + 1);
+      observer.unobserve(observed(image));
+      observer.observe(observed(image));
+    });
+  });
   return () => {
     live = false;
+    unsubscribe();
     observer.disconnect();
+    images.forEach(image => {
+      image.removeEventListener('load', loaded);
+      image.removeEventListener('error', failed);
+    });
   };
 }

@@ -1,12 +1,12 @@
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import * as Popover from '@radix-ui/react-popover';
 import {
   AlertTriangle, ArrowDownToLine, ArrowLeft, ArrowLeftRight, ArrowRight, ArrowUpToLine, Ban, Check,
   CheckSquare, ChevronDown, Copy, CornerDownRight, Download, Ellipsis, Flag, HelpCircle, Lightbulb,
-  Minus, Network, Shapes, Spline, Square, Star, StickyNote, Tag as TagIcon, Trash2, Type, X,
+  Lock, Minus, Network, Pencil, Shapes, Spline, Square, Star, StickyNote, Tag as TagIcon, Trash2, Type, X,
 } from 'lucide-react';
-import { useStore } from '@xyflow/react';
+import { useStore, useStoreApi } from '@xyflow/react';
 import { isGraphShape } from './graph-shapes';
 import { ShapeChoices } from './graph-shape-picker';
 import type { Rect } from './graph-geometry';
@@ -83,26 +83,65 @@ function StylePanel({ label, icon, children, wide }: {
   </Popover.Root>;
 }
 
-function LineSettings({ label, style, onChange, allowHidden }: {
-  label: string; style?: LineStyle; onChange(style: LineStyle): void; allowHidden?: boolean;
+// Pen strokes default to 2.6 (see `.diagram-ink path`), connectors to 1.65, shape outlines to 1.25.
+const penWeights = [1.5, 2.6, 4.5];
+const penWeight = 2.6;
+
+/**
+ * `style` is what the item is drawn with, which for a mind-map relation includes defaults the layout projects onto
+ * it. `onChange` therefore gets only the one property that was picked, to be merged into the stored style.
+ */
+function LineSettings({ label, style, onChange, allowHidden, ink }: {
+  label: string; style?: LineStyle; onChange(change: LineStyle): void; allowHidden?: boolean; ink?: boolean;
 }) {
-  const weights = allowHidden ? [0, 1.25, 2.5, 4] : [1.65, 2.5, 4];
+  const weights = allowHidden ? [0, 1.25, 2.5, 4] : ink ? penWeights : [1.65, 2.5, 4];
+  const base = weights[allowHidden || ink ? 1 : 0];
   return <StylePanel label={label} icon={allowHidden ? <Square style={{ strokeWidth: style?.weight ?? 1.65 }} /> : <Swatch value={style?.stroke} />}>
     {() => <>
-      <Colors label={label + '颜色'} value={style?.stroke} onPick={stroke => onChange({ ...style, stroke })} />
+      <Colors label={label + '颜色'} value={style?.stroke} onPick={stroke => onChange({ stroke })} />
       <div className="canvas-style-row" role="group" aria-label="线宽">
         {weights.map(weight => <IconButton key={weight} label={weight ? '线宽 ' + weight : '无描边'}
-          aria-pressed={(style?.weight ?? weights[allowHidden ? 1 : 0]) === weight}
-          onClick={() => onChange({ ...style, weight })}>
+          aria-pressed={(style?.weight ?? base) === weight}
+          onClick={() => onChange({ weight })}>
           {weight ? <Minus style={{ strokeWidth: weight }} /> : <Ban />}
         </IconButton>)}
         <span className="canvas-separator" />
-        <IconButton label={style?.dashed ? '改为实线' : '改为虚线'} aria-pressed={!!style?.dashed} onClick={() => onChange({ ...style, dashed: !style?.dashed })}>
+        <IconButton label={style?.dashed ? '改为实线' : '改为虚线'} aria-pressed={!!style?.dashed} onClick={() => onChange({ dashed: !style?.dashed })}>
           <svg viewBox="0 0 20 16" width="18" height="16" aria-hidden="true"><path d="M2 8h16" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 3" /></svg>
         </IconButton>
       </div>
     </>}
   </StylePanel>;
+}
+
+/** Colour and width of the pen, set before drawing. Undefined values mean the default stroke. */
+export type PenStyle = Pick<LineStyle, 'stroke' | 'weight'>;
+
+/** The pen tool with its colour and width. Opening it picks up the pen; it stays open while both are adjusted. */
+export function PenPicker({ open, active, shortcut, value, onOpenChange, onChange }: {
+  open: boolean; active: boolean; shortcut: string; value: PenStyle; onOpenChange(open: boolean): void; onChange(value: PenStyle): void;
+}) {
+  return <Popover.Root open={open} onOpenChange={onOpenChange}>
+    <Popover.Trigger asChild>
+      <IconButton label="画笔" shortcut={shortcut} aria-pressed={active} className="canvas-pen-trigger">
+        <Pencil size={18} />
+        <span className="canvas-pen-dot" style={{ backgroundColor: value.stroke }} aria-hidden="true" />
+      </IconButton>
+    </Popover.Trigger>
+    <Popover.Content className="canvas-style-panel canvas-panel canvas-pen-picker" aria-label="画笔颜色与粗细" side="right" align="start"
+      sideOffset={12} collisionPadding={12} onOpenAutoFocus={event => event.preventDefault()}
+      onCloseAutoFocus={event => event.preventDefault()}>
+      <div className="canvas-note-picker-heading">画笔<kbd>{shortcut}</kbd></div>
+      <Colors label="画笔颜色" value={value.stroke} onPick={stroke => onChange({ ...value, stroke })} />
+      <div className="canvas-style-row" role="group" aria-label="画笔粗细">
+        {penWeights.map(weight => <IconButton key={weight} label={'粗细 ' + weight}
+          aria-pressed={(value.weight ?? penWeight) === weight}
+          onClick={() => onChange({ ...value, weight: weight === penWeight ? undefined : weight })}>
+          <Minus style={{ strokeWidth: weight }} />
+        </IconButton>)}
+      </div>
+    </Popover.Content>
+  </Popover.Root>;
 }
 
 export type Obstacles = { rects: Rect[]; points: Point[] };
@@ -126,6 +165,8 @@ export function CanvasToolbar({ rect, label, avoid, reserve = {}, className, chi
   const viewWidth = useStore(state => state.width);
   const viewHeight = useStore(state => state.height);
   const toolbar = useRef<HTMLDivElement>(null);
+  const scene = useStoreApi();
+  const nearby = useRef<{ nodes: unknown; edges: unknown; area: string; found: Obstacles } | null>(null);
   const [size, setSize] = useState({ width: 200, height: 37 });
   useLayoutEffect(() => {
     const element = toolbar.current;
@@ -153,8 +194,17 @@ export function CanvasToolbar({ rect, label, avoid, reserve = {}, className, chi
     y: Math.max(8, Math.min(viewHeight - height - 62, upper)),
   }));
   const keep = { x: screen.x - side, y: screen.y - top, width: screen.width + side * 2, height: screen.height + top + bottom };
-  const found = avoid?.({ x: (keep.x - x) / zoom - 60, y: (keep.y - y) / zoom - 60,
-    width: keep.width / zoom + 120, height: keep.height / zoom + 120 }) ?? { rects: [], points: [] };
+  const near = { x: (keep.x - x) / zoom - 60, y: (keep.y - y) / zoom - 60, width: keep.width / zoom + 120, height: keep.height / zoom + 120 };
+  // Obstacles live in flow space: panning the view changes none of them, so they are only collected again when
+  // the scene or the area around the selection changes.
+  const { nodes: sceneNodes, edges: sceneEdges } = scene.getState();
+  const area = [near.x, near.y, near.width, near.height].map(Math.round).join(',');
+  let cached = nearby.current;
+  if (!cached || cached.nodes !== sceneNodes || cached.edges !== sceneEdges || cached.area !== area) {
+    cached = { nodes: sceneNodes, edges: sceneEdges, area, found: avoid?.(near) ?? { rects: [], points: [] } };
+    nearby.current = cached;
+  }
+  const found = cached.found;
   const rects = found.rects.map(item => ({ x: item.x * zoom + x, y: item.y * zoom + y, width: item.width * zoom, height: item.height * zoom }));
   const points = found.points.map(point => ({ x: point.x * zoom + x, y: point.y * zoom + y }));
   let best = candidates[0], bestScore = Infinity;
@@ -174,9 +224,9 @@ export function CanvasToolbar({ rect, label, avoid, reserve = {}, className, chi
   </div>, surface);
 }
 
-export function NodeActions({ node, change, edit, duplicate, stack, remove, onExport }: {
+export function NodeActions({ node, change, edit, duplicate, stack, remove, lock, onExport }: {
   node: GraphNode; change(change: Partial<GraphNode>): void; edit(): void;
-  duplicate(): void; stack(front: boolean): void; remove(): void; onExport?(mode: 'download' | 'copy'): void;
+  duplicate(): void; stack(front: boolean): void; remove(): void; lock?(): void; onExport?(mode: 'download' | 'copy'): void;
 }) {
   const shape = isGraphShape(node.shape) ? node.shape : undefined;
   return <>
@@ -196,6 +246,8 @@ export function NodeActions({ node, change, edit, duplicate, stack, remove, onEx
     </StylePanel>}
     {shape && <LineSettings label="描边" allowHidden style={node.style}
       onChange={style => change({ style: { ...node.style, ...style } })} />}
+    {node.shape === 'ink' && <LineSettings label="笔迹" ink style={node.style}
+      onChange={style => change({ style: { ...node.style, ...style } })} />}
     {node.shape !== 'image' && node.shape !== 'ink' && <>
       <span className="canvas-separator" />
       <IconButton label="编辑文字" onClick={edit}><Type size={16} /></IconButton>
@@ -206,6 +258,7 @@ export function NodeActions({ node, change, edit, duplicate, stack, remove, onEx
         <MenuItem icon={<Copy size={15} />} onSelect={duplicate}>创建副本</MenuItem>
         <MenuItem icon={<ArrowUpToLine size={15} />} onSelect={() => stack(true)}>移到顶层</MenuItem>
         <MenuItem icon={<ArrowDownToLine size={15} />} onSelect={() => stack(false)}>移到底层</MenuItem>
+        {lock && <MenuItem icon={<Lock size={15} />} onSelect={lock}>锁定</MenuItem>}
         {onExport && <>
           <Menu.Separator className="menu-separator" />
           <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download')}>下载为图片</MenuItem>
@@ -223,8 +276,8 @@ const routeIcons = { elbow: CornerDownRight, straight: Minus, curve: Spline };
 const arrowNames = { none: '无箭头', start: '起点箭头', end: '终点箭头', both: '双向箭头' };
 const arrowIcons = { none: Minus, start: ArrowLeft, end: ArrowRight, both: ArrowLeftRight };
 
-export function EdgeActions({ edge, change, edit, remove }: {
-  edge: GraphEdge; change(change: Partial<GraphEdge>): void; edit(): void; remove(): void;
+export function EdgeActions({ edge, change, restyle, edit, remove }: {
+  edge: GraphEdge; change(change: Partial<GraphEdge>): void; restyle(change: LineStyle): void; edit(): void; remove(): void;
 }) {
   const route = edge.route ?? 'elbow', arrows = edge.arrows ?? 'end';
   const Route = routeIcons[route], Arrow = arrowIcons[arrows];
@@ -247,7 +300,7 @@ export function EdgeActions({ edge, change, edit, remove }: {
         })}
       </div>}
     </StylePanel>
-    <LineSettings label="线条" style={edge.style} onChange={style => change({ style })} />
+    <LineSettings label="线条" style={edge.style} onChange={restyle} />
     <span className="canvas-separator" />
     <IconButton label="编辑连线文字" onClick={edit}><Type size={16} /></IconButton>
     <IconButton label="删除连线" onClick={remove}><Trash2 size={15} /></IconButton>
@@ -346,6 +399,9 @@ export function MindStructurePicker({ value, inherited, isRoot, onChange }: {
   </Popover.Root>;
 }
 
+/** True while an IME is composing: Enter and Esc then belong to the candidate window, not the field. */
+const composingKey = (event: ReactKeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229;
+
 export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
   topic?: MindTopic; canSummarize: boolean; onPatch(change: Partial<MindTopic>): void;
 }) {
@@ -380,6 +436,19 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
     if (!trimmed) return undefined;
     return /^[a-z]+:/i.test(trimmed) ? trimmed : 'https://' + trimmed;
   };
+
+  // Blur follows Enter, so both go through one check and an unchanged field adds no undo step.
+  function saveBoundary() {
+    const label = boundaryDraft.trim() || undefined;
+    if (topic?.boundary && label !== topic.boundary.label) onPatch({ boundary: { ...topic.boundary, label } });
+  }
+
+  function saveSummary() {
+    const text = summaryDraft.trim();
+    // An emptied field is not a request to delete the summary; 「移除概要」 does that.
+    if (!text) setSummaryDraft(topic?.summary ?? '');
+    else if (text !== topic?.summary) onPatch({ summary: text });
+  }
 
   return <Popover.Root open={open} onOpenChange={syncDrafts}>
     <Popover.Trigger asChild>
@@ -434,6 +503,7 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
               onChange={event => setTagDraft(event.target.value)}
               onKeyDown={event => {
                 event.stopPropagation();
+                if (composingKey(event)) return;
                 if (event.key === 'Enter') { event.preventDefault(); addTag(); }
               }} />
             {tagDraft.trim() && <button type="button" className="text-button" onClick={addTag}>添加</button>}
@@ -452,8 +522,10 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
             }}
             onKeyDown={event => {
               event.stopPropagation();
+              if (composingKey(event)) return;
               if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-                onPatch({ note: noteDraft.trim() || undefined });
+                const next = noteDraft.trim() || undefined;
+                if (next !== topic?.note) onPatch({ note: next });
                 setOpen(false);
               }
             }} />
@@ -468,9 +540,11 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
             }}
             onKeyDown={event => {
               event.stopPropagation();
+              if (composingKey(event)) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
-                onPatch({ link: normalizedLink(linkDraft) });
+                const next = normalizedLink(linkDraft);
+                if (next !== topic?.link) onPatch({ link: next });
               }
             }} />
         </label>
@@ -482,12 +556,13 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
             </button>
             {topic?.boundary && <input type="text" value={boundaryDraft} placeholder="外框名称" maxLength={40}
               onChange={event => setBoundaryDraft(event.target.value)}
-              onBlur={() => onPatch({ boundary: { ...topic.boundary, label: boundaryDraft.trim() || undefined } })}
+              onBlur={saveBoundary}
               onKeyDown={event => {
                 event.stopPropagation();
+                if (composingKey(event)) return;
                 if (event.key === 'Enter') {
                   event.preventDefault();
-                  onPatch({ boundary: { ...topic.boundary, label: boundaryDraft.trim() || undefined } });
+                  saveBoundary();
                 }
               }} />}
           </div>
@@ -498,12 +573,13 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
             </button>
             {topic?.summary !== undefined && <input type="text" value={summaryDraft} placeholder="概要文案" maxLength={60}
               onChange={event => setSummaryDraft(event.target.value)}
-              onBlur={() => onPatch({ summary: summaryDraft.trim() || undefined })}
+              onBlur={saveSummary}
               onKeyDown={event => {
                 event.stopPropagation();
+                if (composingKey(event)) return;
                 if (event.key === 'Enter') {
                   event.preventDefault();
-                  onPatch({ summary: summaryDraft.trim() || undefined });
+                  saveSummary();
                 }
               }} />}
           </div>}

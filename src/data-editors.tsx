@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, GripVertical, Plus, Trash2 } from 'lucide-react';
-import { FieldIcon, Tag } from './data-cells';
-import { checkFormula, functionHelp } from './data-formula';
+import { useMemo, useRef, useState } from 'react';
+import { Check, GripVertical, Plus, Trash2, TriangleAlert } from 'lucide-react';
+import { composing, FieldIcon, Tag } from './data-cells';
+import { checkFormula, fieldReference, functionHelp } from './data-formula';
 import { fieldTypes, hasOptions, manyOptions, option, optionColors, type DataField, type FieldType, type SelectOption } from './data-model';
+import { modifier } from './desktop';
 import { IconButton } from './ui';
 
 /** Option list for single/multi select: filter by the typed text, Enter picks the highlighted row or creates a new option. */
@@ -68,7 +69,7 @@ function FormulaInput({ value, fields, onChange, problem }: { value: string; fie
     <div className="formula-lists">
       <div>
         <strong>字段</strong>
-        <div className="formula-chips">{fields.map(field => <button type="button" key={field.id} onClick={() => insert('[' + field.name + ']')}>
+        <div className="formula-chips">{fields.map(field => <button type="button" key={field.id} onClick={() => insert(fieldReference(field.name))}>
           <FieldIcon type={field.type} size={12} />{field.name}
         </button>)}</div>
       </div>
@@ -84,41 +85,74 @@ function FormulaInput({ value, fields, onChange, problem }: { value: string; fie
   </div>;
 }
 
-/** Name, type and type-specific settings of a column, as in Feishu's field panel. */
-export function FieldEditor({ field, primary, fields = [], onSave, onCancel, onDelete }: {
-  field: DataField; primary?: boolean; fields?: DataField[];
+/**
+ * Name, type and type-specific settings of a column, as in Feishu's field panel.
+ * The draft is seeded once: give the editor a `key` per field so the table re-rendering cannot reset what was typed.
+ * `suggest` lists the options a column's existing values would become, shown when it turns into a select.
+ * `loss` counts the cells a change of type would empty or cut short; the change then has to be confirmed first.
+ */
+export function FieldEditor({ field, primary, fields = [], suggest, loss, onSave, onCancel, onDelete }: {
+  field: DataField; primary?: boolean; fields?: DataField[]; suggest?: (type: FieldType) => SelectOption[];
+  loss?: (draft: DataField) => number;
   onSave(field: DataField): void; onCancel(): void; onDelete?: () => void;
 }) {
   const [draft, setDraft] = useState(field);
   const [dragging, setDragging] = useState<number | null>(null);
-  useEffect(() => setDraft(field), [field]);
   const choices = hasOptions(draft.type);
   const options = draft.options ?? [];
+  // Counted when the type, the options or the rating scale change, not on every key typed into the name.
+  const lost = useMemo(() => draft.type !== field.type && loss ? loss(draft) : 0,
+    [draft.type, draft.options, draft.max, field.type, loss]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The agreement is to losing this many cells to this type: any other outcome asks again.
+  const [agreed, setAgreed] = useState<string | null>(null);
+  const confirmed = !lost || agreed === draft.type + ':' + lost;
   const others = fields.filter(item => item.id !== field.id);
   const problem = draft.type === 'formula' ? checkFormula(draft.formula ?? '', new Set(others.map(item => item.name))) : null;
+  // Formulas refer to fields by name, so two fields may not share one.
+  const taken = others.some(item => item.name === draft.name.trim());
   const setOptions = (next: SelectOption[]) => setDraft(current => ({ ...current, options: next }));
   return <form className={'field-editor' + (draft.type === 'formula' ? ' wide' : '')} onSubmit={event => {
     event.preventDefault();
     const name = draft.name.trim();
-    if (!name || (draft.type === 'formula' && problem)) return;
-    onSave({ ...draft, name, ...(choices ? { options: options.filter(item => item.name.trim()) } : {}) });
-  }} onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onCancel(); } }}>
+    if (!name || taken || (draft.type === 'formula' && problem) || !confirmed) return;
+    // Only the settings that belong to the chosen type are kept.
+    onSave({
+      id: draft.id, name, type: draft.type,
+      ...(choices ? { options: options.filter(item => item.name.trim()) } : {}),
+      ...((draft.type === 'number' || draft.type === 'formula') && draft.precision !== undefined ? { precision: draft.precision } : {}),
+      ...(draft.type === 'rating' ? { max: draft.max ?? 5 } : {}),
+      ...(draft.type === 'formula' ? { formula: draft.formula ?? '' } : {}),
+    });
+  }} onKeyDown={event => {
+    if (composing(event)) {
+      // The Enter that confirms an input-method candidate must not submit the form.
+      if (event.key === 'Enter') event.preventDefault();
+      return;
+    }
+    if (event.key === 'Escape') { event.stopPropagation(); onCancel(); }
+  }}>
     <label className="field-editor-name">
       <span>字段名称</span>
-      <input autoFocus maxLength={60} value={draft.name} onChange={event => setDraft({ ...draft, name: event.target.value })}
+      <input autoFocus maxLength={60} value={draft.name} aria-invalid={taken || undefined} onChange={event => setDraft({ ...draft, name: event.target.value })}
         onFocus={event => event.target.select()} />
+      {taken && <p className="field-editor-problem" role="alert">已有同名字段，请换一个名称</p>}
     </label>
     <fieldset className="field-editor-types">
       <legend>字段类型</legend>
       <div>{typeOrder.filter(type => !primary || (type !== 'checkbox' && type !== 'image' && type !== 'person')).map(type =>
         <button type="button" key={type} aria-pressed={draft.type === type}
-          onClick={() => setDraft(current => ({
-            ...current, type,
-            ...((type === 'select' || type === 'multi') && !current.options?.length ? { options: [option('选项 1', 0), option('选项 2', 1)] } : {}),
-            ...(type === 'person' && !current.options?.length ? { options: [] } : {}),
-            ...(type === 'rating' ? { max: current.max ?? 5 } : {}),
-            ...(type === 'formula' ? { formula: current.formula ?? '' } : {}),
-          }))}>
+          onClick={() => {
+            // Start from the values already in the column, so turning text into a select keeps every cell.
+            const found = hasOptions(type) && !draft.options?.length && type !== draft.type ? suggest?.(type) ?? [] : [];
+            setDraft(current => ({
+              ...current, type,
+              ...((type === 'select' || type === 'multi') && !current.options?.length
+                ? { options: found.length ? found : [option('选项 1', 0), option('选项 2', 1)] } : {}),
+              ...(type === 'person' && !current.options?.length ? { options: found } : {}),
+              ...(type === 'rating' ? { max: current.max ?? 5 } : {}),
+              ...(type === 'formula' ? { formula: current.formula ?? '' } : {}),
+            }));
+          }}>
           <FieldIcon type={type} />{fieldTypes[type]}
         </button>)}</div>
     </fieldset>
@@ -171,10 +205,15 @@ export function FieldEditor({ field, primary, fields = [], onSave, onCancel, onD
         </select>
       </label>}
     </div>
+    {lost > 0 && <div className="field-editor-loss" role="alert">
+      <TriangleAlert size={15} aria-hidden="true" />
+      <p>转为「{fieldTypes[draft.type]}」后，有 <strong>{lost}</strong> 个单元格的内容无法完整保留，转换后会丢失。转换后可以按 {modifier}Z 撤销。</p>
+      <label><input type="checkbox" checked={confirmed} onChange={event => setAgreed(event.target.checked ? draft.type + ':' + lost : null)} />我已了解，仍要转换</label>
+    </div>}
     <footer>
       {onDelete && !primary && <button type="button" className="field-editor-delete" onClick={onDelete}><Trash2 size={14} />删除字段</button>}
       <button type="button" className="button" onClick={onCancel}>取消</button>
-      <button type="submit" className="button primary" disabled={!draft.name.trim() || !!problem}>确定</button>
+      <button type="submit" className="button primary" disabled={!draft.name.trim() || taken || !!problem || !confirmed}>确定</button>
     </footer>
   </form>;
 }

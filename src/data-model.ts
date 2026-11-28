@@ -1,4 +1,4 @@
-import { evaluate, FormulaError, parseFormula, references, type FormulaValue } from './data-formula';
+import { evaluate, FormulaError, parseFormula, references, renameReferences, today, type FormulaValue } from './data-formula';
 
 /**
  * Multi-dimensional table ("多维表格") model: typed fields, records and saved views, stored as JSON inside a note.
@@ -51,7 +51,8 @@ export type DataViewConfig = {
 };
 export type DataBlock = { version: 2; kind: 'data'; fields: DataField[]; records: DataRecord[]; views: DataViewConfig[]; active: string };
 
-export const uid = () => crypto.randomUUID().slice(0, 8);
+/** 48 random bits: a table with tens of thousands of rows should not meet a duplicate id. */
+export const uid = () => crypto.randomUUID().replace(/-/g, '').slice(0, 12);
 const object = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 const has = <T extends object>(keys: T, value: unknown): value is keyof T => typeof value === 'string' && Object.hasOwn(keys, value);
 /** Fields whose cells hold option ids (people are options with an avatar). */
@@ -122,6 +123,21 @@ function validView(view: unknown, fields: Set<string>): view is DataViewConfig {
 
 const unique = (items: { id: string }[]) => new Set(items.map(item => item.id)).size === items.length;
 
+/** Two rows sharing an id would be edited together; give the later one a derived id instead of refusing the table. */
+function distinctRecords(records: DataRecord[]): DataRecord[] {
+  const seen = new Set<string>();
+  let repaired = false;
+  const result = records.map(record => {
+    let id = record.id;
+    for (let n = 2; seen.has(id); n++) id = record.id + '-' + n;
+    seen.add(id);
+    if (id === record.id) return record;
+    repaired = true;
+    return { ...record, id };
+  });
+  return repaired ? result : records;
+}
+
 /** Upgrades the first-generation table (fixed title/status/cover plus text columns) without losing any value. */
 function upgrade(value: Record<string, unknown>): DataBlock | null {
   const { view, fields, records } = value;
@@ -157,10 +173,11 @@ export function readDataBlock(value: Record<string, unknown>): DataBlock | null 
   if (!Array.isArray(fields) || !fields.length || !fields.every(validField) || !unique(fields)) return null;
   const ids = new Set(fields.map(field => field.id));
   if (!Array.isArray(records) || !records.every(record => object(record) && typeof record.id === 'string' && object(record.values)
-    && Object.values(record.values).every(validCell)) || !unique(records as DataRecord[])) return null;
+    && Object.values(record.values).every(validCell))) return null;
   if (!Array.isArray(views) || !views.length || !views.every(view => validView(view, ids)) || !unique(views as DataViewConfig[])) return null;
   if (typeof active !== 'string' || !(views as DataViewConfig[]).some(view => view.id === active)) return null;
-  return value as unknown as DataBlock;
+  const distinct = distinctRecords(records as DataRecord[]);
+  return (distinct === records ? value : { ...value, records: distinct }) as unknown as DataBlock;
 }
 
 /* ---------- values ---------- */
@@ -173,9 +190,51 @@ export function optionsOf(field: DataField, value: CellValue | undefined): Selec
   return ids.map(id => field.options?.find(item => item.id === id)).filter((item): item is SelectOption => !!item);
 }
 
-export function formatNumber(field: DataField, value: number) {
-  const digits = field.precision ?? (Number.isInteger(value) ? 0 : 2);
-  return value.toLocaleString('zh-CN', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+const collator = new Intl.Collator('zh-CN', { numeric: true });
+const numberFormats = new Map<string, Intl.NumberFormat>();
+function numberFormat(least: number, most: number) {
+  const key = least + ':' + most;
+  let format = numberFormats.get(key);
+  if (!format) numberFormats.set(key, format = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: least, maximumFractionDigits: most }));
+  return format;
+}
+
+/** Decimals needed to show a number as it was typed. */
+function typedDigits(value: number) {
+  const text = String(value);
+  if (text.includes('e')) return 10;
+  const dot = text.indexOf('.');
+  return dot < 0 ? 0 : Math.min(10, text.length - dot - 1);
+}
+
+/**
+ * `exact` is for stored numbers: automatic precision then keeps every typed decimal (0.001 stays 0.001)
+ * instead of rounding to two. Formula results and summaries round to two.
+ */
+export function formatNumber(field: DataField, value: number, exact = false) {
+  if (field.precision !== undefined) {
+    const digits = Math.max(0, Math.min(20, field.precision));
+    return numberFormat(digits, digits).format(value);
+  }
+  if (Number.isInteger(value)) return numberFormat(0, 0).format(value);
+  return numberFormat(2, exact ? Math.max(2, typedDigits(value)) : 2).format(value);
+}
+
+/** Star count the rating widgets can draw: files edited by hand may hold any integer. */
+export const ratingMax = (field: DataField) => Math.max(1, Math.min(20, Math.round(field.max ?? 5) || 5));
+export const ratingOf = (field: DataField, value: CellValue | undefined) =>
+  typeof value === 'number' ? Math.max(0, Math.min(ratingMax(field), Math.round(value))) : 0;
+
+/** Formula problems are text starting with "#"; the invisible joiner keeps a real result such as "#42" apart from them. */
+const errorMark = '#\u2060';
+export const formulaError = (message: string) => errorMark + message;
+export const isFormulaError = (value: CellValue | undefined): value is string => typeof value === 'string' && value.startsWith(errorMark);
+
+export function validDate(value: unknown): value is string {
+  const match = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  if (!match) return false;
+  const date = new Date(Date.UTC(+match[1], +match[2] - 1, +match[3]));
+  return date.getUTCFullYear() === +match[1] && date.getUTCMonth() === +match[2] - 1 && date.getUTCDate() === +match[3];
 }
 
 /** Plain-text form of a cell: used for search, copy, sorting text and the note preview. */
@@ -186,35 +245,105 @@ export function cellText(field: DataField, value: CellValue | undefined): string
     case 'formula':
       if (typeof value === 'number') return formatNumber(field, value);
       if (typeof value === 'boolean') return value ? '是' : '否';
-      return String(value);
+      return isFormulaError(value) ? '#' + value.slice(errorMark.length) : String(value);
     case 'checkbox': return value === true ? '✓' : '';
-    case 'number': return typeof value === 'number' ? formatNumber(field, value) : '';
+    case 'number': return typeof value === 'number' ? formatNumber(field, value, true) : '';
     case 'progress': return typeof value === 'number' ? Math.round(value * 100) + '%' : '';
-    case 'rating': return typeof value === 'number' ? '★'.repeat(value) : '';
+    case 'rating': return '★'.repeat(ratingOf(field, value));
     case 'image': return Array.isArray(value) ? value.map(path => path.split('/').pop()).join(', ') : '';
     default: return Array.isArray(value) ? value.join(', ') : String(value);
   }
 }
 
-/** Interprets pasted or typed text for a field; select options are created on the fly, like Feishu. */
-export function parseCell(field: DataField, text: string): { value: CellValue; options?: SelectOption[] } {
+/** Lossless text for the clipboard, in-cell editing and type conversion; cellText is the rounded display form. */
+export function rawText(field: DataField, value: CellValue | undefined): string {
+  if (value === undefined || value === null) return '';
+  switch (field.type) {
+    case 'number': return typeof value === 'number' ? String(value) : '';
+    case 'rating': return typeof value === 'number' ? String(ratingOf(field, value)) : '';
+    case 'progress': return typeof value === 'number' ? Math.round(value * 1e10) / 1e8 + '%' : '';
+    case 'image': return Array.isArray(value) ? value.join(', ') : '';
+    default: return cellText(field, value);
+  }
+}
+
+/** Reads typed or pasted digits: full-width forms, thousands separators and currency signs are common in copied data. */
+function typedNumber(text: string): { number: number; percent: boolean; hundredth: number } | null {
+  const clean = text.normalize('NFKC').replace(/[,\s¥$€£]/g, '');
+  const percent = clean.endsWith('%');
+  const digits = percent ? clean.slice(0, -1) : clean;
+  const number = Number(digits);
+  if (!digits || !Number.isFinite(number)) return null;
+  // Shifting the decimal point in the text is exact; dividing 33.3 by 100 gives 0.33299999999999996.
+  const hundredth = /^[-+]?(?:\d+\.?\d*|\.\d+)$/.test(digits) ? Number(digits + 'e-2') : number / 100;
+  return { number, percent, hundredth };
+}
+
+type TypedNumber = NonNullable<ReturnType<typeof typedNumber>>;
+
+/** What a number, rating or progress cell stores for a typed number. */
+function numberValue(field: DataField, typed: TypedNumber): number {
+  if (field.type === 'rating') return ratingOf(field, typed.number);
+  if (field.type === 'progress') return Math.max(0, Math.min(1, typed.percent || typed.number > 1 ? typed.hundredth : typed.number));
+  return typed.percent ? typed.hundredth : typed.number;
+}
+
+const quantity = /^(?:大?约为?|大概|共计?|合计|总计|[≈~])?\s*([-+]?)(?:[¥$€£]|RMB|CNY|USD|人民币)?\s*((?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?|\.\d+)\s*([^\d]{0,12})$/i;
+
+/**
+ * Reads the number out of a cell when its column becomes numeric, where typing the same text would be refused:
+ * "约 3,000 元" is 3000 and "1.5万" is 15000. Text holding two numbers ("3-5 人", "1,2,3"), a label ("A4") or a
+ * unit that may also be a multiplier ("5k") is not guessed at.
+ */
+function looseNumber(text: string): TypedNumber | null {
+  const clean = text.normalize('NFKC').trim();
+  // A comma inside a number has to group thousands; anything else is a list.
+  if (/\d[,\s]+\d/.test(clean.replace(/\d{1,3}(?:,\d{3})+(?![\d,])/, '0'))) return null;
+  const typed = typedNumber(clean);
+  if (typed) return typed;
+  const match = quantity.exec(clean);
+  if (!match) return null;
+  const [, sign, digits, unit] = match;
+  // 千克 and 百分点 are units; 千, 千元 and 千万 multiply.
+  const scale = /^([十百千](?![克米瓦卡帕焦赫伏安升吨分]))?([万亿]?)/.exec(unit)!;
+  if (!scale[0] && /^[kwmb]$/i.test(unit.trim())) return null;
+  const power = (scale[1] ? '十百千'.indexOf(scale[1]) + 1 : 0) + (scale[2] === '万' ? 4 : scale[2] === '亿' ? 8 : 0);
+  // The exponent shifts the decimal point exactly, where multiplying 1.15 by 10000 would not.
+  return typedNumber(sign + digits.replace(/,/g, '') + (power ? 'e' + power : '') + (unit.startsWith('%') ? '%' : ''));
+}
+
+function typedDate(text: string): string | null {
+  const clean = text.normalize('NFKC').trim();
+  const iso = (year: string | number, month: string, day: string) => {
+    const value = String(year).padStart(4, '0') + '-' + month.padStart(2, '0') + '-' + day.padStart(2, '0');
+    return validDate(value) ? value : null;
+  };
+  let match = clean.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/) ?? clean.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (match) return iso(match[1], match[2], match[3]);
+  match = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  // Spreadsheets export month/day/year; a first part above 12 can only be a day.
+  if (match) return +match[1] > 12 ? iso(match[3], match[2], match[1]) : iso(match[3], match[1], match[2]);
+  match = clean.match(/^(\d{1,2})月(\d{1,2})日?$/);
+  return match ? iso(new Date().getFullYear(), match[1], match[2]) : null;
+}
+
+/**
+ * Interprets pasted or typed text for a field; select options are created on the fly, like Feishu.
+ * `invalid` means the text is not a number or a real date: callers keep the cell's old value rather than clearing it.
+ */
+export function parseCell(field: DataField, text: string): { value: CellValue; options?: SelectOption[]; invalid?: boolean } {
   const trimmed = text.trim();
   if (field.type === 'formula') return { value: null };
   if (!trimmed) return { value: field.type === 'checkbox' ? false : manyOptions(field.type) || field.type === 'image' ? [] : null };
   switch (field.type) {
-    case 'number': case 'rating': {
-      const number = Number(trimmed.replace(/[,，\s]/g, ''));
-      if (!Number.isFinite(number)) return { value: null };
-      return { value: field.type === 'rating' ? Math.max(0, Math.min(field.max ?? 5, Math.round(number))) : number };
-    }
-    case 'progress': {
-      const number = Number(trimmed.replace('%', ''));
-      return { value: Number.isFinite(number) ? Math.max(0, Math.min(1, trimmed.endsWith('%') || number > 1 ? number / 100 : number)) : null };
+    case 'number': case 'rating': case 'progress': {
+      const typed = typedNumber(trimmed);
+      return typed ? { value: numberValue(field, typed) } : { value: null, invalid: true };
     }
     case 'checkbox': return { value: /^(true|yes|1|✓|✔|是|已完成|x)$/i.test(trimmed) };
     case 'date': {
-      const match = trimmed.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
-      return { value: match ? match[1] + '-' + match[2].padStart(2, '0') + '-' + match[3].padStart(2, '0') : null };
+      const value = typedDate(trimmed);
+      return value ? { value } : { value: null, invalid: true };
     }
     case 'select': case 'multi': case 'person': {
       const options = [...(field.options ?? [])];
@@ -228,28 +357,55 @@ export function parseCell(field: DataField, text: string): { value: CellValue; o
       });
       return { value: manyOptions(field.type) ? ids : ids[0], options: options.length !== field.options?.length ? options : undefined };
     }
-    case 'image': return { value: trimmed.split(/\s*,\s*/) };
+    case 'image': return { value: trimmed.split(/\s*,\s*/).filter(Boolean) };
     default: return { value: trimmed };
   }
 }
 
 /* ---------- views: filter, sort, group ---------- */
 
+/** The filter's typed value read the way the field stores it, so 1000 matches "1,000" and 50 matches 50%. */
+function typedTarget(field: DataField, text: string): number {
+  const typed = typedNumber(text);
+  if (!typed) return Number.NaN;
+  if (field.type === 'progress') return typed.percent || typed.number > 1 ? typed.hundredth : typed.number;
+  return typed.percent ? typed.hundredth : typed.number;
+}
+
+function sameValue(field: DataField, value: CellValue | undefined, target: string) {
+  if (hasOptions(field.type)) return optionsOf(field, value).some(item => item.id === target);
+  if (typeof value === 'number') {
+    const number = typedTarget(field, target);
+    // Progress is shown in whole percent, so that is the precision "等于" works at.
+    if (!Number.isNaN(number)) return field.type === 'progress' ? Math.round(value * 100) === Math.round(number * 100) : Math.abs(value - number) < 1e-9;
+    if (field.type !== 'formula') return false;
+  }
+  if (field.type === 'date') return value === (typedDate(target) ?? target);
+  return cellText(field, value).toLowerCase() === target.toLowerCase();
+}
+
+/** Positive when the cell is past the target, negative when before it, NaN when the two cannot be ordered. */
+function orderTo(field: DataField, value: CellValue | undefined, target: string) {
+  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    const day = typedDate(target) ?? target;
+    return value > day ? 1 : value < day ? -1 : 0;
+  }
+  return typeof value === 'number' ? value - typedTarget(field, target) : Number.NaN;
+}
+
 function matches(field: DataField, value: CellValue | undefined, rule: FilterRule) {
-  const text = cellText(field, value).toLowerCase();
-  const target = (rule.value ?? '').toLowerCase();
-  const number = typeof value === 'number' ? value : Number.NaN;
+  const target = rule.value ?? '';
   switch (rule.operator) {
     case 'empty': return isEmpty(value);
     case 'filled': return !isEmpty(value);
     case 'checked': return value === true;
     case 'unchecked': return value !== true;
-    case 'contains': return text.includes(target);
-    case 'missing': return !text.includes(target);
-    case 'is': return hasOptions(field.type) ? optionsOf(field, value).some(item => item.id === rule.value) : text === target;
-    case 'isNot': return hasOptions(field.type) ? !optionsOf(field, value).some(item => item.id === rule.value) : text !== target;
-    case 'gt': return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value > (rule.value ?? '') : number > Number(rule.value);
-    case 'lt': return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value < (rule.value ?? '') : number < Number(rule.value);
+    case 'contains': return cellText(field, value).toLowerCase().includes(target.toLowerCase());
+    case 'missing': return !cellText(field, value).toLowerCase().includes(target.toLowerCase());
+    case 'is': return sameValue(field, value, target);
+    case 'isNot': return !sameValue(field, value, target);
+    case 'gt': return orderTo(field, value, target) > 0;
+    case 'lt': return orderTo(field, value, target) < 0;
   }
 }
 
@@ -274,21 +430,58 @@ function compare(field: DataField, a: CellValue | undefined, b: CellValue | unde
     return order(a) - order(b);
   }
   if (typeof a === 'boolean' || typeof b === 'boolean') return Number(b === true) - Number(a === true);
-  return cellText(field, a).localeCompare(cellText(field, b), 'zh-CN', { numeric: true });
+  return collator.compare(cellText(field, a), cellText(field, b));
 }
 
 export type RecordGroup = { key: string; label: string; option?: SelectOption; records: DataRecord[] };
+
+// Search text per record. Records and field lists are replaced, never mutated, so identity is a safe key.
+const searchTexts = new WeakMap<DataField[], WeakMap<DataRecord, string>>();
+function searchText(fields: DataField[], record: DataRecord) {
+  let texts = searchTexts.get(fields);
+  if (!texts) searchTexts.set(fields, texts = new WeakMap());
+  let text = texts.get(record);
+  if (text === undefined) texts.set(record, text = fields.map(field => cellText(field, record.values[field.id])).join('\n').toLowerCase());
+  return text;
+}
+
+function filterTest(block: DataBlock, view: DataViewConfig) {
+  const fields = new Map(block.fields.map(field => [field.id, field]));
+  const rules = view.filters.filter(rule => fields.has(rule.field) && (!needsValue(rule.operator) || rule.value));
+  return (record: DataRecord) => {
+    const pass = (rule: FilterRule) => matches(fields.get(rule.field)!, record.values[rule.field], rule);
+    return !rules.length || (view.match === 'all' ? rules.every(pass) : rules.some(pass));
+  };
+}
+
+/** Whether the view's filters let this record through (search and grouping aside). */
+export function passesFilters(block: DataBlock, view: DataViewConfig, record: DataRecord) {
+  return filterTest(block, view)(record);
+}
+
+/** Values a new record needs for the view's "等于" filters to keep showing it. */
+export function prefillValues(block: DataBlock, view: DataViewConfig, values: Record<string, CellValue> = {}) {
+  values = { ...values };
+  for (const rule of view.filters) {
+    if (rule.operator !== 'is' || !rule.value || rule.field in values) continue;
+    const field = block.fields.find(item => item.id === rule.field);
+    if (!field || field.type === 'formula') continue;
+    if (hasOptions(field.type)) {
+      if (field.options?.some(item => item.id === rule.value)) values[field.id] = manyOptions(field.type) ? [rule.value] : rule.value;
+    } else {
+      const parsed = parseCell(field, rule.value);
+      if (!parsed.invalid) values[field.id] = parsed.value;
+    }
+  }
+  return values;
+}
 
 /** Applies the view's filters, sorts and quick search; returns rows in display order. */
 export function viewRecords(block: DataBlock, view: DataViewConfig, search = ''): DataRecord[] {
   const fields = new Map(block.fields.map(field => [field.id, field]));
   const term = search.trim().toLowerCase();
-  const rows = block.records.filter(record => {
-    const rules = view.filters.filter(rule => fields.has(rule.field) && (!needsValue(rule.operator) || rule.value));
-    const pass = (rule: FilterRule) => matches(fields.get(rule.field)!, record.values[rule.field], rule);
-    if (rules.length && !(view.match === 'all' ? rules.every(pass) : rules.some(pass))) return false;
-    return !term || block.fields.some(field => cellText(field, record.values[field.id]).toLowerCase().includes(term));
-  });
+  const passes = filterTest(block, view);
+  const rows = block.records.filter(record => passes(record) && (!term || searchText(block.fields, record).includes(term)));
   const sorts = view.sorts.filter(rule => fields.has(rule.field));
   if (sorts.length) rows.sort((a, b) => {
     for (const rule of sorts) {
@@ -334,8 +527,8 @@ export function summarize(field: DataField, kind: Summary, rows: DataRecord[]): 
     case 'checked': return values.filter(value => value === true).length + ' / ' + rows.length;
     case 'sum': return numbers.length ? shown(numbers.reduce((a, b) => a + b, 0)) : '–';
     case 'average': return numbers.length ? shown(numbers.reduce((a, b) => a + b, 0) / numbers.length) : '–';
-    case 'max': return numbers.length ? shown(Math.max(...numbers)) : '–';
-    case 'min': return numbers.length ? shown(Math.min(...numbers)) : '–';
+    case 'max': return numbers.length ? shown(numbers.reduce((a, b) => Math.max(a, b))) : '–';
+    case 'min': return numbers.length ? shown(numbers.reduce((a, b) => Math.min(a, b))) : '–';
   }
 }
 
@@ -345,26 +538,123 @@ export function summariesFor(type: FieldType): Summary[] {
   return ['none', 'count', 'filled', 'empty'];
 }
 
-/** Converting a column keeps whatever still makes sense, the same way a spreadsheet re-reads typed text. */
-export function convertField(block: DataBlock, id: string, type: FieldType): DataBlock {
+/** A filter on a retyped column is kept where its value still means something; a stale one would hide every row. */
+function convertRule(rule: FilterRule, from: DataField, to: DataField): FilterRule[] {
+  if (!operatorsFor(to.type).includes(rule.operator)) return [];
+  if (!needsValue(rule.operator) || !rule.value) return [rule];
+  // A filter on options holds an option id; any other holds the text that was typed.
+  if (hasOptions(from.type) && hasOptions(to.type)) return to.options?.some(item => item.id === rule.value) ? [rule] : [];
+  const text = hasOptions(from.type) ? from.options?.find(item => item.id === rule.value)?.name : rule.value;
+  if (text === undefined) return [];
+  if (hasOptions(to.type)) {
+    const found = to.options?.find(item => item.name === text.trim());
+    return found ? [{ ...rule, value: found.id }] : [];
+  }
+  if (to.type === 'date') {
+    const day = typedDate(text);
+    return day ? [{ ...rule, value: day }] : [];
+  }
+  if (to.type === 'number' || to.type === 'rating' || to.type === 'progress') return typedNumber(text) ? [{ ...rule, value: text }] : [];
+  return [{ ...rule, value: text }];
+}
+
+const uncheckedWords = /^(false|no|0|✗|✘|×|否|未完成)$/i;
+
+/**
+ * Converts a column and counts the cells whose content does not survive: text that is not a number or a date,
+ * a second option when a multi-select becomes a single one, a number beyond the end of a rating.
+ */
+function retype(block: DataBlock, id: string, type: FieldType, options?: SelectOption[], max?: number): { block: DataBlock; lost: number } {
   const field = block.fields.find(item => item.id === id);
-  if (!field || field.type === type) return block;
-  let next: DataField = { id: field.id, name: field.name, type, ...(hasOptions(type) ? { options: field.options ?? [] } : {}),
-    ...(type === 'rating' ? { max: 5 } : {}), ...(type === 'formula' ? { formula: '' } : {}) };
+  if (!field || field.type === type) return { block, lost: 0 };
+  let next: DataField = { id: field.id, name: field.name, type, ...(hasOptions(type) ? { options: options ?? field.options ?? [] } : {}),
+    ...(type === 'rating' ? { max: max ?? 5 } : {}), ...(type === 'formula' ? { formula: '' } : {}) };
   const shown = field.type === 'formula' ? materialize(block) : block;
-  const records = block.records.map((record, index) => {
-    const parsed = parseCell(next, cellText(field, shown.records[index].values[id]));
+  // Between option types the chosen options carry over by id; a name such as "A, B" must not be split or merged.
+  const kept = hasOptions(field.type) && hasOptions(type) ? new Set(next.options!.map(item => item.id)) : null;
+  const numeric = type === 'number' || type === 'rating' || type === 'progress';
+  let lost = 0;
+  const numbered = (typed: TypedNumber) => {
+    const value = numberValue(next, typed);
+    // Rounding to a whole star is the conversion asked for; being cut off at the end of the scale is a loss.
+    const meant = type === 'rating' ? typed.number : type === 'progress' && (typed.percent || typed.number > 1) ? typed.hundredth
+      : type === 'progress' ? typed.number : value;
+    if (Math.abs(value - meant) > (type === 'rating' ? .5 : 0) + 1e-9) lost++;
+    return value;
+  };
+  const convert = (current: CellValue | undefined): CellValue => {
+    if (kept) {
+      const ids = (Array.isArray(current) ? current : typeof current === 'string' ? [current] : []).filter(item => kept.has(item));
+      const value = manyOptions(type) ? ids : ids[0] ?? null;
+      if (optionsOf(field, current).length > (Array.isArray(value) ? value.length : value ? 1 : 0)) lost++;
+      return value;
+    }
+    // A formula result is converted from its value: its text is rounded for display, so 1/3 would be kept as 0.33.
+    if (numeric && field.type === 'formula' && typeof current === 'number') return numbered({ number: current, percent: false, hundredth: current / 100 });
+    const text = isFormulaError(current) ? '' : rawText(field, current).trim();
+    if (!text || type === 'formula') {
+      if (text) lost++;
+      return parseCell(next, '').value;
+    }
+    if (numeric) {
+      const typed = looseNumber(text);
+      if (typed) return numbered(typed);
+      lost++;
+      return null;
+    }
+    const parsed = parseCell(next, text);
     if (parsed.options) next = { ...next, options: parsed.options };
-    return { ...record, values: { ...record.values, [id]: parsed.value } };
-  });
+    if (parsed.invalid || (type === 'checkbox' && parsed.value !== true && !uncheckedWords.test(text))) lost++;
+    return parsed.value;
+  };
+  const records = block.records.map((record, index) => ({ ...record, values: { ...record.values, [id]: convert(shown.records[index].values[id]) } }));
   const views = block.views.map(view => ({
-    ...view, filters: view.filters.filter(rule => rule.field !== id || operatorsFor(type).includes(rule.operator)),
+    ...view, filters: view.filters.flatMap(rule => rule.field === id ? convertRule(rule, field, next) : [rule]),
     stack: view.stack === id && type !== 'select' ? undefined : view.stack,
     date: view.date === id && type !== 'date' ? undefined : view.date,
     cover: view.cover === id && type !== 'image' ? undefined : view.cover,
     summary: Object.fromEntries(Object.entries(view.summary).filter(([key, kind]) => key !== id || summariesFor(type).includes(kind))),
   }));
-  return { ...block, fields: block.fields.map(item => item.id === id ? next : item), records, views };
+  return { block: { ...block, fields: block.fields.map(item => item.id === id ? next : item), records, views }, lost };
+}
+
+/**
+ * Converting a column keeps whatever still makes sense, the same way a spreadsheet re-reads typed text.
+ * `options` is the option list the user arranged in the field editor: cells are matched against it by name, so the
+ * ids written into the cells and the ids kept on the field are the same ones. `max` is the rating scale chosen there.
+ */
+export function convertField(block: DataBlock, id: string, type: FieldType, options?: SelectOption[], max?: number): DataBlock {
+  return retype(block, id, type, options, max).block;
+}
+
+/** How many cells would lose content if the column became this type; the field editor asks before that happens. */
+export function conversionLoss(block: DataBlock, id: string, type: FieldType, options?: SelectOption[], max?: number): number {
+  const field = block.fields.find(item => item.id === id);
+  // Every text can become an option of its own, so turning a column into a select loses nothing.
+  if (!field || field.type === type || (hasOptions(type) && !hasOptions(field.type))) return 0;
+  return retype(block, id, type, options, max).lost;
+}
+
+/** Options a column would get if it became this type: the distinct values already in its cells. */
+export function suggestedOptions(block: DataBlock, id: string, type: FieldType): SelectOption[] {
+  return convertField(block, id, type).fields.find(field => field.id === id)?.options ?? [];
+}
+
+/** A name no other field uses, so formulas can tell the fields apart. */
+export function freeFieldName(fields: DataField[], wanted: string) {
+  let name = wanted;
+  for (let n = 2; fields.some(field => field.name === name); n++) name = wanted + ' ' + n;
+  return name;
+}
+
+/** Formulas refer to fields by name; follow a rename so they keep pointing at the same field. */
+export function renameFormulaReferences(fields: DataField[], id: string, from: string, to: string): DataField[] {
+  if (from === to || fields.find(field => field.name === from)?.id !== id) return fields;
+  return fields.map(field => {
+    if (field.type !== 'formula' || field.id === id || !field.formula) return field;
+    const formula = renameReferences(field.formula, from, to);
+    return formula === field.formula ? field : { ...field, formula };
+  });
 }
 
 export function removeField(block: DataBlock, id: string): DataBlock {
@@ -419,28 +709,36 @@ function formulaInput(field: DataField, value: CellValue | undefined): FormulaVa
     case 'number': case 'rating': case 'progress': return typeof value === 'number' ? value : null;
     case 'checkbox': return value === true;
     case 'date': case 'text': case 'url': return typeof value === 'string' ? value : null;
-    case 'formula': return typeof value === 'number' || typeof value === 'boolean' ? value : typeof value === 'string' && !value.startsWith('#') ? value : null;
+    case 'formula': return typeof value === 'number' || typeof value === 'boolean' || typeof value === 'string' ? value : null;
     default: return cellText(field, value);
   }
 }
 
-/**
- * Returns the block with every formula cell computed, so views, filters, sorting and summaries can treat
- * formulas like stored values. Problems surface as text starting with "#", the same convention as spreadsheets.
- */
-export function materialize(block: DataBlock): DataBlock {
-  const formulas = block.fields.filter(field => field.type === 'formula');
-  if (!formulas.length) return block;
-  const byName = new Map(block.fields.map(field => [field.name, field]));
+type FormulaPlan = {
+  formulas: number;
+  compute(record: DataRecord): DataRecord;
+  /** Results per source record; dropped when the day changes because TODAY() does. */
+  day: string;
+  done: WeakMap<DataRecord, DataRecord>;
+  last?: { source: DataRecord[]; result: DataRecord[] };
+};
+// One plan per field list. Field lists and records are replaced, never mutated, so identity is a safe key.
+const plans = new WeakMap<DataField[], FormulaPlan>();
+
+function planFormulas(fields: DataField[]): FormulaPlan {
+  const formulas = fields.filter(field => field.type === 'formula');
+  // With duplicate names a reference binds to the first field, the same one a rename follows.
+  const byName = new Map<string, DataField>();
+  for (const field of fields) if (!byName.has(field.name)) byName.set(field.name, field);
   const compiled = new Map<string, { tree: ReturnType<typeof parseFormula> | null; problem?: string; deps: string[] }>();
   for (const field of formulas) {
     try {
       const tree = parseFormula(field.formula ?? '');
       const deps = [...references(tree)];
       const missing = deps.find(name => !byName.has(name));
-      compiled.set(field.id, missing ? { tree: null, problem: '#找不到字段「' + missing + '」', deps } : { tree, deps });
+      compiled.set(field.id, missing ? { tree: null, problem: formulaError('找不到字段「' + missing + '」'), deps } : { tree, deps });
     } catch (error) {
-      compiled.set(field.id, { tree: null, problem: (field.formula ?? '').trim() ? '#公式错误' : '', deps: [] });
+      compiled.set(field.id, { tree: null, problem: (field.formula ?? '').trim() ? formulaError('公式错误') : '', deps: [] });
     }
   }
   // Order formulas so each one runs after the formulas it reads; anything left over is a cycle.
@@ -448,7 +746,7 @@ export function materialize(block: DataBlock): DataBlock {
   const state = new Map<string, 'visiting' | 'done'>();
   const cyclic = new Set<string>();
   const visit = (field: DataField): boolean => {
-    if (state.get(field.id) === 'done') return true;
+    if (state.get(field.id) === 'done') return !cyclic.has(field.id);
     if (state.get(field.id) === 'visiting') return false;
     state.set(field.id, 'visiting');
     let fine = true;
@@ -462,25 +760,53 @@ export function materialize(block: DataBlock): DataBlock {
     return fine;
   };
   formulas.forEach(visit);
-  const records = block.records.map(record => {
+  const compute = (record: DataRecord): DataRecord => {
     const values: Record<string, CellValue> = { ...record.values };
     for (const field of order) {
       const entry = compiled.get(field.id)!;
-      if (cyclic.has(field.id)) { values[field.id] = '#循环引用'; continue; }
+      if (cyclic.has(field.id)) { values[field.id] = formulaError('循环引用'); continue; }
       if (!entry.tree) { values[field.id] = entry.problem || null; continue; }
       try {
         const result = evaluate(entry.tree, name => {
           const source = byName.get(name)!;
+          // A formula built on a failed one fails too, instead of quietly reading it as blank.
+          if (source.type === 'formula' && isFormulaError(values[source.id])) throw new FormulaError('「' + name + '」有错误');
           return formulaInput(source, values[source.id]);
         });
-        values[field.id] = typeof result === 'number' && !Number.isFinite(result) ? '#数值无效' : result === '' ? null : result;
+        values[field.id] = typeof result === 'number' && !Number.isFinite(result) ? formulaError('数值无效') : result === '' ? null : result;
       } catch (error) {
-        values[field.id] = '#' + (error instanceof FormulaError ? error.message : '计算出错');
+        values[field.id] = formulaError(error instanceof FormulaError ? error.message : '计算出错');
       }
     }
     return { ...record, values };
-  });
-  return { ...block, records };
+  };
+  return { formulas: formulas.length, compute, day: '', done: new WeakMap() };
+}
+
+/**
+ * Returns the block with every formula cell computed, so views, filters, sorting and summaries can treat
+ * formulas like stored values. Problems surface as text starting with "#", the same convention as spreadsheets.
+ * A formula only reads its own record, so results are kept per record and an edit recomputes one row.
+ */
+export function materialize(block: DataBlock): DataBlock {
+  let plan = plans.get(block.fields);
+  if (!plan) plans.set(block.fields, plan = planFormulas(block.fields));
+  if (!plan.formulas) return block;
+  const day = today();
+  if (plan.day !== day) {
+    plan.day = day;
+    plan.done = new WeakMap();
+    plan.last = undefined;
+  }
+  if (plan.last?.source !== block.records) {
+    const { done, compute } = plan;
+    plan.last = { source: block.records, result: block.records.map(record => {
+      let computed = done.get(record);
+      if (!computed) done.set(record, computed = compute(record));
+      return computed;
+    }) };
+  }
+  return { ...block, records: plan.last.result };
 }
 
 /** Formula values are derived on display; strip them before the block is written to the note. */

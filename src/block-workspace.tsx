@@ -15,6 +15,22 @@ export type BlockImages = {
   saveImage?(file: Blob, name?: string): Promise<string | null>;
 };
 
+const openEdits = new Set<() => void>();
+
+/**
+ * For an editor that writes its text when it loses focus: `commit` is also called when the block is saved with the
+ * keyboard, so the save includes what is being typed and the caret stays where it is.
+ */
+export function useCommitOnSave(commit: () => void) {
+  const latest = useRef(commit);
+  latest.current = commit;
+  useEffect(() => {
+    const run = () => latest.current();
+    openEdits.add(run);
+    return () => { openEdits.delete(run); };
+  }, []);
+}
+
 export function BlockWorkspace({ block, write, save, status, saveIssue, onSession, onReturn, loadImage, pickImage, saveImage }: BlockImages & {
   block: NoteBlock;
   write(block: NoteBlock): boolean;
@@ -29,6 +45,9 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
   const [written, setWritten] = useState(block);
   const [writeIssue, setWriteIssue] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
+  // Set when leaving failed because the block could not be written back, to offer a way out.
+  const [stuck, setStuck] = useState(false);
+  const mounted = useRef(true);
   const current = useRef(block);
   const lastWritten = useRef(block);
   const publishTimer = useRef<number | undefined>(undefined);
@@ -55,11 +74,26 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
   }, []);
 
   const change = useCallback((next: NoteBlock) => {
-    if (current.current === next) return;
+    // A file picker or upload started here can finish after this workspace has closed. Its result
+    // must not be written into the note: by then the tracked range belongs to another block.
+    if (!mounted.current || current.current === next) return;
     current.current = next;
     setDraft(next);
-    if (publishTimer.current === undefined) publishTimer.current = window.setTimeout(publish, 280);
+    // Each write serialises the whole block and re-renders its card in the note, so batch edits.
+    if (publishTimer.current === undefined) publishTimer.current = window.setTimeout(publish, 900);
   }, [publish]);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  const discard = useCallback(() => {
+    window.clearTimeout(publishTimer.current);
+    publishTimer.current = undefined;
+    current.current = lastWritten.current;
+    actions.current.onReturn();
+  }, []);
 
   const changeData = useCallback((update: (block: DataBlock) => DataBlock) => {
     if (current.current.kind === 'data') change(update(current.current));
@@ -70,7 +104,10 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
     if (focused instanceof HTMLElement && dialog.current?.contains(focused) && focused.matches('input,textarea,[contenteditable=true]')) {
       focused.blur();
     }
-    if (!publish()) return false;
+    if (!publish()) {
+      setStuck(true);
+      return false;
+    }
     actions.current.onReturn();
     return true;
   }, [publish]);
@@ -80,7 +117,10 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
     if (focused instanceof HTMLElement && dialog.current?.contains(focused) && focused.matches('input,textarea,[contenteditable=true]')) {
       focused.blur();
     }
-    if (!publish()) return;
+    if (!publish()) {
+      setStuck(true);
+      return;
+    }
     if (prefersReducedMotion()) {
       actions.current.onReturn();
       void actions.current.save();
@@ -90,6 +130,8 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
     setClosing(true);
     closeTimer.current = window.setTimeout(() => {
       closeTimer.current = undefined;
+      // Anything typed while the workspace was fading out still counts.
+      publish();
       actions.current.onReturn();
       void actions.current.save();
     }, 130);
@@ -133,7 +175,10 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
           if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
             event.preventDefault();
             event.stopPropagation();
+            // Leaving the workspace commits the cell being typed by taking its focus away; saving must include it too.
+            for (const commit of [...openEdits]) commit();
             if (publish()) void save();
+            else setStuck(true);
           }
         }}>
         {canvasWorkspace ? <>
@@ -151,6 +196,12 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
           </Dialog.Title>
           {saveBadge}
         </header>}
+        {stuck && <div className="block-stuck" role="alertdialog" aria-label="无法写回笔记">
+          <CircleAlert size={16} />
+          <p>这次修改无法写回笔记，可能是内容超过了大小上限，或笔记正文刚被改动。此前的修改已经保存。</p>
+          <button type="button" className="button" onClick={() => setStuck(false)}>继续编辑</button>
+          <button type="button" className="button destructive" onClick={discard}>放弃这次修改并返回</button>
+        </div>}
         <Suspense fallback={<div className="block-workspace-loading" role="status" aria-label="正在打开"><LoaderCircle size={21} className="spin" /></div>}>
           {block.kind === 'data' && draft.kind === 'data'
             ? <DataEditor draft={draft} setDraft={changeData} loadImage={loadImage} pickImage={pickImage} />

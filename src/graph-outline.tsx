@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, type KeyboardEvent } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import { Check, ChevronRight, FileText, X } from 'lucide-react';
 import { TopicMarkerGlyph } from './graph-tools';
 import { layoutGraph, topicTree } from './mind-map';
@@ -70,7 +70,12 @@ function OutlineRow({ row, focus, selected, actions, onFocused, move }: {
     else if (event.key === 'Tab') run(() => actions.indent(row.id));
     else if (event.key === 'ArrowUp') run(() => move(row.id, -1));
     else if (event.key === 'ArrowDown') run(() => move(row.id, 1));
-    else if (event.key === 'Escape') { event.preventDefault(); input.current?.blur(); }
+    else if (event.key === 'Escape') {
+      // Esc abandons the rename, as it does on the canvas; blur then has nothing to commit.
+      event.preventDefault();
+      event.currentTarget.value = row.label;
+      event.currentTarget.blur();
+    }
     else if (event.key === 'Backspace' && !event.currentTarget.value && !row.root && !row.children) {
       event.preventDefault();
       move(row.id, -1);
@@ -106,10 +111,10 @@ function OutlineRow({ row, focus, selected, actions, onFocused, move }: {
 }
 
 /** Feishu-style outline of a mind map: an indented, editable list kept in sync with the canvas. */
-export function MindOutline({ block, focus, selectedId, onFocused, actions, state = 'open' }: {
+export const MindOutline = memo(function MindOutline({ block, focus, selectedId, onFocused, actions, state = 'open' }: {
   block: GraphBlock; focus: string | null; selectedId?: string | null; onFocused(): void; actions: OutlineActions; state?: 'open' | 'closed';
 }) {
-  const list = rows(block);
+  const list = useMemo(() => rows(block), [block]);
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!selectedId || !panel.current) return;
@@ -135,4 +140,4 @@ export function MindOutline({ block, focus, selectedId, onFocused, actions, stat
         actions={actions} onFocused={onFocused} move={move} />)}
     </ul>
   </aside>;
-}
+});

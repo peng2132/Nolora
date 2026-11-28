@@ -252,7 +252,7 @@
 .grid-group-count { min-width: 20px; padding: 0 6px; border-radius: 9px; background: var(--active); color: var(--ink-secondary); font-size: 11px; line-height: 18px; text-align: center; }
 .grid-foot { position: sticky; bottom: 0; z-index: 3; min-height: 34px; background: var(--grid-head); border-top: 1px solid var(--grid-line); border-bottom: 0; margin-top: auto; }
 .grid-foot > .grid-index { background: var(--grid-head); z-index: 4; }
-.grid-foot-cell { flex: none; display: flex; border-right: 1px solid transparent; background: var(--grid-head); }
+.grid-foot-cell { position: relative; flex: none; display: flex; border-right: 1px solid transparent; background: var(--grid-head); }
 .grid-foot-cell.sticky { z-index: 4; }
 .grid-foot-cell button {
   flex: 1; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: 6px; padding: 0 10px; border: 0; background: none;
@@ -260,7 +260,12 @@
 }
 .grid-foot-cell button strong { color: var(--ink); font-weight: 620; font-variant-numeric: tabular-nums; }
 .grid-foot-cell button.empty { opacity: 0; transition: opacity var(--dur-micro) var(--ease-standard), background-color var(--dur-micro) var(--ease-standard); }
-.grid-foot:hover .grid-foot-cell button.empty, .grid-foot-cell button[data-state="open"] { opacity: 1; }
+/* Tabbing into the footer shows the buttons the way hovering it does: a focused control must not be invisible. */
+.grid-foot:hover .grid-foot-cell button.empty, .grid-foot:focus-within .grid-foot-cell button.empty,
+.grid-foot-cell button.empty:focus-visible, .grid-foot-cell button[data-state="open"] { opacity: 1; }
+.grid-foot-cell button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* The header and footer menus open from a plain button; this box is what Radix positions them against. */
+.grid-menu-anchor { position: absolute; inset: 0; pointer-events: none; }
 .grid-foot-cell button:hover { background: var(--hover); color: var(--ink); }
 .data-no-match { position: absolute; top: 120px; left: 0; right: 0; margin: 0; text-align: center; color: var(--ink-muted); font-size: 13px; pointer-events: none; }
 
@@ -516,3 +521,34 @@
 .field-editor footer { position: sticky; bottom: -14px; margin: 0 -14px -14px; padding: 10px 14px 14px; background: var(--panel); }
 .field-editor.wide .field-editor-types > div { grid-template-columns: repeat(3, 1fr); }
 .field-editor.wide .formula-chips, .field-editor.wide .formula-functions { max-height: 132px; }
+
+/* ---------- feedback, paging and the column-resize guide ---------- */
+.data-notice {
+  position: absolute; left: 50%; bottom: 14px; z-index: 30; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 10px; max-width: min(540px, calc(100% - 32px)); padding: 8px 8px 8px 14px;
+  border: 1px solid var(--line-strong); border-radius: 9px; background: var(--panel); color: var(--ink);
+  box-shadow: 0 8px 24px #0000001f; font-size: 12.5px; line-height: 1.45;
+}
+.data-notice-undo { flex: none; padding: 3px 8px; border: 0; border-radius: 6px; background: none; color: var(--accent); font: inherit; font-weight: 600; }
+.data-notice-undo:hover { background: var(--hover); }
+.data-notice-close { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border: 0; border-radius: 6px; background: none; color: var(--ink-muted); }
+.data-notice-close:hover { background: var(--hover); color: var(--ink); }
+.data-more {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 34px; padding: 6px 10px;
+  border: 1px dashed var(--line-strong); border-radius: 8px; background: none; color: var(--ink-muted); font-size: 12.5px;
+}
+.data-more:hover { color: var(--accent); border-color: var(--accent); }
+.data-more span { opacity: .7; }
+.grid-resize-guide { position: absolute; top: 0; bottom: 0; left: 0; z-index: 12; width: 2px; margin-left: -1px; background: var(--accent); pointer-events: none; }
+.field-editor-problem { margin: 0; color: var(--danger); font-size: 11.5px; }
+.field-editor-loss {
+  display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; padding: 9px 10px; border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, var(--line)); background: color-mix(in srgb, var(--danger) 7%, var(--panel));
+  color: var(--ink); font-size: 12px; line-height: 1.5;
+}
+.field-editor-loss > svg { margin-top: 2px; color: var(--danger); }
+.field-editor-loss p { margin: 0; }
+.field-editor-loss strong { font-variant-numeric: tabular-nums; }
+.field-editor-loss label { grid-column: 2; display: flex; align-items: center; gap: 6px; font-weight: 600; cursor: pointer; }
+.field-editor-loss input { margin: 0; accent-color: var(--danger); }
+.data-check:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }

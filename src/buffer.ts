@@ -17,8 +17,14 @@ interface Buffer {
   checking: Promise<void> | null;
   checkpointTimer?: number;
   saveTimer?: number;
+  /** When the next autosave is due, so a draft is not written moments before the real save. */
+  saveDue: number;
   issue: Problem | null;
 }
+
+/** A notice that does not stop the note from being edited and saved. */
+const informational = (issue: Problem | null) => issue?.code === 'format';
+const saveDelay = 2000;
 
 function capture(buffer: Buffer): Snapshot {
   if (buffer.view?.composing) throw { code: 'composition', message: '请先确认正在输入的文字' };
@@ -41,11 +47,32 @@ export function useNoteBuffer() {
     if (active.current) clearTimers(active.current);
     active.current = document ? {
       session, document, seq: document.editSeq, saved: document.recovered ? -1 : document.editSeq,
-      checked: document.editSeq, view: null, saving: null, checking: null, issue: document.problem,
+      checked: document.editSeq, view: null, saving: null, checking: null, saveDue: 0, issue: document.problem,
     } : null;
     setLoaded(old => document ? { session, document, version: (old?.version ?? 0) + 1 } : null);
-    setStatus(document?.problem ? 'error' : document?.recovered ? 'dirty' : 'clean');
+    setStatus(document?.problem && !informational(document.problem) ? 'error' : document?.recovered ? 'dirty' : 'clean');
     setIssue(document?.problem ?? null);
+  }
+
+  /**
+   * Points the open buffer at the same note under a new path (rename, move). The editor stays
+   * mounted, so the cursor, scroll position and undo history survive. Only valid once every edit
+   * is saved: the new document starts a fresh draft.
+   */
+  function rebase(session: string, document: NoteDocument) {
+    const buffer = active.current;
+    if (!buffer || buffer.seq !== buffer.saved) {
+      load(session, document);
+      return;
+    }
+    clearTimers(buffer);
+    buffer.checkpointTimer = undefined;
+    buffer.saveTimer = undefined;
+    active.current = { ...buffer, session, document, seq: document.editSeq, saved: document.editSeq,
+      checked: document.editSeq, saving: null, checking: null, saveDue: 0, issue: document.problem };
+    setLoaded(old => ({ session, document, version: old?.version ?? 1 }));
+    setStatus(document.problem && !informational(document.problem) ? 'error' : 'clean');
+    setIssue(document.problem);
   }
 
   function setBufferIssue(buffer: Buffer, error: Problem | null) {
@@ -65,7 +92,7 @@ export function useNoteBuffer() {
     finally { if (buffer.checking === work) buffer.checking = null; }
   }
 
-  async function commit(buffer: Buffer): Promise<void> {
+  async function commit(buffer: Buffer, overwrite = false): Promise<void> {
     if (buffer.saving) return buffer.saving;
     if (buffer.seq === buffer.saved || !buffer.document.writable) return;
     const snapshot = capture(buffer);
@@ -74,7 +101,7 @@ export function useNoteBuffer() {
     if (active.current === buffer) setStatus('saving');
     const work = (async () => {
       await buffer.checking;
-      const result = await desktop.save(buffer.session, snapshot);
+      const result = await desktop.save(buffer.session, snapshot, overwrite);
       await desktop.confirm(buffer.session, snapshot.draftId, result.id);
       buffer.document = { ...buffer.document, ...snapshot, baseRevision: result.revision, recovered: false, problem: null };
       buffer.saved = result.editSeq;
@@ -94,6 +121,14 @@ export function useNoteBuffer() {
     buffer.checkpointTimer = window.setTimeout(async () => {
       buffer.checkpointTimer = undefined;
       if (active.current !== buffer) return;
+      // The real save is about to run and covers these edits: a draft now would write the same text
+      // twice. Autosave pauses during a conflict, so drafts keep flowing then.
+      const saveSoon = buffer.saveTimer !== undefined && buffer.saveDue - Date.now() < 700
+        && buffer.issue?.code !== 'conflict';
+      if (saveSoon) {
+        scheduleCheckpoint(buffer);
+        return;
+      }
       try {
         await checkpoint(buffer);
         scheduleCheckpoint(buffer);
@@ -106,6 +141,7 @@ export function useNoteBuffer() {
 
   function scheduleSave(buffer: Buffer) {
     window.clearTimeout(buffer.saveTimer);
+    buffer.saveDue = Date.now() + saveDelay;
     buffer.saveTimer = window.setTimeout(async () => {
       buffer.saveTimer = undefined;
       try {
@@ -114,14 +150,14 @@ export function useNoteBuffer() {
         if (buffer.view?.composing) scheduleSave(buffer);
         else await commit(buffer);
       } catch { /* The buffer already exposes persistence errors. */ }
-    }, 2000);
+    }, saveDelay);
   }
 
   function changed(view: EditorView) {
     const buffer = active.current;
     if (!buffer || buffer.view !== view || !buffer.document.writable || buffer.session === exampleSession) return;
     buffer.seq++;
-    if (!buffer.issue) setStatus(buffer.saving ? 'saving' : 'dirty');
+    if (!buffer.issue || informational(buffer.issue)) setStatus(buffer.saving ? 'saving' : 'dirty');
     scheduleCheckpoint(buffer);
     scheduleSave(buffer);
   }
@@ -142,6 +178,28 @@ export function useNoteBuffer() {
   function keepDraft() {
     const buffer = active.current;
     return buffer ? checkpoint(buffer) : Promise.resolve();
+  }
+
+  /**
+   * Settles a conflict in favour of the editor: saves its text over whatever is on disk now. The
+   * host files the displaced disk version in the note's history. Only ever called for the user's
+   * explicit choice; every other save still refuses to replace a file that changed underneath it.
+   */
+  async function overwrite() {
+    const buffer = active.current;
+    if (!buffer || buffer.session === exampleSession || !buffer.document.writable) return;
+    if (buffer.view?.composing) capture(buffer);
+    // A save already on its way was not asked to overwrite: let it finish, then decide.
+    while (buffer.saving) await buffer.saving.catch(() => {});
+    if (active.current !== buffer) return;
+    if (buffer.seq === buffer.saved) {
+      if (buffer.issue?.code !== 'conflict') return;
+      // Flagged while nothing was unsaved (the disk changed mid-composition): the text still has to be written.
+      buffer.seq++;
+    }
+    await commit(buffer, true);
+    // Edits made while the conflict was open are saved by the usual timer again.
+    if (active.current === buffer && buffer.seq !== buffer.saved) scheduleSave(buffer);
   }
 
   async function inspectDisk(canReload: () => boolean) {
@@ -165,7 +223,7 @@ export function useNoteBuffer() {
     return false;
   }
 
-  return { active, loaded, status, issue, load, attach, changed, flush, keepDraft, inspectDisk, capture: () => {
+  return { active, loaded, status, issue, load, rebase, attach, changed, flush, keepDraft, overwrite, inspectDisk, capture: () => {
     const buffer = active.current;
     return buffer ? capture(buffer) : null;
   } };

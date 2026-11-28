@@ -200,6 +200,47 @@ pub fn sync_file(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Hands what a file owns besides its bytes to the file about to replace it: extended
+/// attributes (Finder tags and comments), the ACL and the creation date. Best effort.
+#[cfg(target_os = "macos")]
+pub fn inherit_metadata(dir: &Dir, name: &str, successor: &File) {
+    use std::os::fd::AsRawFd;
+    let Ok(old) = open_file(dir, name) else {
+        return;
+    };
+    // SAFETY: both descriptors are open for the whole block, and the buffers handed to the
+    // system are plain data of the sizes stated.
+    unsafe {
+        libc::fcopyfile(
+            old.as_raw_fd(),
+            successor.as_raw_fd(),
+            std::ptr::null_mut(),
+            libc::COPYFILE_XATTR | libc::COPYFILE_ACL,
+        );
+        let mut stat: libc::stat = std::mem::zeroed();
+        if libc::fstat(old.as_raw_fd(), &mut stat) != 0 {
+            return;
+        }
+        let mut list: libc::attrlist = std::mem::zeroed();
+        list.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
+        list.commonattr = libc::ATTR_CMN_CRTIME;
+        let mut created = libc::timespec {
+            tv_sec: stat.st_birthtime,
+            tv_nsec: stat.st_birthtime_nsec,
+        };
+        libc::fsetattrlist(
+            successor.as_raw_fd(),
+            (&raw mut list).cast(),
+            (&raw mut created).cast(),
+            std::mem::size_of::<libc::timespec>(),
+            0,
+        );
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn inherit_metadata(_: &Dir, _: &str, _: &File) {}
+
 pub fn sync_dir(dir: &Dir) -> io::Result<()> {
     #[cfg(unix)]
     dir.open(".")?.sync_all()?;
@@ -228,20 +269,16 @@ pub fn hidden_name(id: Uuid, kind: &str) -> String {
     format!(".nolora-{id}.{kind}")
 }
 
-// The two names are single components in an already opened directory.
+// The two names are single components in already opened directories. With `swap` they trade
+// places; without it the move fails when `new` exists.
 #[cfg(unix)]
-pub fn replace(
-    dir: &Dir,
-    _: &Path,
-    candidate: &str,
-    target: &str,
+fn rename_at(
+    from: std::os::fd::RawFd,
+    old: &std::ffi::CStr,
+    to: std::os::fd::RawFd,
+    new: &std::ffi::CStr,
     swap: bool,
-    _: &str,
 ) -> io::Result<()> {
-    use std::{ffi::CString, os::fd::AsRawFd};
-    let from = CString::new(candidate)?;
-    let to = CString::new(target)?;
-    let fd = dir.as_raw_fd();
     #[cfg(target_os = "macos")]
     let status = unsafe {
         let flags = if swap {
@@ -249,7 +286,7 @@ pub fn replace(
         } else {
             libc::RENAME_EXCL
         };
-        libc::renameatx_np(fd, from.as_ptr(), fd, to.as_ptr(), flags)
+        libc::renameatx_np(from, old.as_ptr(), to, new.as_ptr(), flags)
     };
     #[cfg(target_os = "linux")]
     let status = unsafe {
@@ -260,18 +297,76 @@ pub fn replace(
         };
         libc::syscall(
             libc::SYS_renameat2,
-            fd,
-            from.as_ptr(),
-            fd,
-            to.as_ptr(),
+            from,
+            old.as_ptr(),
+            to,
+            new.as_ptr(),
             flags,
         )
     };
     if status == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
+        return Ok(());
     }
+    let error = io::Error::last_os_error();
+    match error.raw_os_error() {
+        // exFAT, FAT and most network volumes have no atomic exchange or exclusive rename.
+        Some(libc::ENOTSUP | libc::EINVAL) => rename_plain(from, old, to, new, swap),
+        _ => Err(error),
+    }
+}
+
+// The same outcome as `rename_at` in separate steps, for volumes that offer nothing better.
+#[cfg(unix)]
+fn rename_plain(
+    from: std::os::fd::RawFd,
+    old: &std::ffi::CStr,
+    to: std::os::fd::RawFd,
+    new: &std::ffi::CStr,
+    swap: bool,
+) -> io::Result<()> {
+    use std::ffi::CStr;
+    let rename = |a_dir, a: &CStr, b_dir, b: &CStr| {
+        if unsafe { libc::renameat(a_dir, a.as_ptr(), b_dir, b.as_ptr()) } == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    };
+    if !swap {
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        let found = unsafe {
+            libc::fstatat(to, new.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW)
+        };
+        if found == 0 {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != ErrorKind::NotFound {
+            return Err(error);
+        }
+        return rename(from, old, to, new);
+    }
+    let aside = std::ffi::CString::new([old.to_bytes(), b".swap"].concat())?;
+    rename(to, new, to, &aside)?;
+    if let Err(error) = rename(from, old, to, new) {
+        let _ = rename(to, &aside, to, new);
+        return Err(error);
+    }
+    rename(to, &aside, from, old)
+}
+
+#[cfg(unix)]
+pub fn replace(
+    dir: &Dir,
+    _: &Path,
+    candidate: &str,
+    target: &str,
+    swap: bool,
+    _: &str,
+) -> io::Result<()> {
+    use std::{ffi::CString, os::fd::AsRawFd};
+    let fd = dir.as_raw_fd();
+    rename_at(fd, &CString::new(candidate)?, fd, &CString::new(target)?, swap)
 }
 
 #[cfg(windows)]
@@ -325,6 +420,55 @@ pub fn replace(
     }
 }
 
+// Moves one name between two already opened directories. Never replaces an existing target.
+#[cfg(unix)]
+pub fn relocate(
+    from: &Dir,
+    _: &Path,
+    source: &str,
+    to: &Dir,
+    _: &Path,
+    target: &str,
+) -> io::Result<()> {
+    use std::{ffi::CString, os::fd::AsRawFd};
+    rename_at(
+        from.as_raw_fd(),
+        &CString::new(source)?,
+        to.as_raw_fd(),
+        &CString::new(target)?,
+        false,
+    )
+}
+
+#[cfg(windows)]
+pub fn relocate(
+    from: &Dir,
+    from_path: &Path,
+    source: &str,
+    to: &Dir,
+    to_path: &Path,
+    target: &str,
+) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_WRITE_THROUGH};
+    for (dir, path) in [(from, from_path), (to, to_path)] {
+        if fs::canonicalize(path)? != path || !dir.dir_metadata()?.is_dir() {
+            return Err(io::Error::new(
+                ErrorKind::PermissionDenied,
+                "directory changed",
+            ));
+        }
+    }
+    let wide = |path: PathBuf| path.as_os_str().encode_wide().chain([0]).collect::<Vec<_>>();
+    let (old, new) = (wide(from_path.join(source)), wide(to_path.join(target)));
+    // Without MOVEFILE_REPLACE_EXISTING an existing target makes the call fail.
+    if unsafe { MoveFileExW(old.as_ptr(), new.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let parent = path
         .parent()
@@ -345,6 +489,25 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
             .map_err(|_| Error::new("record", "恢复记录无法读取，原件已保留")),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
+    }
+}
+
+/// Moves an unreadable record aside so the app can start over without destroying it.
+pub fn quarantine(path: &Path) {
+    let mut aside = path.as_os_str().to_owned();
+    aside.push(".corrupt");
+    let _ = fs::rename(path, aside);
+}
+
+/// Reads a record the app can rebuild. A damaged one is set aside instead of blocking the app.
+pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
+    match read_json(path) {
+        Ok(value) => Ok(value.unwrap_or_default()),
+        Err(error) if error.code == "record" => {
+            quarantine(path);
+            Ok(T::default())
+        }
+        Err(error) => Err(error),
     }
 }
 
@@ -416,4 +579,53 @@ pub fn checked_directory(root: &Dir, root_path: &Path, relative: &str) -> Result
         return Err(Error::new("permission", "文件夹路径已改变"));
     }
     Ok(path)
+}
+
+/// Moves a file or folder to the system trash.
+pub fn to_trash(path: &Path) -> Result<()> {
+    #[cfg(target_os = "macos")]
+    let result = {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        let mut trash = trash::TrashContext::new();
+        // The default drives Finder through osascript, which needs an automation permission.
+        trash.set_delete_method(DeleteMethod::NsFileManager);
+        trash.delete(path)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let result = trash::delete(path);
+    result.map_err(|_| Error::new("trash", "系统废纸篓不可用"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{ffi::CString, os::fd::AsRawFd};
+
+    #[test]
+    fn plain_renames_match_the_atomic_ones() {
+        let run = tempfile::tempdir().unwrap();
+        let dir = root_handle(run.path()).unwrap();
+        let fd = dir.as_raw_fd();
+        let name = |text: &str| CString::new(text).unwrap();
+        let read = |file: &str| fs::read_to_string(run.path().join(file)).unwrap();
+        fs::write(run.path().join("笔记.md"), "旧").unwrap();
+        fs::write(run.path().join(".candidate"), "新").unwrap();
+
+        // An exclusive move refuses an occupied name and leaves both files alone.
+        let refused = rename_plain(fd, &name(".candidate"), fd, &name("笔记.md"), false);
+        assert_eq!(refused.unwrap_err().kind(), ErrorKind::AlreadyExists);
+        assert_eq!((read("笔记.md"), read(".candidate")), ("旧".into(), "新".into()));
+
+        // A swap leaves the old file under the candidate name, as the atomic exchange does.
+        rename_plain(fd, &name(".candidate"), fd, &name("笔记.md"), true).unwrap();
+        assert_eq!((read("笔记.md"), read(".candidate")), ("新".into(), "旧".into()));
+        assert!(!run.path().join(".candidate.swap").exists());
+
+        // A failed swap puts the target back.
+        assert!(rename_plain(fd, &name(".missing"), fd, &name("笔记.md"), true).is_err());
+        assert_eq!(read("笔记.md"), "新");
+
+        rename_plain(fd, &name(".candidate"), fd, &name("另一篇.md"), false).unwrap();
+        assert_eq!(read("另一篇.md"), "旧");
+    }
 }

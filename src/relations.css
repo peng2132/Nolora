@@ -113,6 +113,14 @@
 .relation-results p { margin: 0; padding: 9px 7px; color: var(--ink-muted); font-size: 12px; }
 .relation-feedback { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; gap: 9px; color: var(--ink-muted); }
 .relation-feedback:not(:has(button)) { pointer-events: none; }
+.relation-notice {
+  position: absolute; z-index: 2; inset: 62px auto auto 18px; max-width: min(420px, calc(100% - 36px));
+  display: flex; align-items: center; gap: 10px; padding: 7px 10px;
+  border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--ink-secondary); font-size: 12px;
+}
+.relation-notice > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.relation-notice > button { flex: none; border: 0; padding: 0; background: none; color: var(--accent); font-size: 12px; }
+.relation-notice > button:hover { text-decoration: underline; }
 
 /* The night sky only exists in the dark theme, and only inside the stage; the sidebar and header keep the app theme. */
 :root[data-theme="dark"] .relation-space .relation-stage, :root[data-theme="dark"] .star-menu {

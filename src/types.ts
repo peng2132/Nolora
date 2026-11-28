@@ -27,12 +27,24 @@ export interface VaultStats {
   images: number;
   totalBytes: number;
   orphanImages: number;
+  /** Temporary files the host could not clean up by itself. */
+  leftovers?: number;
 }
 
 export interface BackupResult {
   path: string;
   files: number;
   bytes: number;
+  /** Entries left out of the archive (hidden items, symlinks, unreadable folders). */
+  skipped: number;
+  /** Up to 20 vault-relative examples of what was left out. */
+  skippedPaths: string[];
+}
+
+/** A destination picked in the native save dialog; the token authorises one write to that path. */
+export interface ExportTarget {
+  token: string;
+  path: string;
 }
 
 export interface Format {
@@ -71,6 +83,7 @@ export interface Note {
 }
 
 export interface Catalog {
+  generation?: number;
   notes: Note[];
   folders: string[];
   indexing: boolean;
@@ -99,6 +112,15 @@ export interface Commit {
   revision: string;
 }
 
+/** A stored earlier state of a note: a save, a disk version an overwrite replaced, or the bytes as first read. */
+export interface Version {
+  id: string;
+  /** Milliseconds since the epoch. */
+  time: number;
+  bytes: number;
+  kind: 'save' | 'displaced' | 'original';
+}
+
 export interface Draft {
   id: string;
   path: string;
@@ -106,9 +128,13 @@ export interface Draft {
 }
 
 export type SearchMode = 'name' | 'body' | 'tag';
+/** What the search dialog looks through: 全部 joins the catalog's titles and tags with a body search. */
+export type SearchScope = 'all' | SearchMode;
 export interface Match {
   path: string;
   line: number | null;
+  /** The matching line (trimmed around the hit) for body matches. */
+  text?: string | null;
 }
 
 export interface Batch {

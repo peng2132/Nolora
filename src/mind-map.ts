@@ -150,7 +150,7 @@ export function topicTree(block: GraphBlock) {
 
 export function topicFamily(children: ReadonlyMap<string, string[]>, id: string) {
   const members = [id];
-  for (let i = 0; i < members.length; i++) members.push(...(children.get(members[i]) ?? []));
+  for (let i = 0; i < members.length; i++) for (const child of children.get(members[i]) ?? []) members.push(child);
   return members;
 }
 
@@ -435,7 +435,23 @@ export function autoRelationBend(block: GraphBlock, fromId: string, toId: string
   return d1 >= d2 ? c1 : c2;
 }
 
-export function layoutGraph(block: GraphBlock): { nodes: LayoutNode[]; edges: GraphEdge[] } {
+type Projection = { nodes: LayoutNode[]; edges: GraphEdge[] };
+const projections = new WeakMap<GraphBlock, Projection>();
+
+/**
+ * Blocks are immutable once committed, so the projection is cached per block: the canvas, outline, decorations
+ * and export all ask for the same layout many times between two edits. Callers must not mutate the result.
+ */
+export function layoutGraph(block: GraphBlock): Projection {
+  let projection = projections.get(block);
+  if (!projection) {
+    projection = projectGraph(block);
+    projections.set(block, projection);
+  }
+  return projection;
+}
+
+function projectGraph(block: GraphBlock): Projection {
   if (block.kind !== 'mind' && !block.nodes.some(node => node.topic)) {
     const nodes = block.nodes.map(fitLabel);
     return { nodes: nodes.every((node, index) => node === block.nodes[index]) ? block.nodes : nodes, edges: block.edges };
@@ -721,14 +737,17 @@ export function layoutGraph(block: GraphBlock): { nodes: LayoutNode[]; edges: Gr
     if (!isBranch(block, edge)) {
       const fromNode = typeof edge.source === 'string' ? projected.get(edge.source) : undefined;
       const toNode = typeof edge.target === 'string' ? projected.get(edge.target) : undefined;
-      const inferred = fromNode && toNode ? relationPorts(fromNode, toNode) : undefined;
+      // Only a link between two topics is a mind-map relation and gets its dashed curve. An ordinary connector that
+      // shares the board with a mind map keeps the look it was given.
+      if (!fromNode || !toNode) return [edge];
+      const inferred = relationPorts(fromNode, toNode);
       return [{
         ...edge,
         branch: false,
         route: edge.route ?? 'curve',
         arrows: edge.arrows ?? 'end',
-        sourcePort: edge.sourcePort ?? inferred?.sourcePort ?? 'right',
-        targetPort: edge.targetPort ?? inferred?.targetPort ?? 'left',
+        sourcePort: edge.sourcePort ?? inferred.sourcePort,
+        targetPort: edge.targetPort ?? inferred.targetPort,
         style: { dashed: true, weight: 1.65, ...edge.style },
       }];
     }
@@ -921,18 +940,22 @@ export function parseMarkdownTopics(text: string): ParsedTopicItem[] | null {
       todo = taskMatch[1].toLowerCase() === 'x' ? 'done' : 'open';
       body = taskMatch[2].trim();
     }
-    const level = headingLevel ? headingLevel - 1 : Math.floor(indent / 2) + 1000;
-    return { level, isHeading: !!headingLevel, indent, label: body.slice(0, 160), todo };
+    return { headingLevel, indent, label: body.slice(0, 160), todo };
   }).filter(item => item.label);
 
   if (entries.length < 2) return null;
 
-  const minIndent = Math.min(...entries.filter(item => !item.isHeading).map(item => item.indent), 0);
+  // A loop, not `Math.min(...indents)`: a long paste has more lines than a call can take as arguments.
+  let minIndent = Infinity;
+  for (const entry of entries) if (!entry.headingLevel) minIndent = Math.min(minIndent, entry.indent);
+  // Headings rank by level and every list line ranks below all of them, by its indent: lines with the same indent
+  // are siblings, a deeper one nests under the line above, and a list under a heading nests under that heading.
+  const listRank = 1000;
   const stack: { rank: number; node: ParsedTopicItem }[] = [];
   const roots: ParsedTopicItem[] = [];
 
   for (const entry of entries) {
-    const rank = entry.isHeading ? entry.level : (stack.some(item => item.rank < 1000) ? 100 + entry.indent - minIndent : entry.indent - minIndent);
+    const rank = entry.headingLevel ? entry.headingLevel - 1 : listRank + entry.indent - minIndent;
     const node: ParsedTopicItem = { label: entry.label, ...(entry.todo ? { todo: entry.todo } : undefined), children: [] };
     while (stack.length && stack[stack.length - 1].rank >= rank) stack.pop();
     if (stack.length) stack[stack.length - 1].node.children.push(node);

@@ -1,17 +1,48 @@
-import { Fragment } from 'react';
-import { FolderOpen, Link2, PencilLine, Star, StarOff, Trash2 } from 'lucide-react';
+import { Fragment, useSyncExternalStore, type DragEvent } from 'react';
+import { AppWindow, FolderInput, FolderOpen, Link2, PencilLine, Star, StarOff, Trash2 } from 'lucide-react';
 import { mac } from './desktop';
 import { ContextMenu, Menu, MenuItem } from './ui';
 import { folderName, noteName, type Note } from './types';
 
 export type NoteTarget = Pick<Note, 'path' | 'title' | 'revision'>;
-export type NoteAction = 'favorite' | 'link' | 'rename' | 'reveal' | 'trash';
+export type NoteAction = 'tab' | 'favorite' | 'link' | 'rename' | 'move' | 'reveal' | 'trash';
+
+/**
+ * Whether an operation is running. Menus read it when they open and follow it while they are
+ * open; the rows they belong to do not, so switching notes does not re-render every row twice.
+ */
+export interface BusySignal {
+  get(): boolean;
+  set(value: boolean): void;
+  subscribe(listener: () => void): () => void;
+}
+
+export function createBusySignal(): BusySignal {
+  let busy = false;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => busy,
+    set(value) {
+      if (busy === value) return;
+      busy = value;
+      listeners.forEach(listener => listener());
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+export const useBusy = (signal: BusySignal) => useSyncExternalStore(signal.subscribe, signal.get);
 
 export interface NoteActionOptions {
   files: boolean;
   writable: boolean;
-  busy: boolean;
+  busy: BusySignal;
   select(action: NoteAction, target: NoteTarget): void;
+  /** Moves a note into a folder ('' is the library itself), as dropping it there does. */
+  move(target: NoteTarget, folder: string): void;
 }
 
 export function NoteActions({ note, favorite, options, context = false }: {
@@ -20,24 +51,51 @@ export function NoteActions({ note, favorite, options, context = false }: {
   options: NoteActionOptions;
   context?: boolean;
 }) {
+  const busy = useBusy(options.busy);
   const Divider = context ? ContextMenu.Separator : Menu.Separator;
   const rows = [
+    { action: 'tab', label: '在新标签页打开', icon: AppWindow },
     { action: 'favorite', label: favorite ? '取消收藏' : '收藏笔记', icon: favorite ? StarOff : Star },
     { action: 'link', label: '复制 Markdown 链接', icon: Link2 },
     { action: 'rename', label: '重命名文件…', icon: PencilLine },
+    { action: 'move', label: '移动到…', icon: FolderInput },
     { action: 'reveal', label: mac ? '在访达中显示' : '在文件管理器中显示', icon: FolderOpen },
     { action: 'trash', label: '移到废纸篓…', icon: Trash2 },
   ] as const;
-  return rows.slice(0, options.files ? rows.length : 2).map(({ action, label, icon: Icon }) => (
+  return rows.slice(0, options.files ? rows.length : 3).map(({ action, label, icon: Icon }) => (
     <Fragment key={action}>
-      {(action === 'rename' || action === 'trash') && <Divider className="menu-separator" />}
+      {(action === 'favorite' || action === 'rename' || action === 'trash') && <Divider className="menu-separator" />}
       <MenuItem context={context} danger={action === 'trash'} icon={<Icon />} textValue={label}
-        disabled={options.busy || ((action === 'rename' || action === 'trash') && !options.writable)}
+        disabled={busy || ((action === 'rename' || action === 'move' || action === 'trash') && !options.writable)}
         onSelect={() => options.select(action, note)}>
         {label}
       </MenuItem>
     </Fragment>
   ));
+}
+
+// A note being dragged to a folder. The drag carries only this marker type: the note itself is kept
+// here, because a page may not read drag data before the drop, and the folder under the pointer has
+// to know earlier whether it is the note's own.
+const noteDrag = 'application/x-nolora-note';
+let dragged: NoteTarget | null = null;
+
+export function startNoteDrag(event: DragEvent, note: NoteTarget) {
+  dragged = { path: note.path, title: note.title, revision: note.revision };
+  event.dataTransfer.setData(noteDrag, note.path);
+  event.dataTransfer.effectAllowed = 'move';
+}
+
+/** The note a drag event carries, or null for any other drag (files, text, images). */
+export const draggedNote = (event: DragEvent) => Array.from(event.dataTransfer.types).includes(noteDrag) ? dragged : null;
+
+/** Accepts the drag when it carries a note that is not already in `folder`, and returns that note. */
+export function noteDropTarget(event: DragEvent, folder: string) {
+  const note = draggedNote(event);
+  if (!note || folderName(note.path) === folder) return null;
+  event.preventDefault();
+  event.dataTransfer.dropEffect = 'move';
+  return note;
 }
 
 export function markdownLink(note: NoteTarget, openPath?: string) {

@@ -1,10 +1,20 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   CalendarDays, CircleChevronDown, CircleUserRound, Hash, Image as ImageIcon, Link2, ListChecks, Percent, Sigma, SquareCheck, Star, Type, X,
 } from 'lucide-react';
 import { BlockImage } from './block-image';
 import type { BlockImages } from './block-workspace';
-import { cellText, formatNumber, optionsOf, type CellValue, type DataField, type FieldType, type SelectOption } from './data-model';
+import {
+  cellText, formatNumber, isFormulaError, optionsOf, ratingMax, ratingOf, validDate,
+  type CellValue, type DataField, type FieldType, type SelectOption,
+} from './data-model';
+
+/**
+ * True while a key press belongs to an input method. WebKit reports the Enter or Escape that ends a composition
+ * after `compositionend`, with keyCode 229 and isComposing already false, so both have to be checked.
+ */
+export const composing = (event: { nativeEvent: { isComposing?: boolean }; keyCode: number }) =>
+  !!event.nativeEvent.isComposing || event.keyCode === 229;
 
 export const fieldIcons: Record<FieldType, typeof Type> = {
   text: Type, number: Hash, select: CircleChevronDown, multi: ListChecks, date: CalendarDays, checkbox: SquareCheck,
@@ -37,7 +47,7 @@ export function Tag({ option, onRemove, person }: { option: SelectOption; onRemo
 
 export function formatDate(value: string) {
   const [year, month, day] = value.split('-').map(Number);
-  if (!year) return value;
+  if (!validDate(value)) return value;
   return year === new Date().getFullYear() ? month + '月' + day + '日' : year + '/' + month + '/' + day;
 }
 
@@ -65,15 +75,21 @@ function Checkbox({ checked, label, onToggle }: { checked: boolean; label: strin
     if (!checked) setAnimate(false);
   }, [checked]);
   return <span className={'data-check' + (checked ? ' on' : '')} data-animate={animate || undefined}
-    role="checkbox" aria-checked={checked} aria-label={label}
+    role="checkbox" aria-checked={checked} aria-label={label} tabIndex={onToggle ? 0 : undefined}
     onMouseDown={onToggle ? event => event.stopPropagation() : undefined}
-    onClick={onToggle ? event => { event.stopPropagation(); onToggle(); } : undefined}>
+    onClick={onToggle ? event => { event.stopPropagation(); onToggle(); } : undefined}
+    onKeyDown={onToggle ? event => {
+      if (event.key !== ' ' && event.key !== 'Enter') return;
+      event.preventDefault();
+      event.stopPropagation();
+      onToggle();
+    } : undefined}>
     {checked && <svg viewBox="0 0 12 12" aria-hidden="true"><path d="M2.5 6.2 5 8.6l4.6-5" /></svg>}
   </span>;
 }
 
 /** Read-only rendering of a value, shared by the grid, cards and the record drawer. */
-export function CellView({ field, value, images, onToggle, onRate }: {
+export const CellView = memo(function CellView({ field, value, images, onToggle, onRate }: {
   field: DataField; value: CellValue | undefined; images?: BlockImages['loadImage'];
   onToggle?: () => void; onRate?: (value: number) => void;
 }): ReactNode {
@@ -83,19 +99,19 @@ export function CellView({ field, value, images, onToggle, onRate }: {
     case 'person':
       return <span className="data-tags">{optionsOf(field, value).map(item => <Tag key={item.id} option={item} person />)}</span>;
     case 'formula':
-      if (typeof value === 'string' && value.startsWith('#')) return <span className="data-formula-error" title={value.slice(1)}>{value}</span>;
+      if (isFormulaError(value)) return <span className="data-formula-error" title={cellText(field, value).slice(1)}>{cellText(field, value)}</span>;
       if (typeof value === 'boolean') return <span className={'data-formula-bool' + (value ? ' on' : '')}>{value ? '是' : '否'}</span>;
       return <span className={typeof value === 'number' ? 'data-number' : 'data-text'}>{cellText(field, value)}</span>;
     case 'checkbox':
       return <Checkbox checked={value === true} label={field.name} onToggle={onToggle} />;
     case 'number':
-      return typeof value === 'number' ? <span className="data-number">{formatNumber(field, value)}</span> : null;
+      return typeof value === 'number' ? <span className="data-number">{formatNumber(field, value, true)}</span> : null;
     case 'date':
       return typeof value === 'string' && value ? <span className="data-date">{formatDate(value)}</span> : null;
     case 'url':
       return typeof value === 'string' && value ? <span className="data-url">{value.replace(/^https?:\/\//, '')}</span> : null;
     case 'rating':
-      return <Rating value={typeof value === 'number' ? value : 0} max={field.max ?? 5} onChange={onRate} />;
+      return <Rating value={ratingOf(field, value)} max={ratingMax(field)} onChange={onRate} />;
     case 'progress': {
       if (typeof value !== 'number') return null;
       const percent = Math.round(value * 100);
@@ -103,9 +119,9 @@ export function CellView({ field, value, images, onToggle, onRate }: {
     }
     case 'image':
       return Array.isArray(value) && value.length && images
-        ? <span className="data-thumbs">{value.slice(0, 4).map(path => <BlockImage key={path} target={path} alt="" load={images} />)}</span>
+        ? <span className="data-thumbs">{value.slice(0, 4).map((path, index) => <BlockImage key={index + ':' + path} target={path} alt="" load={images} />)}</span>
         : null;
     default:
       return <span className="data-text">{cellText(field, value)}</span>;
   }
-}
+});

@@ -2,6 +2,7 @@ use crate::{
     backup,
     documents::{self, Commit, Document, DraftInfo, Snapshot},
     files::{self, Error, Result},
+    history,
     library::{self, Catalog, DirectoryPage, Location, Preferences, Settings, Vault, VaultInfo},
     markdown::{self, Link},
     relations::Relations,
@@ -11,6 +12,7 @@ use base64::Engine;
 use cap_std::fs::Dir;
 use serde::Serialize;
 use std::{
+    collections::{HashMap, HashSet},
     fs,
     io::Write,
     path::{Path, PathBuf},
@@ -25,12 +27,47 @@ use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_opener::OpenerExt;
 use uuid::Uuid;
 
+#[derive(Default)]
+struct CloseGuard {
+    heard: AtomicBool,
+    watching: AtomicBool,
+}
+
+impl CloseGuard {
+    /// Starts a watchdog window if none is active. Does not clear `heard` while another watch is
+    /// already running, so repeated Cmd+Q presses cannot race with an earlier `ack_close`.
+    fn begin(&self) -> bool {
+        if self.watching.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        self.heard.store(false, Ordering::Release);
+        true
+    }
+
+    fn ack(&self) {
+        self.heard.store(true, Ordering::Release);
+    }
+
+    fn is_silent(&self, closing: bool) -> bool {
+        !self.heard.load(Ordering::Acquire) && !closing
+    }
+
+    fn end_watch(&self) {
+        self.watching.store(false, Ordering::Release);
+    }
+}
+
 struct Host {
     data: PathBuf,
     cache: PathBuf,
     active: Mutex<Option<Arc<Vault>>>,
     switching: Mutex<()>,
     closing: AtomicBool,
+    // Destinations the user picked in a save dialog, each good for writing that one path.
+    exports: Mutex<HashMap<Uuid, PathBuf>>,
+    // Folders a backup was restored into this run; only these can be opened without a dialog.
+    restored: Mutex<HashSet<PathBuf>>,
+    close_guard: CloseGuard,
 }
 
 impl Host {
@@ -58,7 +95,7 @@ impl Host {
             ));
         }
         let settings_path = Settings::path(&self.data);
-        let mut settings: Settings = files::read_json(&settings_path)?.unwrap_or_default();
+        let mut settings = Settings::load(&self.data)?;
         let existing = settings
             .locations
             .iter()
@@ -70,10 +107,19 @@ impl Host {
                     .position(|location| location.path == path)
             });
         let id = existing.map_or_else(Uuid::new_v4, |index| settings.locations[index].id);
-        if let Some(vault) = self.active.lock().unwrap().as_ref().filter(|vault| {
+        // The guard on `active` never outlives its statement here: reading a note and retiring
+        // a session both take time, and the window's synchronous commands wait on this lock.
+        let current = self.active.lock().unwrap().clone();
+        if let Some(vault) = current.as_ref().filter(|vault| {
             expected.is_some() || (vault.root_path == path && vault.identity == identity)
         }) {
             return Ok(workspace(vault));
+        }
+        // The same folder under a new path. Its write lock belongs to the session being
+        // replaced, which has to let go first or the new one would open read-only.
+        if let Some(old) = current.filter(|vault| vault.identity == identity) {
+            self.active.lock().unwrap().take();
+            old.retire();
         }
         let (vault, receiver) = Vault::new(
             path.clone(),
@@ -93,13 +139,19 @@ impl Host {
             settings.active = Some(id);
             files::atomic_json(&settings_path, &settings)?;
         }
-        if let Some(old) = self.active.lock().unwrap().replace(vault.clone()) {
+        let old = self.active.lock().unwrap().replace(vault.clone());
+        if let Some(old) = old {
             old.retire();
         }
+        vault.note_location();
         let result = workspace(&vault);
         let app = app.clone();
-        library::start_index(&vault, receiver, move |session| {
-            let _ = app.emit_to("main", "library-changed", session);
+        library::start_index(&vault, receiver, move |event| {
+            let _ = match event {
+                library::IndexEvent::Library(id) => app.emit_to("main", "library-changed", id),
+                library::IndexEvent::Note(update) => app.emit_to("main", "note-changed", update),
+                library::IndexEvent::Assets(id, paths) => app.emit_to("main", "assets-changed", (id, paths)),
+            };
         });
         Ok(result)
     }
@@ -155,7 +207,7 @@ async fn task<T: Send + 'static>(action: impl FnOnce() -> Result<T> + Send + 'st
 async fn restore_workspace(app: AppHandle, state: State<'_, Arc<Host>>) -> Result<Workspace> {
     let host = state.inner().clone();
     task(move || {
-        let settings: Settings = files::read_json(&Settings::path(&host.data))?.unwrap_or_default();
+        let settings = Settings::load(&host.data)?;
         let Some(location) = settings
             .locations
             .into_iter()
@@ -222,10 +274,11 @@ async fn close_vault(state: State<'_, Arc<Host>>) -> Result<()> {
     task(move || {
         let _switch = host.switching.lock().unwrap();
         let path = Settings::path(&host.data);
-        let mut settings: Settings = files::read_json(&path)?.unwrap_or_default();
+        let mut settings = Settings::load(&host.data)?;
         settings.active = None;
         files::atomic_json(&path, &settings)?;
-        if let Some(old) = host.active.lock().unwrap().take() {
+        let old = host.active.lock().unwrap().take();
+        if let Some(old) = old {
             old.retire();
         }
         Ok(())
@@ -277,13 +330,17 @@ async fn read_doc(
     session_id: Uuid,
     path: String,
     draft_id: Option<Uuid>,
+    peek: Option<bool>,
 ) -> Result<Document> {
     let vault = state.vault(session_id)?;
     task(move || {
         let mut docs = vault.documents.lock().unwrap();
         vault.require_live()?;
         let document = docs.read(&vault.root, &path, vault.writable(), draft_id)?;
-        let _ = vault.remember(&document);
+        // Reading a note to work on it in the background must not make it the one to reopen.
+        if peek != Some(true) {
+            let _ = vault.remember(&document);
+        }
         Ok(document)
     })
     .await
@@ -324,12 +381,45 @@ async fn save_doc(
     state: State<'_, Arc<Host>>,
     session_id: Uuid,
     snapshot: Snapshot,
+    overwrite: Option<bool>,
 ) -> Result<Commit> {
     let vault = state.vault(session_id)?;
     task(move || {
         let mut docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
-        docs.save(&vault.root, &vault.root_path, snapshot)
+        docs.save(&vault.root, &vault.root_path, snapshot, overwrite == Some(true))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn list_versions(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    path: String,
+) -> Result<Vec<history::Version>> {
+    let vault = state.vault(session_id)?;
+    task(move || {
+        files::validate_note(&path)?;
+        vault.history.list(&path)
+    })
+    .await
+}
+
+/// `encoding` reads the stored bytes in a named encoding, for the original copy of a note
+/// whose encoding was guessed wrong when it was opened.
+#[tauri::command]
+async fn read_version(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    path: String,
+    id: String,
+    encoding: Option<String>,
+) -> Result<String> {
+    let vault = state.vault(session_id)?;
+    task(move || {
+        files::validate_note(&path)?;
+        documents::decode_as(&vault.history.read(&path, &id)?, encoding.as_deref())
     })
     .await
 }
@@ -345,8 +435,8 @@ async fn confirm_save(
     task(move || {
         let mut docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
-        docs.confirm(&vault.root, draft_id, commit_id)?;
-        vault.refresh();
+        let path = docs.confirm(&vault.root, draft_id, commit_id)?;
+        vault.refresh_note(path);
         Ok(())
     })
     .await
@@ -406,6 +496,7 @@ async fn change_folder(
         docs.require_no_draft_in_folder(&path)?;
         if let Some(to) = &to {
             documents::rename_folder(&vault.root, &vault.root_path, &path, to)?;
+            vault.history.relocate_folder(&path, to);
         } else {
             documents::trash_folder(&vault.root, &vault.root_path, &path)?;
         }
@@ -436,23 +527,56 @@ async fn rename_doc(
             return Err(Error::conflict("磁盘笔记已改变，请重新打开后重命名"));
         }
         documents::rename(&vault.root, &vault.root_path, &path, &to, &revision)?;
+        vault.history.relocate(&path, &to);
         document.path = to.clone();
-        let _ = vault.set_preferences(|preferences| {
-            for favorite in &mut preferences.favorites {
-                if *favorite == path {
-                    *favorite = to.clone();
-                }
+        follow_path(&vault, &path, to, document.draft_id);
+        vault.refresh();
+        Ok(document)
+    })
+    .await
+}
+
+// Keeps favourites, recents and the reopened note pointing at a note whose path changed.
+fn follow_path(vault: &Vault, from: &str, to: String, draft: Uuid) {
+    let _ = vault.set_preferences(|preferences| {
+        for favorite in &mut preferences.favorites {
+            if favorite == from {
+                *favorite = to.clone();
             }
-            for recent in &mut preferences.recent {
-                if *recent == path {
-                    *recent = to.clone();
-                }
+        }
+        for recent in &mut preferences.recent {
+            if recent == from {
+                *recent = to.clone();
             }
-            if preferences.last_path.as_deref() == Some(&path) {
-                preferences.last_path = Some(to);
-                preferences.draft_id = Some(document.draft_id);
-            }
-        });
+        }
+        if preferences.last_path.as_deref() == Some(from) {
+            preferences.last_path = Some(to);
+            preferences.draft_id = Some(draft);
+        }
+    });
+}
+
+#[tauri::command]
+async fn move_doc(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    path: String,
+    to: String,
+    revision: String,
+) -> Result<Document> {
+    let vault = state.vault(session_id)?;
+    task(move || {
+        let docs = vault.documents.lock().unwrap();
+        vault.require_writer()?;
+        docs.require_no_draft(&path)?;
+        let mut document = documents::read_disk(&vault.root, &path, true)?;
+        if document.base_revision.as_deref() != Some(revision.as_str()) {
+            return Err(Error::conflict("磁盘笔记已改变，请重新打开后移动"));
+        }
+        documents::relocate(&vault.root, &vault.root_path, &path, &to, &revision)?;
+        vault.history.relocate(&path, &to);
+        document.path = to.clone();
+        follow_path(&vault, &path, to, document.draft_id);
         vault.refresh();
         Ok(document)
     })
@@ -565,12 +689,6 @@ async fn render_preview(
         })
     })
     .await
-}
-
-#[derive(Serialize)]
-struct Asset {
-    mime: &'static str,
-    base64: String,
 }
 
 const IMAGE_LIMIT: u64 = 20 * 1024 * 1024;
@@ -698,11 +816,11 @@ fn import_image_bytes(
     Ok(relative_asset_link(note_path, &format!("assets/{filename}")))
 }
 
+// UTC date, used only when the window did not send its local date.
 fn today_ymd() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs()) as i64
-        + 8 * 3600;
+        .map_or(0, |d| d.as_secs()) as i64;
     let z = secs.div_euclid(86_400) + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
@@ -717,21 +835,42 @@ fn today_ymd() -> String {
 }
 
 #[tauri::command]
+async fn asset_version(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    path: String,
+    target: String,
+) -> Result<String> {
+    let vault = state.vault(session_id)?;
+    task(move || {
+        files::validate_note(&path)?;
+        let relative = markdown::relative_target(&path, &target)?;
+        let parent = files::dir_at(&vault.root, files::parent_path(&relative))?;
+        let meta = files::normal_metadata(&parent, files::basename(&relative))?;
+        let time = meta
+            .modified()?
+            .into_std()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default();
+        Ok(format!("{}:{}", time.as_nanos(), meta.len()))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn resolve_asset(
     state: State<'_, Arc<Host>>,
     session_id: Uuid,
     path: String,
     target: String,
-) -> Result<Asset> {
+) -> Result<tauri::ipc::Response> {
     let vault = state.vault(session_id)?;
     task(move || {
         files::validate_note(&path)?;
         let relative = markdown::relative_target(&path, &target)?;
-        let (bytes, mime) = image_bytes(&vault, &relative)?;
-        Ok(Asset {
-            mime,
-            base64: base64::engine::general_purpose::STANDARD.encode(bytes),
-        })
+        // Raw bytes: a base64 JSON string costs a third more and several copies on both sides.
+        let (bytes, _) = image_bytes(&vault, &relative)?;
+        Ok(tauri::ipc::Response::new(bytes))
     })
     .await
 }
@@ -798,17 +937,107 @@ struct PickedImage {
     base64: String,
 }
 
-static SHARED_HTTP_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static UPLOAD_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+static FETCH_CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
 
-fn shared_http_client() -> Result<&'static reqwest::Client> {
-    if let Some(client) = SHARED_HTTP_CLIENT.get() {
+fn http_client(
+    slot: &'static OnceLock<reqwest::Client>,
+    redirects: reqwest::redirect::Policy,
+) -> Result<&'static reqwest::Client> {
+    if let Some(client) = slot.get() {
         return Ok(client);
     }
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(30))
+        .connect_timeout(Duration::from_secs(12))
+        .read_timeout(Duration::from_secs(45))
+        .redirect(redirects)
         .build()
-        .map_err(|err| Error::new("network", format!("初始化上传客户端失败：{err}")))?;
-    Ok(SHARED_HTTP_CLIENT.get_or_init(|| client))
+        .map_err(|err| Error::new("network", format!("初始化网络客户端失败：{err}")))?;
+    Ok(slot.get_or_init(|| client))
+}
+
+// Uploads carry credentials in headers, so they never follow a redirect to another host.
+fn shared_http_client() -> Result<&'static reqwest::Client> {
+    http_client(&UPLOAD_CLIENT, reqwest::redirect::Policy::none())
+}
+
+/// A network failure in words the user can act on. The URL is left out: it may hold a key.
+fn describe_network(error: reqwest::Error) -> String {
+    let error = error.without_url();
+    let reason = if error.is_timeout() {
+        "连接超时"
+    } else if error.is_connect() {
+        "无法连接到服务器"
+    } else if error.is_redirect() {
+        "服务器要求跳转到其他地址"
+    } else {
+        "请求未完成"
+    };
+    let mut detail = String::new();
+    let mut source = std::error::Error::source(&error);
+    while let Some(cause) = source {
+        detail = cause.to_string();
+        source = cause.source();
+    }
+    if detail.is_empty() {
+        reason.to_owned()
+    } else {
+        format!("{reason}（{detail}）")
+    }
+}
+
+/// Reads a response body, refusing anything past `limit` instead of buffering it.
+async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    if response.content_length().is_some_and(|length| length > limit as u64) {
+        return Err(Error::new("size", "服务器返回的内容过大"));
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| Error::new("network", format!("读取响应失败：{}", describe_network(err))))?
+    {
+        if body.len() + chunk.len() > limit {
+            return Err(Error::new("size", "服务器返回的内容过大"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+fn header_text(request: &tauri::ipc::Request<'_>, name: &str) -> Result<String> {
+    let value = request
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .ok_or_else(|| Error::new("request", "请求缺少必要信息"))?;
+    percent_encoding::percent_decode_str(value)
+        .decode_utf8()
+        .map(|text| text.into_owned())
+        .map_err(|_| Error::new("request", "请求信息无法读取"))
+}
+
+/// Binary payload of a command invoked with a byte array instead of JSON arguments.
+fn raw_body(request: &tauri::ipc::Request<'_>, limit: usize) -> Result<Vec<u8>> {
+    // The size is checked before anything is copied.
+    let size = match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => bytes.len(),
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => items.len(),
+        _ => return Err(Error::new("format", "数据编码无效")),
+    };
+    if size > limit {
+        return Err(Error::new("size", "文件超过大小限制"));
+    }
+    match request.body() {
+        tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.clone()),
+        // The message-passing fallback transport delivers the same bytes as a JSON array.
+        tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => items
+            .iter()
+            .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
+            .collect::<Option<Vec<u8>>>()
+            .ok_or_else(|| Error::new("format", "数据编码无效")),
+        _ => Err(Error::new("format", "数据编码无效")),
+    }
 }
 
 fn decode_base64_payload(encoded: &str, max_bytes: usize) -> Result<Vec<u8>> {
@@ -866,7 +1095,12 @@ async fn http_upload(
     };
     let body = decode_base64_payload(&body_base64, 28 * 1024 * 1024)?;
     let client = shared_http_client()?;
-    let mut req = client.request(http_method, parsed).body(body);
+    // Allow a slow uplink its time: a minute, plus a second for every 64 KB sent.
+    let deadline = Duration::from_secs(60 + body.len() as u64 / (64 * 1024));
+    let mut req = client
+        .request(http_method, parsed)
+        .timeout(deadline)
+        .body(body);
     for (key, value) in headers {
         let name = reqwest::header::HeaderName::from_bytes(key.trim().as_bytes())
             .map_err(|_| Error::new("header", format!("无效请求头名称：{key}")))?;
@@ -877,13 +1111,44 @@ async fn http_upload(
     let resp = req
         .send()
         .await
-        .map_err(|err| Error::new("network", format!("图床请求失败：{err}")))?;
+        .map_err(|err| Error::new("network", format!("图床请求失败：{}", describe_network(err))))?;
     let status = resp.status().as_u16();
-    let text = resp
-        .text()
-        .await
-        .map_err(|err| Error::new("network", format!("读取图床响应失败：{err}")))?;
+    let text = String::from_utf8_lossy(&read_capped(resp, RESPONSE_LIMIT).await?).into_owned();
     Ok(HttpUploadResponse { status, body: text })
+}
+
+const RESPONSE_LIMIT: usize = 1024 * 1024;
+
+/// Downloads a remote image for export. Only image content is handed back to the window.
+#[tauri::command]
+async fn fetch_remote_image(url: String) -> Result<tauri::ipc::Response> {
+    let parsed = url::Url::parse(&url).map_err(|_| Error::new("url", "图片地址格式无效"))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err(Error::new("url", "仅支持 http(s) 图片地址"));
+    }
+    let client = http_client(&FETCH_CLIENT, reqwest::redirect::Policy::limited(5))?;
+    let response = client
+        .get(parsed)
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|err| Error::new("network", format!("图片下载失败：{}", describe_network(err))))?;
+    if !response.status().is_success() {
+        return Err(Error::new(
+            "network",
+            format!("图片下载失败（HTTP {}）", response.status().as_u16()),
+        ));
+    }
+    let declared_image = response
+        .headers()
+        .get(reqwest::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|kind| kind.trim_start().to_ascii_lowercase().starts_with("image/"));
+    let bytes = read_capped(response, IMAGE_LIMIT as usize).await?;
+    if !declared_image && markdown::image_format(&bytes).is_none() {
+        return Err(Error::new("format", "该地址返回的不是图片"));
+    }
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
@@ -915,12 +1180,14 @@ async fn picgo_upload_temp(
         .body(payload.to_string())
         .send()
         .await
-        .map_err(|err| Error::new("network", format!("连接 PicGo Server 失败：{err}")))?;
+        .map_err(|err| {
+            Error::new(
+                "network",
+                format!("连接 PicGo Server 失败：{}", describe_network(err)),
+            )
+        })?;
     let status = resp.status().as_u16();
-    let text = resp
-        .text()
-        .await
-        .map_err(|err| Error::new("network", format!("读取 PicGo 响应失败：{err}")))?;
+    let text = String::from_utf8_lossy(&read_capped(resp, RESPONSE_LIMIT).await?).into_owned();
     Ok(HttpUploadResponse { status, body: text })
 }
 
@@ -971,17 +1238,260 @@ async fn pick_local_image(
 #[tauri::command]
 async fn save_image_asset(
     state: State<'_, Arc<Host>>,
-    session_id: Uuid,
-    path: String,
-    bytes_base64: String,
-    name: Option<String>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<String> {
-    let vault = state.vault(session_id)?;
+    let session = Uuid::parse_str(&header_text(&request, "x-session-id")?)
+        .map_err(|_| Error::new("session", "工作区已切换"))?;
+    let path = header_text(&request, "x-note-path")?;
+    let name = header_text(&request, "x-file-name").ok();
+    let bytes = raw_body(&request, IMAGE_LIMIT as usize)?;
+    let vault = state.vault(session)?;
     task(move || {
-        let bytes = decode_base64_payload(&bytes_base64, IMAGE_LIMIT as usize)?;
         let link = import_image_bytes(&vault, &path, &bytes, name.as_deref())?;
         vault.refresh();
         Ok(link)
+    })
+    .await
+}
+
+const FILE_LIMIT: usize = 100 * 1024 * 1024;
+
+/// A file name that is safe inside `assets/` and still reads like the one it came with.
+fn attachment_name(hint: Option<&str>) -> (String, String) {
+    let cleaned: String = hint
+        .and_then(|name| name.rsplit(['/', '\\']).next())
+        .unwrap_or("")
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim().trim_matches('.');
+    let (stem, extension) = match cleaned.rsplit_once('.') {
+        Some((stem, extension))
+            if !stem.is_empty()
+                && extension.len() <= 16
+                && extension.chars().all(char::is_alphanumeric) =>
+        {
+            (stem, format!(".{extension}"))
+        }
+        _ => (cleaned, String::new()),
+    };
+    // File names are limited in bytes, and a hash may still be appended.
+    let mut length = 0;
+    let stem: String = stem
+        .trim()
+        .chars()
+        .take_while(|c| {
+            length += c.len_utf8();
+            length <= 150
+        })
+        .collect();
+    if stem.is_empty() || stem == "node_modules" {
+        ("附件".to_owned(), extension)
+    } else {
+        (stem, extension)
+    }
+}
+
+fn import_file_bytes(
+    vault: &Vault,
+    note_path: &str,
+    bytes: &[u8],
+    hint_name: Option<&str>,
+) -> Result<String> {
+    vault.require_writer()?;
+    files::validate_note(note_path)?;
+    if bytes.is_empty() {
+        return Err(Error::new("format", "文件内容为空"));
+    }
+    let digest = files::hash(bytes);
+    let (stem, extension) = attachment_name(hint_name);
+    vault.root.create_dir_all("assets")?;
+    let assets_dir = files::dir_at(&vault.root, "assets")?;
+    // The file keeps its own name when that is free or already holds these bytes. Otherwise
+    // part of the content hash is added, so a different file is never replaced or reused.
+    for filename in [
+        format!("{stem}{extension}"),
+        format!("{stem}-{}{extension}", &digest[..8]),
+        format!("{stem}-{}{extension}", &digest[..24]),
+    ] {
+        files::validate_path(&format!("assets/{filename}"))?;
+        match assets_dir.symlink_metadata(&filename) {
+            Ok(meta) => {
+                let same = meta.is_file()
+                    && meta.len() == bytes.len() as u64
+                    && files::revision(&assets_dir, &filename)?.as_deref() == Some(&digest);
+                if !same {
+                    continue;
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let staged = files::hidden_name(Uuid::new_v4(), "img");
+                let mut options = cap_std::fs::OpenOptions::new();
+                options.write(true).create_new(true);
+                let written = assets_dir.open_with(&staged, &options).and_then(|mut temp| {
+                    temp.write_all(bytes)?;
+                    files::sync_file(&temp)?;
+                    drop(temp);
+                    files::replace(
+                        &assets_dir,
+                        &vault.root_path.join("assets"),
+                        &staged,
+                        &filename,
+                        false,
+                        "",
+                    )
+                });
+                match written {
+                    Ok(()) => files::sync_dir(&assets_dir)?,
+                    Err(error) => {
+                        let _ = assets_dir.remove_file(&staged);
+                        // Another file took the name meanwhile: try the next one.
+                        if error.kind() == std::io::ErrorKind::AlreadyExists {
+                            continue;
+                        }
+                        return Err(error.into());
+                    }
+                }
+            }
+            Err(error) => return Err(error.into()),
+        }
+        return Ok(relative_asset_link(note_path, &format!("assets/{filename}")));
+    }
+    Err(Error::new("exists", "附件的文件名已被占用，请改名后再添加"))
+}
+
+/// Stores any file beside the images. Same transport as `save_image_asset`.
+#[tauri::command]
+async fn save_file_asset(
+    state: State<'_, Arc<Host>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String> {
+    let session = Uuid::parse_str(&header_text(&request, "x-session-id")?)
+        .map_err(|_| Error::new("session", "工作区已切换"))?;
+    let path = header_text(&request, "x-note-path")?;
+    let name = header_text(&request, "x-file-name").ok();
+    let bytes = match raw_body(&request, FILE_LIMIT) {
+        Err(error) if error.code == "size" => {
+            return Err(Error::new("size", "附件超过 100 MB 上限"))
+        }
+        other => other?,
+    };
+    let vault = state.vault(session)?;
+    task(move || {
+        let link = import_file_bytes(&vault, &path, &bytes, name.as_deref())?;
+        vault.refresh();
+        Ok(link)
+    })
+    .await
+}
+
+/// Whether handing the file to the system would run it rather than show it.
+fn runnable(path: &str, meta: &cap_std::fs::Metadata) -> bool {
+    const PROGRAMS: &[&str] = &[
+        "action", "app", "appimage", "applescript", "bash", "bat", "bin", "cmd", "com", "command",
+        "cpl", "csh", "desktop", "dmg", "exe", "fileloc", "fish", "hta", "inetloc", "jar", "jnlp",
+        "js", "jse", "ksh", "lnk", "mjs", "mpkg", "msi", "msp", "osax", "php", "pif", "pkg", "pl",
+        "ps1", "py", "pyw", "rb", "reg", "run", "scpt", "scptd", "scr", "sh", "terminal", "tool",
+        "url", "vbe", "vbs", "webloc", "workflow", "wsf",
+    ];
+    match Path::new(path).extension().and_then(|extension| extension.to_str()) {
+        Some(extension) => PROGRAMS.contains(&extension.to_ascii_lowercase().as_str()),
+        // Without an extension the system goes by the executable bit.
+        None => {
+            #[cfg(unix)]
+            {
+                use cap_std::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                let _ = meta;
+                true
+            }
+        }
+    }
+}
+
+/// Opens a file that a note links to with the system's application for it.
+#[tauri::command]
+async fn open_asset(
+    app: AppHandle,
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    path: String,
+    target: String,
+) -> Result<()> {
+    let vault = state.vault(session_id)?;
+    task(move || {
+        files::validate_note(&path)?;
+        let relative = markdown::relative_target(&path, &target)?;
+        if files::markdown_name(&relative) {
+            return Err(Error::new("path", "这是一篇笔记，请在 Nolora 中打开"));
+        }
+        let parent = files::dir_at(&vault.root, files::parent_path(&relative))?;
+        let meta = files::normal_metadata(&parent, files::basename(&relative))?;
+        let absolute = files::checked_absolute(&vault.root_path, &relative)?;
+        // A link in a note may have come from anywhere. A program or script is shown in the
+        // file manager, never started on the strength of a click in a note.
+        if runnable(&relative, &meta) {
+            return app
+                .opener()
+                .reveal_item_in_dir(absolute)
+                .map_err(|_| Error::new("reveal", "无法在文件管理器中显示"));
+        }
+        app.opener()
+            .open_path(absolute.to_string_lossy(), None::<&str>)
+            .map_err(|_| Error::new("open", "没有可以打开这个文件的应用"))
+    })
+    .await
+}
+
+const SECRET_KEY_LIMIT: usize = 40;
+
+fn secret_entry(app: &AppHandle, key: &str) -> Result<keyring::Entry> {
+    let valid = (1..=SECRET_KEY_LIMIT).contains(&key.len())
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    if !valid {
+        return Err(Error::new("key", "密钥名称无效"));
+    }
+    keyring::Entry::new(&app.config().identifier, key).map_err(keychain_error)
+}
+
+fn keychain_error(_: keyring::Error) -> Error {
+    Error::new("keychain", "系统钥匙串不可用")
+}
+
+#[tauri::command]
+async fn load_secret(app: AppHandle, key: String) -> Result<Option<String>> {
+    task(move || match secret_entry(&app, &key)?.get_password() {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(keychain_error(error)),
+    })
+    .await
+}
+
+/// Stores `value` under `key` in the system's credential store; no value deletes the entry.
+#[tauri::command]
+async fn store_secret(app: AppHandle, key: String, value: Option<String>) -> Result<()> {
+    task(move || {
+        let entry = secret_entry(&app, &key)?;
+        let result = match &value {
+            Some(value) => entry.set_password(value),
+            None => entry.delete_credential(),
+        };
+        match result {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(keychain_error(error)),
+        }
     })
     .await
 }
@@ -997,10 +1507,12 @@ async fn backup_vault(
     app: AppHandle,
     state: State<'_, Arc<Host>>,
     session_id: Uuid,
+    stamp: Option<String>,
 ) -> Result<Option<backup::BackupResult>> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let default_name = format!("{}-backup-{}.zip", vault.info().name, today_ymd());
+        let date = backup_date(stamp);
+        let default_name = format!("{}-backup-{date}.zip", vault.info().name);
         let Some(target) = app
             .dialog()
             .file()
@@ -1019,20 +1531,114 @@ async fn backup_vault(
     .await
 }
 
+// The window sends its local date; the host has no time zone database of its own.
+fn backup_date(stamp: Option<String>) -> String {
+    stamp
+        .filter(|text| text.len() == 8 && text.bytes().all(|byte| byte.is_ascii_digit()))
+        .unwrap_or_else(today_ymd)
+}
+
 #[tauri::command]
-async fn save_export_file(
+async fn pick_backup_dir(app: AppHandle) -> Result<Option<String>> {
+    task(move || {
+        let Some(folder) = app
+            .dialog()
+            .file()
+            .set_title("选择自动备份的文件夹")
+            .blocking_pick_folder()
+        else {
+            return Ok(None);
+        };
+        let path = folder
+            .into_path()
+            .map_err(|_| Error::new("path", "请选择本地文件夹"))?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await
+}
+
+/// Writes a backup into `dir` without a dialog and keeps this library's newest `keep` there.
+#[tauri::command]
+async fn backup_vault_to(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    dir: String,
+    stamp: Option<String>,
+    keep: u32,
+) -> Result<backup::BackupResult> {
+    let vault = state.vault(session_id)?;
+    task(move || backup::backup_to(&vault, Path::new(&dir), &backup_date(stamp), keep)).await
+}
+
+/// Asks for a backup and unpacks it into a new folder beside it. Opening that folder as a
+/// library is left to the user.
+#[tauri::command]
+async fn restore_backup(app: AppHandle, state: State<'_, Arc<Host>>) -> Result<Option<backup::Restored>> {
+    let host = state.inner().clone();
+    task(move || {
+        let Some(file) = app
+            .dialog()
+            .file()
+            .set_title("选择要恢复的备份")
+            .add_filter("ZIP 压缩包", &["zip"])
+            .blocking_pick_file()
+        else {
+            return Ok(None);
+        };
+        let archive = file
+            .into_path()
+            .map_err(|_| Error::new("path", "请选择本地的备份文件"))?;
+        let restored = backup::restore_zip(&archive)?;
+        host.restored
+            .lock()
+            .unwrap()
+            .insert(PathBuf::from(&restored.path));
+        Ok(Some(restored))
+    })
+    .await
+}
+
+/// Opens a folder that `restore_backup` just created, so the user does not have to find it again.
+#[tauri::command]
+async fn open_restored(
     app: AppHandle,
+    state: State<'_, Arc<Host>>,
+    path: String,
+) -> Result<Workspace> {
+    let host = state.inner().clone();
+    task(move || {
+        let path = PathBuf::from(path);
+        if !host.restored.lock().unwrap().contains(&path) {
+            return Err(Error::new("path", "只能直接打开刚恢复的文件夹"));
+        }
+        host.activate(&app, open_directory(path)?, None)
+    })
+    .await
+}
+
+const EXPORT_LIMIT: usize = 512 * 1024 * 1024;
+
+#[derive(Serialize)]
+struct ExportTarget {
+    token: Uuid,
+    path: String,
+}
+
+/// Asks where an export should go before any of it is rendered.
+#[tauri::command]
+async fn pick_export_target(
+    app: AppHandle,
+    state: State<'_, Arc<Host>>,
     default_name: String,
     extension: String,
     filter_name: String,
-    bytes_base64: String,
-) -> Result<Option<String>> {
+) -> Result<Option<ExportTarget>> {
+    let host = state.inner().clone();
     task(move || {
-        let bytes = decode_base64_payload(&bytes_base64, 64 * 1024 * 1024)?;
         let Some(target) = app
             .dialog()
             .file()
-            .set_title("导出笔记")
+            .set_title("导出")
             .set_file_name(default_name)
             .add_filter(&filter_name, &[extension.as_str()])
             .blocking_save_file()
@@ -1042,25 +1648,89 @@ async fn save_export_file(
         let dest = target
             .into_path()
             .map_err(|_| Error::new("path", "请选择本地保存位置"))?;
+        let token = Uuid::new_v4();
+        let mut exports = host.exports.lock().unwrap();
+        if exports.len() >= 64 {
+            exports.clear();
+        }
+        exports.insert(token, dest.clone());
+        Ok(Some(ExportTarget {
+            token,
+            path: dest.to_string_lossy().into_owned(),
+        }))
+    })
+    .await
+}
+
+fn export_path(host: &Host, token: &str) -> Result<PathBuf> {
+    Uuid::parse_str(token)
+        .ok()
+        .and_then(|token| host.exports.lock().unwrap().get(&token).cloned())
+        .ok_or_else(|| Error::new("path", "导出位置已失效，请重新导出"))
+}
+
+/// Writes an export to the destination picked earlier. The window cannot name a path itself.
+#[tauri::command]
+async fn write_export_file(
+    state: State<'_, Arc<Host>>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String> {
+    let dest = export_path(state.inner(), &header_text(&request, "x-export-token")?)?;
+    let bytes = match raw_body(&request, EXPORT_LIMIT) {
+        Err(error) if error.code == "size" => {
+            return Err(Error::new("size", "导出的文件超过 512 MB，请拆分后再导出"))
+        }
+        other => other?,
+    };
+    task(move || {
         let parent = dest
             .parent()
             .ok_or_else(|| Error::new("path", "保存路径无效"))?;
         fs::create_dir_all(parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         temp.write_all(&bytes)?;
+        // Temporary files are private by default; an export is meant to be shared.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            temp.as_file()
+                .set_permissions(fs::Permissions::from_mode(0o644))?;
+        }
         temp.as_file().sync_all()?;
         temp.persist(&dest).map_err(|error| error.error)?;
         files::sync_dir(&files::root_handle(parent)?)?;
-        Ok(Some(dest.to_string_lossy().into_owned()))
+        Ok(dest.to_string_lossy().into_owned())
     })
     .await
 }
 
 #[tauri::command]
-async fn clean_orphan_images(state: State<'_, Arc<Host>>, session_id: Uuid) -> Result<u32> {
+async fn reveal_export(app: AppHandle, state: State<'_, Arc<Host>>, token: String) -> Result<()> {
+    let dest = export_path(state.inner(), &token)?;
+    task(move || {
+        fs::metadata(&dest)?;
+        app.opener()
+            .reveal_item_in_dir(dest)
+            .map_err(|_| Error::new("reveal", "无法在文件管理器中显示"))
+    })
+    .await
+}
+
+#[tauri::command]
+async fn orphan_images(state: State<'_, Arc<Host>>, session_id: Uuid) -> Result<Vec<String>> {
+    let vault = state.vault(session_id)?;
+    task(move || backup::list_orphan_images(&vault)).await
+}
+
+#[tauri::command]
+async fn clean_orphan_images(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    paths: Vec<String>,
+) -> Result<u32> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let removed = backup::clean_orphan_images(&vault)?;
+        let removed = backup::clean_orphan_images(&vault, &paths)?;
         if removed > 0 {
             vault.refresh();
         }
@@ -1181,10 +1851,57 @@ fn drag_titlebar(window: tauri::WebviewWindow) -> Result<()> {
     result.map_err(|error| Error::new("window", error.to_string()))
 }
 
+const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
+    tauri_plugin_window_state::StateFlags::SIZE
+        .union(tauri_plugin_window_state::StateFlags::POSITION)
+        .union(tauri_plugin_window_state::StateFlags::MAXIMIZED);
+
 #[tauri::command]
 fn finish_close(app: AppHandle, state: State<'_, Arc<Host>>) {
+    use tauri_plugin_window_state::AppHandleExt;
     state.closing.store(true, Ordering::Release);
+    // The plugin also saves when the app exits; saving here does not rely on that.
+    let _ = app.save_window_state(WINDOW_STATE);
     app.exit(0);
+}
+
+#[tauri::command]
+fn ack_close(state: State<'_, Arc<Host>>) {
+    state.close_guard.ack();
+}
+
+/// Asks the window to save and close. A window that cannot answer must not hold the app open
+/// for good, so after a few seconds of silence the user is offered a forced quit.
+fn request_close(app: &AppHandle) {
+    let host = app.state::<Arc<Host>>().inner().clone();
+    // Arm the guard before emitting so an instant ack_close cannot be cleared afterwards.
+    let start_watch = host.close_guard.begin();
+    let _ = app.emit_to("main", "request-close", ());
+    if !start_watch {
+        return;
+    }
+    let app = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(4));
+        if host.close_guard.is_silent(host.closing.load(Ordering::Acquire)) {
+            use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+            let quit = app
+                .dialog()
+                .message("界面没有响应，最近的编辑可能还没有保存。仍要退出吗？")
+                .title("退出 Nolora")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancelCustom(
+                    "仍要退出".to_owned(),
+                    "继续等待".to_owned(),
+                ))
+                .blocking_show();
+            if quit {
+                host.closing.store(true, Ordering::Release);
+                app.exit(0);
+            }
+        }
+        host.close_guard.end_watch();
+    });
 }
 
 fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
@@ -1213,8 +1930,12 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
             authors: bundle.publisher.clone().map(|publisher| vec![publisher]),
             ..Default::default()
         };
+        // The items with ids from MENU_ACTIONS carry no accelerators: the window handles those
+        // keys itself, and a menu shortcut would take them before a nested editor sees them.
         let application = SubmenuBuilder::new(app, &package.name)
             .about_with_text(format!("关于 {}", package.name), Some(about))
+            .separator()
+            .text("settings", "设置…")
             .separator()
             .services_with_text("服务")
             .separator()
@@ -1224,7 +1945,20 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
             .item(&quit)
             .build()?;
         let file = SubmenuBuilder::new(app, "文件")
-            .close_window_with_text("关闭窗口")
+            .text("new-note", "新建笔记")
+            .text("daily-note", "今日笔记")
+            .text("open-vault", "打开笔记库…")
+            .separator()
+            .text("save", "保存")
+            .separator()
+            .text("export-pdf", "导出为 PDF…")
+            .text("export-html", "导出为 HTML…")
+            .text("history", "历史版本…")
+            .separator()
+            // No accelerators: ⌘W closes a tab in the webview, and a menu key would take it first.
+            .text("close-tab", "关闭标签页")
+            .text("reopen-tab", "重新打开关闭的标签页")
+            .text("close-window", "关闭窗口")
             .build()?;
         let edit = SubmenuBuilder::new(app, "编辑")
             .undo_with_text("撤销")
@@ -1234,18 +1968,31 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
             .copy_with_text("拷贝")
             .paste_with_text("粘贴")
             .select_all_with_text("全选")
+            .separator()
+            .text("find", "在笔记中查找")
+            .text("search", "搜索笔记")
             .build()?;
         let view = SubmenuBuilder::new(app, "显示")
+            .text("toggle-sidebar", "切换侧栏")
+            .text("toggle-source", "切换 Markdown 源码")
+            .text("read-mode", "阅读模式")
+            .text("outline", "大纲")
+            .text("focus-mode", "专注模式")
+            .separator()
             .fullscreen_with_text("切换全屏幕")
+            .build()?;
+        let go = SubmenuBuilder::new(app, "前往")
+            .text("back", "后退")
+            .text("forward", "前进")
             .build()?;
         let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "窗口")
             .minimize_with_text("最小化")
             .maximize_with_text("缩放")
             .separator()
-            .close_window_with_text("关闭窗口")
+            .text("close-window", "关闭窗口")
             .build()?;
         let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, "帮助").build()?;
-        Menu::with_items(app, &[&application, &file, &edit, &view, &window, &help])
+        Menu::with_items(app, &[&application, &file, &edit, &view, &go, &window, &help])
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -1261,20 +2008,49 @@ fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     }
 }
 
+/// Menu items that only tell the window what was chosen, as a `menu-action` event.
+const MENU_ACTIONS: [&str; 19] = [
+    "settings", "new-note", "daily-note", "open-vault", "save", "export-pdf", "export-html",
+    "find", "search", "toggle-sidebar", "toggle-source", "read-mode", "outline", "focus-mode",
+    "back", "forward", "close-tab", "reopen-tab", "history",
+];
+
 pub fn run() {
     let app = tauri::Builder::default()
+        // Registered first: a second launch hands over to the running app here and exits.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.unminimize();
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }))
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(WINDOW_STATE)
+                .build(),
+        )
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .menu(app_menu)
-        .on_menu_event(|app, event| {
-            if event.id().as_ref() == "nolora-quit" {
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "nolora-quit" => {
                 if app.state::<Arc<Host>>().active.lock().unwrap().is_some() {
-                    let _ = app.emit_to("main", "request-close", ());
+                    request_close(app);
                 } else {
                     app.exit(0);
                 }
             }
+            "close-window" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.close();
+                }
+            }
+            id if MENU_ACTIONS.contains(&id) => {
+                let _ = app.emit_to("main", "menu-action", id);
+            }
+            _ => (),
         })
         .setup(|app| {
             let data = app.path().app_data_dir()?;
@@ -1285,6 +2061,9 @@ pub fn run() {
                 active: Mutex::new(None),
                 switching: Mutex::new(()),
                 closing: AtomicBool::new(false),
+                exports: Mutex::new(HashMap::new()),
+                restored: Mutex::new(HashSet::new()),
+                close_guard: CloseGuard::default(),
             }));
             Ok(())
         })
@@ -1293,7 +2072,7 @@ pub fn run() {
                 let host = window.state::<Arc<Host>>();
                 if !host.closing.load(Ordering::Acquire) && host.active.lock().unwrap().is_some() {
                     api.prevent_close();
-                    let _ = window.emit("request-close", ());
+                    request_close(window.app_handle());
                 }
             }
         })
@@ -1309,12 +2088,15 @@ pub fn run() {
             disk_revision,
             checkpoint_draft,
             save_doc,
+            list_versions,
+            read_version,
             confirm_save,
             list_drafts,
             resolve_draft,
             create_folder,
             change_folder,
             rename_doc,
+            move_doc,
             trash_doc,
             toggle_favorite,
             start_search,
@@ -1322,14 +2104,27 @@ pub fn run() {
             cancel_search,
             render_preview,
             resolve_asset,
+            asset_version,
             pick_block_image,
             pick_local_image,
             save_image_asset,
+            save_file_asset,
+            open_asset,
+            load_secret,
+            store_secret,
             http_upload,
+            fetch_remote_image,
             picgo_upload_temp,
             vault_stats,
             backup_vault,
-            save_export_file,
+            pick_backup_dir,
+            backup_vault_to,
+            restore_backup,
+            open_restored,
+            pick_export_target,
+            write_export_file,
+            reveal_export,
+            orphan_images,
             clean_orphan_images,
             resolve_link,
             open_external,
@@ -1337,6 +2132,7 @@ pub fn run() {
             reveal_folder,
             drag_titlebar,
             finish_close,
+            ack_close,
         ])
         .build(tauri::generate_context!())
         .expect("start Nolora desktop");
@@ -1345,8 +2141,34 @@ pub fn run() {
             let state = app.state::<Arc<Host>>();
             if !state.closing.load(Ordering::Acquire) && state.active.lock().unwrap().is_some() {
                 api.prevent_exit();
-                let _ = app.emit_to("main", "request-close", ());
+                request_close(app);
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CloseGuard;
+
+    #[test]
+    fn close_guard_ignores_repeated_requests_after_ack() {
+        let guard = CloseGuard::default();
+
+        // First close starts the watch and clears `heard`.
+        assert!(guard.begin());
+        assert!(guard.is_silent(false));
+
+        // Window acknowledges; a second close press before slow save finishes must NOT clear `heard`.
+        guard.ack();
+        assert!(!guard.begin());
+        assert!(!guard.is_silent(false));
+        guard.end_watch();
+
+        // Once the watch window ends, a later close request starts a fresh wait.
+        assert!(guard.begin());
+        assert!(guard.is_silent(false));
+        assert!(!guard.is_silent(true));
+        guard.end_watch();
+    }
 }

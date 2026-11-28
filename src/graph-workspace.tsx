@@ -1,34 +1,40 @@
 import {
-  memo, useCallback, useEffect, useMemo, useRef, useState,
-  type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type RefObject,
+  memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
+  type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type RefObject,
 } from 'react';
 import {
-  Background, BackgroundVariant, ConnectionLineType, ConnectionMode, ReactFlow, ReactFlowProvider, SelectionMode, ViewportPortal,
-  getViewportForBounds, useReactFlow, useStore, useStoreApi, type Connection, type FinalConnectionState, type NodeChange,
+  Background, BackgroundVariant, ConnectionLineType, ConnectionMode, MiniMap, ReactFlow, ReactFlowProvider, SelectionMode,
+  ViewportPortal, getViewportForBounds, useReactFlow, useStore, useStoreApi, type Connection, type FinalConnectionState,
+  type NodeChange,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import {
   AlignCenterHorizontal, AlignCenterVertical, AlignEndHorizontal, AlignEndVertical, AlignHorizontalDistributeCenter,
   AlignStartHorizontal, AlignStartVertical, AlignVerticalDistributeCenter, ArrowDownToLine, ArrowLeft, ArrowUpToLine,
-  BetweenHorizontalEnd, Check, ChevronDown, ChevronUp, Clipboard, Copy, CopyPlus, Download, FileText, FoldHorizontal,
-  FoldVertical, GitBranchPlus, Grid2X2, Hand, ImagePlus, IndentDecrease, Link2, ListTree, Maximize, Minus, MousePointer2,
-  Network, Pencil, Plus, Redo2, Scissors, Search, StickyNote, Trash2, Type, Undo2, UnfoldHorizontal, Waypoints, X, Zap,
-  ZoomIn, ZoomOut,
+  BetweenHorizontalEnd, Check, ChevronDown, ChevronUp, Clipboard, Copy, CopyPlus, Download, Eraser, FileText, FoldHorizontal,
+  FoldVertical, GitBranchPlus, Grid2X2, Group, Hand, ImagePlus, IndentDecrease, Link2, ListTree, Lock, LockOpen,
+  Map as MapIcon, Maximize, Minus, MousePointer2, Network, Pencil, Plus, Redo2, Scissors, Search, StickyNote, Trash2, Type,
+  Undo2, UnfoldHorizontal, Ungroup, Waypoints, X, Zap, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import type { BlockImages } from './block-workspace';
 import { desktop, mac, modifier } from './desktop';
 import { prefersReducedMotion, usePresence } from './motion';
-import { downloadPng, exportFileName, renderGraphPng } from './graph-export';
+import { exportFileName, renderGraphPng, type GraphPngInfo } from './graph-export';
 import {
   direction, edgeGeometry, graphBounds, nodeCenter, nodePort, nodeRect, opposite, portVector, resolveEnd, type Rect,
 } from './graph-geometry';
+import { inkHit, strokeGap, strokePath, strokeSamples, thinStroke } from './graph-ink';
 import {
-  CanvasState, edgeTypes, freeHandle, MindDecorations, modelHandles, nodeTypes, resizeNode, sceneObstacles,
+  CanvasState, createCanvasStore, edgeTypes, freeHandle, MindDecorations, modelHandles, nodeTypes, resizeNode, sceneObstacles,
   type CanvasEdge, type CanvasNode, type LabelActions,
 } from './graph-objects';
-import { MindOutline } from './graph-outline';
-import { CanvasToolbar, NotePicker, QuickShapes } from './graph-tools';
+import { MindOutline, type OutlineActions } from './graph-outline';
+import {
+  edgeCrosses, edgeRect, groupIndex, groupOf, groupsOf, isFreeLine, isLocked, moveElements, shiftEdge, shiftEdges, withGroups,
+  withMarks,
+} from './graph-selection';
+import { CanvasToolbar, NotePicker, PenPicker, QuickShapes, type PenStyle } from './graph-tools';
 import { CanvasShortcuts, canvasKeys, shapeKeys, topicKeys } from './graph-shortcuts';
 import { ShapeArt, ShapePicker } from './graph-shape-picker';
 import { isGraphShape, type GraphShape } from './graph-shapes';
@@ -39,7 +45,8 @@ import {
 } from './mind-map';
 import {
   blockName, blockSource, graphEdgeId, nodeShapeName, nodeSize, ports, readBlockSource, stickyNoteColor, stickyNoteSize,
-  type GraphBlock, type GraphEdge, type GraphNode, type MindLayout, type MindTopic, type Point, type Port, type Size,
+  type GraphBlock, type GraphEdge, type GraphNode, type LineStyle, type MindLayout, type MindTopic, type Point, type Port,
+  type Size,
 } from './note-blocks';
 import { IconButton, Menu, MenuContent, MenuItem } from './ui';
 
@@ -52,12 +59,13 @@ const canvasTools = {
   connect: { icon: Waypoints, shortcut: canvasKeys.connect, name: '连线' },
   line: { icon: Minus, shortcut: canvasKeys.line, name: '直线' },
   pen: { icon: Pencil, shortcut: canvasKeys.pen, name: '画笔' },
+  eraser: { icon: Eraser, shortcut: canvasKeys.eraser, name: '橡皮擦' },
   note: { icon: StickyNote, shortcut: canvasKeys.note, name: '便签' },
   text: { icon: Type, shortcut: canvasKeys.text, name: '文字' },
   mindmap: { icon: Network, shortcut: canvasKeys.mindmap, name: '思维导图' },
 };
 type Tool = keyof typeof canvasTools | GraphShape;
-const boardTools = ['note', 'text', 'pen', 'connect', 'mindmap'] as const;
+const boardTools = ['note', 'text', 'pen', 'eraser', 'connect', 'mindmap'] as const;
 const flowTools = ['connect'] as const;
 const isShapeTool = (tool: Tool): tool is ShapeTool => isGraphShape(tool) || tool === 'note' || tool === 'text' || tool === 'mindmap';
 const isLineTool = (tool: Tool) => tool === 'line' || tool === 'connect';
@@ -65,22 +73,54 @@ const isLineTool = (tool: Tool) => tool === 'line' || tool === 'connect';
 const zoomLevel = (state: { transform: [number, number, number] }) => Math.round(state.transform[2] * 100);
 const viewportDuration = (fit = false) => matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : fit ? 240 : 160;
 
-function CanvasZoom({ fit, zoomIn, zoomOut, reset, kind, help, onHelp, selection, onExport, onExportMarkdown }: {
+const penKey = 'nolora.canvas.pen';
+
+/** The pen last used in this session. Anything unreadable falls back to the default stroke. */
+function rememberedPen(): PenStyle {
+  try {
+    const saved: unknown = JSON.parse(sessionStorage.getItem(penKey) ?? 'null');
+    if (typeof saved !== 'object' || saved === null) return {};
+    const { stroke, weight } = saved as Record<string, unknown>;
+    return {
+      ...(typeof stroke === 'string' && /^#[\da-f]{6}$/i.test(stroke) ? { stroke } : undefined),
+      ...(typeof weight === 'number' && weight > 0 && weight <= 12 ? { weight } : undefined),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function minimapColor(node: CanvasNode) {
+  if (node.type !== 'diagram') return 'transparent';
+  const { shape, style, topicView } = node.data.node;
+  if (shape === 'ink') return 'var(--canvas-minimap-ink)';
+  if (topicView) return topicView.color;
+  if (style?.fill && style.fill !== 'transparent') return style.fill;
+  return shape === 'note' ? stickyNoteColor : 'var(--canvas-minimap-node)';
+}
+
+function CanvasZoom({ fit, zoomIn, zoomOut, reset, kind, help, onHelp, selection, minimap, onMinimap, busy, onExport, onExportMarkdown }: {
   fit(): void; zoomIn(): void; zoomOut(): void; reset(): void; kind: GraphBlock['kind'];
   help: boolean; onHelp(value: boolean): void; selection: number;
+  minimap: boolean; onMinimap(): void; busy: boolean;
   onExport(mode: 'download' | 'copy', scope: 'all' | 'selection'): void;
   onExportMarkdown?(mode: 'download' | 'copy'): void;
 }) {
   const zoom = useStore(zoomLevel);
   return <div className="canvas-dock canvas-zoom" role="group" aria-label="视图">
+    <IconButton label={minimap ? '隐藏小地图' : '显示小地图'} shortcut={canvasKeys.minimap} aria-pressed={minimap} onClick={onMinimap}>
+      <MapIcon size={16} />
+    </IconButton>
     <IconButton label="画布全览" shortcut={canvasKeys.fit} onClick={fit}><Maximize size={16} /></IconButton>
     <span className="canvas-separator" />
-    <IconButton label="缩小" shortcut="−" disabled={zoom <= 15} onClick={zoomOut}><Minus size={16} /></IconButton>
+    <IconButton label="缩小" shortcut={modifier + ' −'} disabled={zoom <= 15} onClick={zoomOut}><Minus size={16} /></IconButton>
     <button type="button" className="canvas-zoom-value" aria-label={'缩放 ' + zoom + '%，恢复 100%'} onClick={reset}>{zoom}%</button>
-    <IconButton label="放大" shortcut="+" disabled={zoom >= 250} onClick={zoomIn}><Plus size={16} /></IconButton>
+    <IconButton label="放大" shortcut={modifier + ' +'} disabled={zoom >= 250} onClick={zoomIn}><Plus size={16} /></IconButton>
     <span className="canvas-separator" />
     <Menu.Root>
-      <Menu.Trigger asChild><IconButton label="导出图片"><Download size={16} /></IconButton></Menu.Trigger>
+      <Menu.Trigger asChild>
+        <IconButton label={busy ? '正在导出图片…' : '导出图片'} disabled={busy}><Download size={16} /></IconButton>
+      </Menu.Trigger>
       <MenuContent align="end" side="top">
         <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download', 'all')}>下载为图片</MenuItem>
         <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy', 'all')}>复制图片到粘贴板</MenuItem>
@@ -100,44 +140,65 @@ function CanvasZoom({ fit, zoomIn, zoomOut, reset, kind, help, onHelp, selection
   </div>;
 }
 
-function InkLayer({ add }: { add(node: GraphNode): void }) {
+/**
+ * A surface over the whole canvas takes every wheel event, so scrolling never reaches React Flow: `moveView` pans and
+ * zooms the view from here instead, except while `busy` (a stroke is being drawn).
+ */
+function useSurfaceWheel(layer: RefObject<Element | null>, moveView: (event: WheelEvent) => void, busy: () => boolean) {
+  const latest = useRef({ moveView, busy });
+  latest.current = { moveView, busy };
+  useEffect(() => {
+    const element = layer.current;
+    if (!element) return;
+    const wheel = (event: Event) => {
+      event.preventDefault();
+      if (!latest.current.busy()) latest.current.moveView(event as WheelEvent);
+    };
+    element.addEventListener('wheel', wheel, { passive: false });
+    return () => element.removeEventListener('wheel', wheel);
+  }, [layer]);
+}
+
+function InkLayer({ add, moveView, pen }: { add(node: GraphNode): void; moveView(event: WheelEvent): void; pen: PenStyle }) {
   const flow = useReactFlow<CanvasNode, CanvasEdge>();
+  const layer = useRef<SVGSVGElement>(null);
   const livePath = useRef<SVGPathElement>(null);
-  const stroke = useRef<{ id: number; rect: DOMRect; points: Point[]; origin: Point; zoom: number } | null>(null);
+  const stroke = useRef<{ id: number; rect: DOMRect; points: Point[]; origin: Point; zoom: number; gap: number; pen: PenStyle } | null>(null);
   const frame = useRef(0);
   useEffect(() => () => cancelAnimationFrame(frame.current), []);
+  useSurfaceWheel(layer, moveView, () => !!stroke.current);
 
-  function path(points: Point[], left = 0, top = 0, scale = 1) {
-    const at = (x: number, y: number) =>
-      Math.round((x - left) * scale * 10) / 10 + ' ' + Math.round((y - top) * scale * 10) / 10;
-    let drawing = 'M' + at(points[0].x, points[0].y);
-    for (let i = 1; i < points.length - 1; i++) {
-      const a = points[i], b = points[i + 1];
-      drawing += ' Q' + at(a.x, a.y) + ' ' + at((a.x + b.x) / 2, (a.y + b.y) / 2);
+  function sample(drawing: NonNullable<typeof stroke.current>, x: number, y: number, gap: number) {
+    const next = { x: x - drawing.rect.left, y: y - drawing.rect.top };
+    const previous = drawing.points.at(-1)!;
+    if (Math.hypot(next.x - previous.x, next.y - previous.y) < gap) return;
+    drawing.points.push(next);
+    // A long stroke is never cut short: it is thinned and goes on at twice the spacing.
+    if (drawing.points.length >= strokeSamples) {
+      drawing.points = thinStroke(drawing.points);
+      drawing.gap *= 2;
     }
-    const last = points.at(-1)!;
-    return drawing + ' L' + at(last.x, last.y);
   }
 
   function move(event: ReactPointerEvent<SVGSVGElement>) {
     const drawing = stroke.current;
     if (!drawing || event.pointerId !== drawing.id) return;
-    const sample = event.nativeEvent.getCoalescedEvents?.();
-    for (const point of sample?.length ? sample : [event.nativeEvent]) {
-      const next = { x: point.clientX - drawing.rect.left, y: point.clientY - drawing.rect.top };
-      const previous = drawing.points.at(-1)!;
-      if (drawing.points.length < 1600 && Math.hypot(next.x - previous.x, next.y - previous.y) >= 1.6) drawing.points.push(next);
-    }
+    const coalesced = event.nativeEvent.getCoalescedEvents?.();
+    for (const point of coalesced?.length ? coalesced : [event.nativeEvent]) sample(drawing, point.clientX, point.clientY, drawing.gap);
     if (!frame.current) frame.current = requestAnimationFrame(() => {
       frame.current = 0;
-      livePath.current?.setAttribute('d', path(drawing.points));
+      if (stroke.current === drawing) livePath.current?.setAttribute('d', strokePath(drawing.points));
     });
   }
 
   function finish(event: ReactPointerEvent<SVGSVGElement>, cancelled: boolean) {
     const drawing = stroke.current;
     if (!drawing || event.pointerId !== drawing.id) return;
-    if (!cancelled) move(event);
+    if (!cancelled) {
+      move(event);
+      // The stroke ends where the pen was lifted, even when that is closer to the last sample than the spacing.
+      sample(drawing, event.clientX, event.clientY, .5);
+    }
     stroke.current = null;
     cancelAnimationFrame(frame.current);
     frame.current = 0;
@@ -145,30 +206,93 @@ function InkLayer({ add }: { add(node: GraphNode): void }) {
     if (cancelled) return;
     const points = drawing.points;
     if (points.length === 1) points.push({ x: points[0].x + 0.5, y: points[0].y });
-    const left = Math.min(...points.map(point => point.x)) - drawing.zoom * 4;
-    const top = Math.min(...points.map(point => point.y)) - drawing.zoom * 4;
-    const width = (Math.max(...points.map(point => point.x)) - left) / drawing.zoom + 4;
-    const height = (Math.max(...points.map(point => point.y)) - top) / drawing.zoom + 4;
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const point of points) {
+      minX = Math.min(minX, point.x); minY = Math.min(minY, point.y);
+      maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y);
+    }
+    const left = minX - drawing.zoom * 4, top = minY - drawing.zoom * 4;
+    const width = (maxX - left) / drawing.zoom + 4, height = (maxY - top) / drawing.zoom + 4;
+    const { stroke: color, weight } = drawing.pen;
     add({
       id: crypto.randomUUID(), shape: 'ink', label: '笔迹',
       x: drawing.origin.x + left / drawing.zoom, y: drawing.origin.y + top / drawing.zoom,
-      ink: { width, height, path: path(points, left, top, 1 / drawing.zoom) },
+      ink: { width, height, path: strokePath(points, left, top, 1 / drawing.zoom) },
+      // The default pen stores no style, exactly like strokes drawn before the pen could be configured.
+      ...(color || weight ? { style: { ...(color ? { stroke: color } : undefined), ...(weight ? { weight } : undefined) } } : undefined),
     });
   }
 
-  return <svg className="canvas-ink-layer" aria-label="画笔区域"
+  return <svg ref={layer} className="canvas-ink-layer" aria-label="画笔区域"
     onPointerDown={event => {
       if (event.button !== 0 || stroke.current) return;
-      const rect = event.currentTarget.getBoundingClientRect();
+      const rect = event.currentTarget.getBoundingClientRect(), zoom = flow.getZoom();
       stroke.current = {
         id: event.pointerId, rect, points: [{ x: event.clientX - rect.left, y: event.clientY - rect.top }],
-        origin: flow.screenToFlowPosition({ x: rect.left, y: rect.top }), zoom: flow.getZoom(),
+        origin: flow.screenToFlowPosition({ x: rect.left, y: rect.top }), zoom, gap: strokeGap, pen,
       };
+      // The preview is drawn in screen pixels; the stroke it becomes has its width in canvas units.
+      if (livePath.current) livePath.current.style.strokeWidth = String((pen.weight ?? 2.6) * zoom);
       event.currentTarget.setPointerCapture(event.pointerId);
     }} onPointerMove={move} onPointerUp={event => finish(event, false)}
     onPointerCancel={event => finish(event, true)} onLostPointerCapture={event => finish(event, true)}>
-    <path ref={livePath} />
+    <path ref={livePath} style={{ stroke: pen.stroke }} />
   </svg>;
+}
+
+/** Wipes whole pen strokes: every stroke the pointer crosses in one drag goes, as a single undo step. */
+function EraserLayer({ strokes, erase, moveView }: {
+  strokes(): GraphNode[]; erase(ids: string[]): void; moveView(event: WheelEvent): void;
+}) {
+  const flow = useReactFlow<CanvasNode, CanvasEdge>();
+  const layer = useRef<HTMLDivElement>(null);
+  const wipe = useRef<{ id: number; last: Point; strokes: GraphNode[]; hit: Map<string, HTMLElement | null> } | null>(null);
+  useSurfaceWheel(layer, moveView, () => !!wipe.current);
+
+  function clear(hit: Map<string, HTMLElement | null>) {
+    for (const host of hit.values()) if (host) delete host.dataset.erasing;
+  }
+  useEffect(() => () => { if (wipe.current) clear(wipe.current.hit); }, []);
+
+  function sweep(event: ReactPointerEvent<HTMLDivElement>) {
+    const drag = wipe.current;
+    if (!drag || event.pointerId !== drag.id) return;
+    const reach = 9 / flow.getZoom();
+    const from = flow.screenToFlowPosition(drag.last), to = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
+    drag.last = { x: event.clientX, y: event.clientY };
+    // A fast pointer skips pixels: test along the way it came, not only where it is now.
+    const steps = Math.min(48, Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / reach)));
+    for (const stroke of drag.strokes) {
+      if (drag.hit.has(stroke.id)) continue;
+      const near = reach + (stroke.style?.weight ?? 2.6) / 2;
+      for (let step = 0; step <= steps; step++) {
+        if (!inkHit(stroke, { x: from.x + (to.x - from.x) * step / steps, y: from.y + (to.y - from.y) * step / steps }, near)) continue;
+        // Faded straight on the element: the stroke is still part of the document until the pointer is released.
+        const host = layer.current?.parentElement?.querySelector<HTMLElement>('.react-flow__node[data-id="' + CSS.escape(stroke.id) + '"]') ?? null;
+        if (host) host.dataset.erasing = 'true';
+        drag.hit.set(stroke.id, host);
+        break;
+      }
+    }
+  }
+
+  function finish(event: ReactPointerEvent<HTMLDivElement>, cancelled: boolean) {
+    const drag = wipe.current;
+    if (!drag || event.pointerId !== drag.id) return;
+    if (!cancelled) sweep(event);
+    wipe.current = null;
+    clear(drag.hit);
+    if (!cancelled && drag.hit.size) erase([...drag.hit.keys()]);
+  }
+
+  return <div ref={layer} className="canvas-eraser-layer" aria-label="橡皮擦区域"
+    onPointerDown={event => {
+      if (event.button !== 0 || wipe.current) return;
+      wipe.current = { id: event.pointerId, last: { x: event.clientX, y: event.clientY }, strokes: strokes(), hit: new Map() };
+      event.currentTarget.setPointerCapture(event.pointerId);
+      sweep(event);
+    }} onPointerMove={sweep} onPointerUp={event => finish(event, false)}
+    onPointerCancel={event => finish(event, true)} onLostPointerCapture={event => finish(event, true)} />;
 }
 
 function placementBox(shape: ShapeTool, at: Point, from: Point | undefined, zoom: number, constrain = false) {
@@ -190,7 +314,16 @@ function placementBox(shape: ShapeTool, at: Point, from: Point | undefined, zoom
   } };
 }
 
-type Edit = { kind: 'node' | 'edge'; id: string; label: string };
+/** `shown` is text the field holds that is not the label yet (an IME is still composing it); the node is sized for it. */
+type Edit = { kind: 'node' | 'edge'; id: string; label: string; shown?: string };
+/** What ends up selected after a redraw; omitted means "keep the current selection". */
+type Picked = { node?: string; edge?: string; nodes?: Iterable<string>; edges?: Iterable<string> };
+type Chosen = { nodes: Set<string>; edges: Set<string> };
+/** Connectors that travel with a drag React Flow runs: it moves the nodes, the canvas moves these alongside. */
+type Carry = {
+  origin: Map<string, Point>; moved: Set<string>; picked: Set<string>; edges: Map<string, GraphEdge>;
+  delta: Point; shown: boolean;
+};
 type QuickLink = { edge: GraphEdge; point: Point; screen: Point };
 type ContextTarget = { point: Point; node?: string; edge?: string };
 type DropCandidate = {
@@ -301,36 +434,55 @@ function SnapGuides({ path }: { path: RefObject<SVGPathElement | null> }) {
   </ViewportPortal>;
 }
 
-type Frame = { x: number; y: number; width: number; height: number; nodes: number; dragging: boolean };
+/** `items` counts what can be arranged: shapes and free-standing lines. `locked` means every selected item is. */
+type Frame = {
+  x: number; y: number; width: number; height: number; items: number; dragging: boolean; grouped: boolean; locked: boolean;
+};
 const sameFrame = (a: Frame | null, b: Frame | null) => a === b || (!!a && !!b && a.x === b.x && a.y === b.y
-  && a.width === b.width && a.height === b.height && a.nodes === b.nodes && a.dragging === b.dragging);
+  && a.width === b.width && a.height === b.height && a.items === b.items && a.dragging === b.dragging
+  && a.grouped === b.grouped && a.locked === b.locked);
 
-/** One bounding box for a multi-selection, with align and distribute actions. */
-function SelectionFrame({ arrange, tools, onExport }: { arrange(mode: Arrange): void; tools: boolean; onExport(mode: 'download' | 'copy'): void }) {
+/** One bounding box for a multi-selection, with align, distribute, group and lock actions. */
+function SelectionFrame({ arrange, tools, onExport, onGroup, onUngroup, onLock }: {
+  arrange(mode: Arrange): void; tools: boolean; onExport(mode: 'download' | 'copy'): void;
+  onGroup(): void; onUngroup(): void; onLock(lock: boolean): void;
+}) {
   const store = useStoreApi<CanvasNode, CanvasEdge>();
   const frame = useStore(state => {
-    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, nodes = 0, count = 0, dragging = false;
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity, items = 0, count = 0, dragging = false;
+    let grouped = false, locked = true;
     const include = (rect: Rect) => {
       left = Math.min(left, rect.x); top = Math.min(top, rect.y);
       right = Math.max(right, rect.x + rect.width); bottom = Math.max(bottom, rect.y + rect.height);
     };
     for (const node of state.nodes) {
       if (!node.selected || node.type !== 'diagram') continue;
+      const shown = (node as CanvasNode).data.node;
       const at = state.nodeLookup.get(node.id)?.internals.positionAbsolute ?? node.position;
-      include(nodeRect({ ...(node as CanvasNode).data.node, x: at.x, y: at.y }));
-      nodes++;
+      include(nodeRect({ ...shown, x: at.x, y: at.y }));
+      items++;
       count++;
       dragging ||= !!node.dragging;
+      grouped ||= !!groupOf(shown);
+      locked &&= isLocked(shown);
     }
     for (const edge of state.edges) {
       if (!edge.selected) continue;
       count++;
+      let free = 0;
       for (const end of [edge.source, edge.target]) {
         const internal = state.nodeLookup.get(end);
-        if (internal?.type === 'edge-anchor') include({ ...internal.internals.positionAbsolute, width: 1, height: 1 });
+        if (internal?.type !== 'edge-anchor') continue;
+        include({ ...internal.internals.positionAbsolute, width: 1, height: 1 });
+        free++;
       }
+      if (free === 2) items++;
+      const shown = (edge as CanvasEdge).data?.edge;
+      grouped ||= !!shown && !!groupOf(shown);
+      locked &&= !!shown && isLocked(shown);
     }
-    return count > 1 && Number.isFinite(left) ? { x: left, y: top, width: right - left, height: bottom - top, nodes, dragging } : null;
+    return count > 1 && Number.isFinite(left)
+      ? { x: left, y: top, width: right - left, height: bottom - top, items, dragging, grouped, locked } : null;
   }, sameFrame);
   const [x, y, zoom] = useStore(state => state.transform);
   if (!frame) return null;
@@ -339,22 +491,29 @@ function SelectionFrame({ arrange, tools, onExport }: { arrange(mode: Arrange): 
     <div className="canvas-selection-frame" aria-hidden="true" style={{
       left: frame.x * zoom + x - pad, top: frame.y * zoom + y - pad, width: frame.width * zoom + pad * 2, height: frame.height * zoom + pad * 2,
     }} />
-    {tools && frame.nodes > 1 && !frame.dragging && <CanvasToolbar rect={frame} label="对齐与分布" className="is-multi"
+    {tools && frame.items > 1 && !frame.dragging && <CanvasToolbar rect={frame} label="对齐、分布与组合" className="is-multi"
       reserve={{ top: pad + 2, bottom: pad + 2, side: pad + 2 }}
       avoid={near => {
         const state = store.getState();
         return sceneObstacles(state, new Set(state.nodes.filter(node => node.selected).map(node => node.id)), near);
       }}>
-      <IconButton label="左对齐" onClick={() => arrange('left')}><AlignStartVertical size={16} /></IconButton>
-      <IconButton label="水平居中" onClick={() => arrange('center')}><AlignCenterVertical size={16} /></IconButton>
-      <IconButton label="右对齐" onClick={() => arrange('right')}><AlignEndVertical size={16} /></IconButton>
+      <IconButton label="左对齐" disabled={frame.locked} onClick={() => arrange('left')}><AlignStartVertical size={16} /></IconButton>
+      <IconButton label="水平居中" disabled={frame.locked} onClick={() => arrange('center')}><AlignCenterVertical size={16} /></IconButton>
+      <IconButton label="右对齐" disabled={frame.locked} onClick={() => arrange('right')}><AlignEndVertical size={16} /></IconButton>
       <span className="canvas-separator" />
-      <IconButton label="顶部对齐" onClick={() => arrange('top')}><AlignStartHorizontal size={16} /></IconButton>
-      <IconButton label="垂直居中" onClick={() => arrange('middle')}><AlignCenterHorizontal size={16} /></IconButton>
-      <IconButton label="底部对齐" onClick={() => arrange('bottom')}><AlignEndHorizontal size={16} /></IconButton>
+      <IconButton label="顶部对齐" disabled={frame.locked} onClick={() => arrange('top')}><AlignStartHorizontal size={16} /></IconButton>
+      <IconButton label="垂直居中" disabled={frame.locked} onClick={() => arrange('middle')}><AlignCenterHorizontal size={16} /></IconButton>
+      <IconButton label="底部对齐" disabled={frame.locked} onClick={() => arrange('bottom')}><AlignEndHorizontal size={16} /></IconButton>
       <span className="canvas-separator" />
-      <IconButton label="水平等距分布" disabled={frame.nodes < 3} onClick={() => arrange('spreadX')}><AlignHorizontalDistributeCenter size={16} /></IconButton>
-      <IconButton label="垂直等距分布" disabled={frame.nodes < 3} onClick={() => arrange('spreadY')}><AlignVerticalDistributeCenter size={16} /></IconButton>
+      <IconButton label="水平等距分布" disabled={frame.locked || frame.items < 3} onClick={() => arrange('spreadX')}><AlignHorizontalDistributeCenter size={16} /></IconButton>
+      <IconButton label="垂直等距分布" disabled={frame.locked || frame.items < 3} onClick={() => arrange('spreadY')}><AlignVerticalDistributeCenter size={16} /></IconButton>
+      <span className="canvas-separator" />
+      {frame.grouped
+        ? <IconButton label="取消组合" shortcut={canvasKeys.ungroup} onClick={onUngroup}><Ungroup size={16} /></IconButton>
+        : <IconButton label="组合" shortcut={canvasKeys.group} onClick={onGroup}><Group size={16} /></IconButton>}
+      <IconButton label={frame.locked ? '解锁' : '锁定'} shortcut={canvasKeys.lock} onClick={() => onLock(!frame.locked)}>
+        {frame.locked ? <LockOpen size={16} /> : <Lock size={16} />}
+      </IconButton>
       <span className="canvas-separator" />
       <Menu.Root>
         <Menu.Trigger asChild><IconButton label="导出所选为图片"><Download size={16} /></IconButton></Menu.Trigger>
@@ -374,6 +533,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const board = initial.kind === 'board';
   const tools = mind ? [] : board ? boardTools : flowTools;
   const flow = useReactFlow<CanvasNode, CanvasEdge>();
+  const store = useStoreApi<CanvasNode, CanvasEdge>();
   const canvas = useRef<HTMLDivElement>(null);
   const ghost = useRef<HTMLDivElement>(null);
   const linePreview = useRef<SVGPathElement>(null);
@@ -392,8 +552,17 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const [selection, setSelection] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
-  const [picker, setPicker] = useState<'shapes' | 'notes' | null>(null);
+  const [picker, setPicker] = useState<'shapes' | 'notes' | 'pen' | null>(null);
   const [noteColor, setNoteColor] = useState(stickyNoteColor);
+  const [pen, setPen] = useState(rememberedPen);
+  const [minimap, setMinimap] = useState(() => localStorage.getItem('nolora.canvas.minimap') === 'on');
+  const [exporting, setExporting] = useState(false);
+  const exportBusy = useRef(false);
+  /** The group whose members are being edited one by one after a double-click; null when groups act as a whole. */
+  const entered = useRef<string | null>(null);
+  const carry = useRef<Carry | null>(null);
+  const draftFrame = useRef(0);
+  const marquee = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [space, setSpace] = useState(false);
@@ -413,13 +582,15 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const [quickCreate, setQuickCreate] = useState(() => localStorage.getItem('nolora.canvas.quick') !== 'off');
   const [feedback, setFeedback] = useState('');
   const [feedbackText, setFeedbackText] = useState('');
+  const [uploads, setUploads] = useState(0);
+  const [hasTopics, setHasTopics] = useState(() => mind || initial.nodes.some(node => !!node.topic));
   const cullNodes = useStore(state => state.nodes.length > 100);
   const noteAppearance = { size: stickyNoteSize, style: { fill: noteColor } };
   const [sole, setSole] = useState<string | null>(null);
   const [summary, setSummary] = useState(() => summarize(initial));
   const [outline, setOutline] = useState(false);
   const outlinePresence = usePresence(outline && mind, 170);
-  const feedbackPresence = usePresence(!!feedback, 140);
+  const feedbackPresence = usePresence(!!feedback || uploads > 0 || exporting, 140);
   const outlineOpen = useRef(false);
   outlineOpen.current = outline;
   const [outlineFocus, setOutlineFocus] = useState<string | null>(null);
@@ -427,8 +598,13 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const relatingRef = useRef<string | null>(null);
   relatingRef.current = relatingFrom;
   const [mindSearchOpen, setMindSearchOpen] = useState(false);
+  // `mindQuery` is what the search field shows, pinyin still being composed included; `mindTerm` is what is searched.
   const [mindQuery, setMindQuery] = useState('');
+  const [mindTerm, setMindTerm] = useState('');
   const [mindMatchIndex, setMindMatchIndex] = useState(0);
+  const mindComposing = useRef(false);
+  /** Set when the term changed: the next Enter goes to the current match instead of past it. */
+  const mindFresh = useRef(true);
   const mindSearchInput = useRef<HTMLInputElement>(null);
   const [revision, setRevision] = useState(0);
   const guidePath = useRef<SVGPathElement>(null);
@@ -439,12 +615,18 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const topicFrame = useRef(0);
   const topicPending = useRef<{ point?: Point; position: Point } | null>(null);
   const layoutAnim = useRef(0);
+  const layoutTargets = useRef<Map<string, Point> | null>(null);
+  const pointerAt = useRef<Point | null>(null);
+  const pasteWait = useRef(0);
+  const pasteIgnoreUntil = useRef(0);
+  const pasteMemo = useRef<{ text: string; at: string; count: number } | null>(null);
+  const exitUntil = useRef(0);
   const freshNodes = useRef<Set<string>>(new Set());
   const freshTimer = useRef<number | undefined>(undefined);
   const measureHud = useRef<HTMLDivElement>(null);
   const exportRef = useRef<(mode: 'download' | 'copy', scope: 'all' | 'selection') => void>(() => {});
   const mindMatches = useMemo(() => {
-    const term = mindQuery.trim().toLowerCase();
+    const term = mindTerm.trim().toLowerCase();
     if (!term || !mind) return [];
     return graph.current.nodes
       .filter(node => isTopic(graph.current, node))
@@ -453,15 +635,17 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       .map(node => node.id);
     // Re-evaluate whenever revision or graph query changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mind, mindQuery, revision, mindSearchOpen]);
+  }, [mind, mindTerm, revision, mindSearchOpen]);
   const canvasState = useMemo(() => ({
     sole,
     active: tool === 'select' && !panning,
-    outline: outline && mind,
-    searchMatches: mind && mindSearchOpen && mindQuery.trim() ? new Set(mindMatches) : null,
+    searchMatches: mind && mindSearchOpen && mindTerm.trim() ? new Set(mindMatches) : null,
     relatingFrom,
     onExport: (mode: 'download' | 'copy', scope: 'all' | 'selection') => exportRef.current(mode, scope),
-  }), [sole, tool, panning, outline, mind, mindSearchOpen, mindQuery, mindMatches, relatingFrom]);
+  }), [sole, tool, panning, mind, mindSearchOpen, mindTerm, mindMatches, relatingFrom]);
+  const [canvasFacts] = useState(() => createCanvasStore(canvasState));
+  // Published before paint; each node and edge then re-renders only if the fact it reads changed.
+  useLayoutEffect(() => canvasFacts.set(canvasState), [canvasFacts, canvasState]);
 
   function summarize(block: GraphBlock) {
     if (!block.nodes.length && !block.edges.length) return 'empty';
@@ -490,13 +674,18 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     return {
       change(label: string) { changeLabel(kind, id, label); },
       finish(label: string | null) { finishLabel(kind, id, label); },
+      size(label: string) { showDraft(kind, id, label); },
     };
   }
 
   function nodeView(node: LayoutNode, selected = false, linked = flow.getNode(node.id)?.data.linked ?? ''): CanvasNode {
     const size = nodeSize(node);
     const label = labelActions('node', node.id);
+    const locked = isLocked(node);
     return { id: node.id, type: 'diagram', position: { x: node.x, y: node.y }, style: size, selected,
+      ...(locked ? { draggable: false } : undefined),
+      // A stroke is hit on its line, not on its whole bounding box (see `.diagram-ink-node`).
+      className: node.shape === 'ink' ? 'diagram-ink-node' : undefined,
       width: size.width, height: size.height, initialWidth: size.width, initialHeight: size.height, handles: modelHandles(node),
       // Known up front, so React Flow never sees an unmeasured node mid-drag (warning 015).
       measured: { width: size.width, height: size.height },
@@ -504,7 +693,8 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       data: {
         node, loadImage, label: node.topicView && label ? { ...label, insert: action => addTopic(node.id, action) } : label,
         editable: !mind, controls: !mind && !node.topicView, fresh: freshNodes.current.has(node.id) || undefined,
-        prime: primeActions('node', node.id), linked,
+        prime: primeActions('node', node.id), linked, locked: locked || undefined,
+        ...(!mind && !node.topicView ? { lock: () => lockElements(new Set([node.id]), new Set(), !locked) } : {}),
         ...(!mind && !node.topicView && isGraphShape(node.shape) ? { quickAdd: (port: Port) => quickAdd(node.id, port) } : {}),
         ...(node.topicView ? { topic: {
           insert: (action: TopicAction) => addTopic(node.id, action),
@@ -515,7 +705,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         } } : {}),
         change: change => changeNode(node.id, change),
         edit: () => startText(node),
-        duplicate: () => duplicateNodes([node.id]),
+        duplicate: () => duplicateSelection(new Set([node.id]), new Set()),
         stack: front => stackNode(node.id, front),
         remove: () => removeElements(new Set([node.id]), new Set()),
         adjust: (event, corner) => adjustNode(event, node, corner),
@@ -532,27 +722,32 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   function edgeView(edge: GraphEdge, selected: boolean, draft = false): CanvasEdge {
     const id = graphEdgeId(edge);
     const structural = edge.branch === true;
+    const locked = isLocked(edge);
     return {
       id, type: 'connector', selected: !structural && selected, className: structural ? 'diagram-mind-link' : undefined,
       source: typeof edge.source === 'string' ? edge.source : edgeAnchor(id, 'source'),
       target: typeof edge.target === 'string' ? edge.target : edgeAnchor(id, 'target'),
       sourceHandle: typeof edge.source === 'string' ? edge.sourcePort ?? 'right' : 'anchor',
       targetHandle: typeof edge.target === 'string' ? edge.targetPort ?? 'left' : 'anchor',
-      reconnectable: !mind && !draft && !structural, selectable: !draft && !structural, focusable: !draft && !structural,
+      reconnectable: !mind && !draft && !structural && !locked, selectable: !draft && !structural, focusable: !draft && !structural,
       ariaLabel: edge.label || '连线',
       data: {
         edge, kind: initial.kind, controls: !structural, draft, label: labelActions('edge', id), prime: primeActions('edge', id),
+        locked: locked || undefined,
+        lock: () => lockElements(new Set(), new Set([id]), !locked),
         change: change => changeEdge(id, change),
+        restyle: change => restyleEdge(id, change),
         edit: () => startEdgeText(id),
         remove: () => removeElements(new Set(), new Set([id])),
         bend: (event, at, direct) => adjustBend(event, edge, at, direct),
+        move: event => dragLine(event, id),
       },
     };
   }
 
   function scene(next: GraphBlock, nodes: Set<string>, edges: Set<string>, draft?: GraphEdge,
     previousNodes = new Map<string, CanvasNode>(), previousEdges = new Map<string, CanvasEdge>()) {
-    const projected = layoutGraph(next);
+    const projected = layoutGraph(draftView(next));
     const links = draft ? [...projected.edges, draft] : projected.edges;
     // Ports that already carry a connector don't offer a quick-add arrow.
     const linked = new Map<string, string>();
@@ -570,7 +765,10 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       const ports = linked.get(node.id) ?? '';
       if (previous?.type === 'diagram' && sameData(previous.data.node, node) && !!previous.data.label === label
         && previous.data.linked === ports) {
-        return !!previous.selected === selected ? previous : { ...previous, selected };
+        // Equal data is not enough: a drag, an undone move or a half-run animation leaves the old position on screen.
+        const placed = previous.position.x === node.x && previous.position.y === node.y;
+        if (placed && !!previous.selected === selected) return previous;
+        return placed ? { ...previous, selected } : { ...previous, selected, position: { x: node.x, y: node.y } };
       }
       return nodeView(node, selected, ports);
     });
@@ -595,16 +793,108 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   const [initialScene] = useState(() => scene(initial, new Set(mind ? topicTree(initial).roots.slice(0, 1) : []), new Set()));
 
-  function selectionIds() {
+  /**
+   * The block as the canvas draws it while a topic title is being typed: sized to the text in the field, so the topic
+   * grows with every character instead of only when the label is committed. The stored block is not changed.
+   */
+  function draftView(block: GraphBlock) {
+    const edit = editing.current;
+    if (edit?.kind !== 'node') return block;
+    const node = block.nodes.find(entry => entry.id === edit.id);
+    const text = edit.shown ?? edit.label;
+    if (!node || !isTopic(block, node) || node.label === text) return block;
+    return withLabel(block, { ...edit, label: text });
+  }
+
+  /** Redraws the edited topic at the size of its draft, at most once a frame. */
+  function redrawDraft() {
+    const edit = editing.current;
+    if (edit?.kind !== 'node' || draftFrame.current) return;
+    const node = graph.current.nodes.find(entry => entry.id === edit.id);
+    if (!node || !isTopic(graph.current, node)) return;
+    draftFrame.current = requestAnimationFrame(() => {
+      draftFrame.current = 0;
+      if (alive.current && editing.current) replaceScene(graph.current);
+    });
+  }
+
+  function showDraft(kind: Edit['kind'], id: string, text: string) {
+    const edit = editing.current;
+    if (edit?.kind !== kind || edit.id !== id || edit.shown === text) return;
+    edit.shown = text;
+    redrawDraft();
+  }
+
+  function selectionIds(): Chosen {
+    const live = store.getState();
     return {
-      nodes: new Set(flow.getNodes().filter(node => node.selected).map(node => node.id)),
-      edges: new Set(flow.getEdges().filter(edge => edge.selected).map(edge => edge.id)),
+      nodes: new Set(live.nodes.filter(node => node.selected).map(node => node.id)),
+      edges: new Set(live.edges.filter(edge => edge.selected).map(edge => edge.id)),
     };
   }
 
-  function cancelLayoutAnim() {
+  function setSelected({ nodes, edges }: Chosen) {
+    flow.setNodes(all => all.map(node => !!node.selected === nodes.has(node.id) ? node : { ...node, selected: nodes.has(node.id) }));
+    flow.setEdges(all => all.map(edge => !!edge.selected === edges.has(edge.id) ? edge : { ...edge, selected: edges.has(edge.id) }));
+  }
+
+  /** Adds the rest of every group the selection touches (except the group entered for editing). */
+  function selectGroups() {
+    const chosen = selectionIds(), full = withGroups(graph.current, chosen, entered.current);
+    if (full !== chosen) setSelected(full);
+  }
+
+  /**
+   * A press on a grouped shape selects its whole group before React Flow starts the drag, so the group moves as one.
+   * With a multi-select key held, the pressed shape is left for React Flow to toggle.
+   */
+  function pressGroup(id: string, multi: boolean) {
+    const current = graph.current, group = groupIndex(current).get('n:' + id);
+    if (group !== entered.current) entered.current = null;
+    if (!group || group === entered.current) return;
+    const members = groupsOf(current).get(group)!;
+    const live = selectionIds(), already = live.nodes.has(id);
+    const keep = already || multi;
+    const nodes = keep ? new Set(live.nodes) : new Set<string>(), edges = keep ? new Set(live.edges) : new Set<string>();
+    for (const member of members.nodes) if (member !== id || !multi || already) nodes.add(member);
+    for (const member of members.edges) edges.add(member);
+    setSelected({ nodes, edges });
+  }
+
+  /** Double-click on a grouped shape opens the group: its members are then selected and edited one at a time. */
+  function enterGroup(id: string) {
+    const group = groupIndex(graph.current).get('n:' + id);
+    if (!group || group === entered.current) return false;
+    entered.current = group;
+    selectOnly({ node: id });
+    setFeedback('正在编辑组合内的图形，按 Esc 或点击组合外退出');
+    return true;
+  }
+
+  function picked(selected?: Picked) {
+    if (!selected) return selectionIds();
+    return {
+      nodes: new Set(selected.nodes ?? (selected.node ? [selected.node] : [])),
+      edges: new Set(selected.edges ?? (selected.edge ? [selected.edge] : [])),
+    };
+  }
+
+  /** The store's own node and edge objects. `flow.getNodes()` copies them, which would make every redraw look like a full change. */
+  function liveScene() {
+    const live = store.getState();
+    return { nodes: new Map(live.nodes.map(node => [node.id, node])), edges: new Map(live.edges.map(edge => [edge.id, edge])) };
+  }
+
+  /** Stops a running layout animation. Unless a redraw follows at once, `settle` puts every node on its target. */
+  function cancelLayoutAnim(settle = true) {
     cancelAnimationFrame(layoutAnim.current);
     layoutAnim.current = 0;
+    const targets = layoutTargets.current;
+    layoutTargets.current = null;
+    if (settle && targets) flow.setNodes(nodes => nodes.map(node => {
+      const at = targets.get(node.id);
+      return at && (node.position.x !== at.x || node.position.y !== at.y) ? { ...node, position: at } : node;
+    }));
   }
 
   function markFresh(ids: string[]) {
@@ -614,22 +904,19 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     freshTimer.current = window.setTimeout(() => { freshNodes.current.clear(); }, 220);
   }
 
-  function replaceScene(next: GraphBlock, selected?: { node?: string; edge?: string }, draft?: GraphEdge) {
-    cancelLayoutAnim();
-    const before = selected ? { nodes: new Set(selected.node ? [selected.node] : []), edges: new Set(selected.edge ? [selected.edge] : []) } : selectionIds();
-    const current = scene(next, before.nodes, before.edges, draft,
-      new Map(flow.getNodes().map(node => [node.id, node])), new Map(flow.getEdges().map(edge => [edge.id, edge])));
+  function replaceScene(next: GraphBlock, selected?: Picked, draft?: GraphEdge) {
+    cancelLayoutAnim(false);
+    const before = picked(selected), live = liveScene();
+    const current = scene(next, before.nodes, before.edges, draft, live.nodes, live.edges);
     flow.setNodes(current.nodes);
     flow.setEdges(current.edges);
   }
 
-  function animateScene(next: GraphBlock, selected?: { node?: string; edge?: string }, duration = 200) {
-    cancelLayoutAnim();
-    const currentNodes = flow.getNodes();
-    const fromPos = new Map(currentNodes.map(node => [node.id, { ...node.position }]));
-    const before = selected ? { nodes: new Set(selected.node ? [selected.node] : []), edges: new Set(selected.edge ? [selected.edge] : []) } : selectionIds();
-    const target = scene(next, before.nodes, before.edges, undefined,
-      new Map(currentNodes.map(node => [node.id, node])), new Map(flow.getEdges().map(edge => [edge.id, edge])));
+  function animateScene(next: GraphBlock, selected?: Picked, duration = 200) {
+    cancelLayoutAnim(false);
+    const before = picked(selected), live = liveScene();
+    const fromPos = new Map([...live.nodes].map(([id, node]) => [id, node.position]));
+    const target = scene(next, before.nodes, before.edges, undefined, live.nodes, live.edges);
     if (prefersReducedMotion() || duration <= 0 || target.nodes.length > 80 || fromPos.size === 0) {
       flow.setNodes(target.nodes);
       flow.setEdges(target.edges);
@@ -661,24 +948,25 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       return;
     }
     flow.setEdges(target.edges);
+    const targets = new Map<string, Point>();
+    for (const node of target.nodes) if (starts.has(node.id)) targets.set(node.id, node.position);
+    layoutTargets.current = targets;
+    // Data and selection are final from the first frame; only positions travel, so a click during the move is kept.
+    flow.setNodes(target.nodes.map(node => {
+      const from = starts.get(node.id);
+      return from ? { ...node, position: from } : node;
+    }));
     const startedAt = performance.now();
     const step = (now: number) => {
       const t = Math.min(1, (now - startedAt) / duration);
-      const eased = 1 - Math.pow(1 - t, 3);
       if (t >= 1) {
-        layoutAnim.current = 0;
-        flow.setNodes(target.nodes);
+        cancelLayoutAnim();
         return;
       }
-      flow.setNodes(target.nodes.map(node => {
-        const from = starts.get(node.id);
-        return from ? {
-          ...node,
-          position: {
-            x: from.x + (node.position.x - from.x) * eased,
-            y: from.y + (node.position.y - from.y) * eased,
-          },
-        } : node;
+      const eased = 1 - Math.pow(1 - t, 3);
+      flow.setNodes(nodes => nodes.map(node => {
+        const from = starts.get(node.id), to = targets.get(node.id);
+        return from && to ? { ...node, position: { x: from.x + (to.x - from.x) * eased, y: from.y + (to.y - from.y) * eased } } : node;
       }));
       layoutAnim.current = requestAnimationFrame(step);
     };
@@ -702,10 +990,13 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   function noteGraph(next: GraphBlock) {
     setSummary(summarize(next));
-    if (outlineOpen.current || mind) setRevision(value => value + 1);
+    // A board holding a mind map draws the same outer boxes, summaries and fishbone spines, so it follows the block too.
+    const topics = mind || next.nodes.some(node => !!node.topic);
+    setHasTopics(topics);
+    if (outlineOpen.current || topics) setRevision(value => value + 1);
   }
 
-  function commit(next: GraphBlock, redraw = true, selected?: { node?: string; edge?: string }, animate = false) {
+  function commit(next: GraphBlock, redraw = true, selected?: Picked, animate = false) {
     remember(next);
     if (redraw) {
       if (animate) animateScene(next, selected);
@@ -732,19 +1023,43 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   function changeLabel(kind: Edit['kind'], id: string, label: string) {
     const edit = editing.current;
-    if (edit?.kind !== kind || edit.id !== id || edit.label === label) return;
+    if (edit?.kind !== kind || edit.id !== id || (edit.label === label && edit.shown === undefined)) return;
+    const resized = edit.shown !== undefined || edit.label !== label;
     edit.label = label;
+    edit.shown = undefined;
     publishGraph(graph.current);
+    if (resized) redrawDraft();
+  }
+
+  /** Removes a text box left without text. One that was only just created disappears from undo history as well. */
+  function dropEmptyText(id: string) {
+    const current = graph.current, { past } = history.current, before = past.at(-1);
+    if (before && before.edges === current.edges && before.nodes.length === current.nodes.length - 1
+      && current.nodes.at(-1)?.id === id && before.nodes.every((node, index) => node === current.nodes[index])) {
+      past.pop();
+      setCanUndo(past.length > 0);
+      graph.current = before;
+      noteGraph(before);
+      replaceScene(before, {});
+      onChange(before);
+      return;
+    }
+    removeElements(new Set([id]), new Set());
   }
 
   function finishLabel(kind: Edit['kind'], id: string, label: string | null) {
     const edit = editing.current;
-    if (edit?.kind !== kind || edit.id !== id) return;
+    if (!alive.current || edit?.kind !== kind || edit.id !== id) return;
     editing.current = null;
     const current = graph.current;
-    const original = kind === 'node' ? current.nodes.find(node => node.id === id)?.label
+    const node = kind === 'node' ? current.nodes.find(entry => entry.id === id) : undefined;
+    const original = kind === 'node' ? node?.label
       : current.edges.find(edge => graphEdgeId(edge) === id)?.label ?? '';
     const selected = kind === 'node' ? { node: id } : { edge: id };
+    if (node?.shape === 'text' && !isTopic(current, node) && !(label ?? original ?? '').trim()) {
+      dropEmptyText(id);
+      return;
+    }
     if (label === null || label === original) {
       replaceScene(current, selected);
       if (edit.label !== original) onChange(current);
@@ -780,7 +1095,8 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   function togglePicker(kind: NonNullable<typeof picker>, open: boolean) {
     if (open) {
-      choose('select');
+      // The pen's settings open with the pen in hand; the other pickers pick a tool from inside.
+      choose(kind === 'pen' ? 'pen' : 'select');
       setPicker(kind);
     } else {
       setPicker(current => current === kind ? null : current);
@@ -788,12 +1104,12 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   }
 
   function startText(node: GraphNode) {
-    if (node.shape !== 'image' && node.shape !== 'ink') startLabel({ kind: 'node', id: node.id, label: node.label });
+    if (node.shape !== 'image' && node.shape !== 'ink' && !isLocked(node)) startLabel({ kind: 'node', id: node.id, label: node.label });
   }
 
   function startEdgeText(id: string) {
     const edge = graph.current.edges.find(edge => graphEdgeId(edge) === id);
-    if (edge) startLabel({ kind: 'edge', id, label: edge.label ?? '' });
+    if (edge && !isLocked(edge)) startLabel({ kind: 'edge', id, label: edge.label ?? '' });
   }
 
   function startLabel(next: Edit) {
@@ -804,7 +1120,12 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     replaceScene(graph.current, next.kind === 'node' ? { node: next.id } : { edge: next.id });
   }
 
-  function place(shape: ShapeTool | 'image', position: Point, options?: { image?: string; size?: Size }) {
+  /**
+   * Adds a shape at `position` (its centre), switches back to the select tool and selects it. `quiet` is for results
+   * that arrive on their own time (an upload finishing): they join the board without touching the tool, the
+   * selection or a label being typed.
+   */
+  function place(shape: ShapeTool | 'image', position: Point, options?: { image?: string; size?: Size }, quiet = false) {
     if (shape === 'mindmap') {
       addTopic(undefined, 'child', { x: position.x - 68, y: position.y - 24 });
       return;
@@ -815,14 +1136,25 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     const { width, height } = nodeSize(node);
     node.x -= width / 2;
     node.y -= height / 2;
+    markFresh([node.id]);
+    if (quiet) {
+      commit({ ...current, nodes: [...current.nodes, node] });
+      return;
+    }
     choose('select');
     if (shape !== 'image') editing.current = { kind: 'node', id: node.id, label: node.label };
-    markFresh([node.id]);
     commit({ ...current, nodes: [...current.nodes, node] }, true, { node: node.id });
   }
 
   function isCanvasTarget(target: EventTarget) {
-    return target instanceof Element && !!target.closest('.react-flow');
+    // The pen and eraser surfaces lie over the canvas and count as it (right-drag panning, the paste position).
+    return target instanceof Element && !!target.closest('.react-flow,.canvas-ink-layer,.canvas-eraser-layer');
+  }
+
+  /** Whether something is being dragged or drawn right now; a redraw then would yank it back. */
+  function handsBusy() {
+    return !!adjustment.current || !!carry.current || !!topicDrag.current || !!gesture.current || !!dragSnap.current
+      || store.getState().nodes.some(node => node.dragging);
   }
 
   function movePlacement(event: ReactPointerEvent<HTMLDivElement>) {
@@ -859,10 +1191,16 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   }
 
   function moveRightPan(event: ReactPointerEvent<HTMLDivElement>) {
+    // Remembered for paste, which lands under the pointer.
+    pointerAt.current = isCanvasTarget(event.target) ? { x: event.clientX, y: event.clientY } : null;
     const pan = rightPanGesture.current;
     if (!pan || pan.id !== event.pointerId) return;
     const dx = event.clientX - pan.origin.x, dy = event.clientY - pan.origin.y;
-    if (!pan.moved && Math.hypot(dx, dy) >= 4) pan.moved = true;
+    if (!pan.moved && Math.hypot(dx, dy) >= 4) {
+      pan.moved = true;
+      // Only a real drag switches the canvas to panning; a plain right-click must not re-render the scene twice.
+      setRightPan(true);
+    }
     if (pan.moved) {
       void flow.setViewport({ x: pan.start.x + dx, y: pan.start.y + dy, zoom: pan.start.zoom }, { duration: 0 });
     }
@@ -904,7 +1242,6 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         moved: false,
         target: event.target instanceof Element ? event.target : null,
       };
-      setRightPan(true);
       event.currentTarget.setPointerCapture(event.pointerId);
       return;
     }
@@ -913,6 +1250,11 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     if ((focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement)
       && canvas.current?.contains(focused) && focused !== event.target) focused.blur();
     if (spaceHeld.current || rightPanGesture.current || !event.isPrimary || !isCanvasTarget(event.target)) return;
+    if (tool === 'select' && event.target instanceof Element) {
+      const hit = event.target.closest<HTMLElement>('.react-flow__node:not(.diagram-anchor-node)');
+      if (hit?.dataset.id && !event.target.closest('.nodrag')) pressGroup(hit.dataset.id, event.shiftKey || event.metaKey || event.ctrlKey);
+      else if (event.target.closest('.react-flow__pane')) entered.current = null;
+    }
     const drawLine = isLineTool(tool) && event.target instanceof Element && !!event.target.closest('.react-flow__pane');
     if (!isShapeTool(tool) && !drawLine) return;
     event.preventDefault();
@@ -999,16 +1341,13 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   function patchTopic(id: string, change: Partial<MindTopic>) {
     const current = graph.current;
-    if (!current.nodes.some(entry => entry.id === id)) return;
-    const next = {
-      ...current,
-      nodes: current.nodes.map(entry => {
-        if (entry.id !== id) return entry;
-        const merged = { ...entry.topic, ...change } as Record<string, unknown>;
-        for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
-        return { ...entry, topic: merged as MindTopic };
-      }),
-    };
+    const before = current.nodes.find(entry => entry.id === id);
+    if (!before) return;
+    const merged = { ...before.topic, ...change } as Record<string, unknown>;
+    for (const [key, value] of Object.entries(merged)) if (value === undefined) delete merged[key];
+    // A field blurred without a change (or Enter followed by blur) must not add an undo step.
+    if (sameData(before.topic ?? {}, merged)) return;
+    const next = { ...current, nodes: current.nodes.map(entry => entry.id === id ? { ...entry, topic: merged as MindTopic } : entry) };
     commit(next, true, { node: id }, true);
   }
 
@@ -1083,6 +1422,10 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     });
   }
 
+  /**
+   * Goes to a match on an explicit step (Enter, the arrows). A match inside a folded branch is revealed by unfolding
+   * its ancestors: that changes the document, so it is an ordinary undoable edit.
+   */
   function focusSearchMatch(id: string) {
     const current = graph.current;
     const tree = topicTree(current);
@@ -1105,15 +1448,54 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     keepTopicInView(id, targetGraph);
   }
 
+  /**
+   * Applies what was typed in the search field once it is real text, not pinyin being composed. Only the view follows:
+   * the first match that is already visible is selected and scrolled to; nothing in the document changes.
+   */
+  function searchFor(value: string) {
+    setMindTerm(value);
+    setMindMatchIndex(0);
+    mindFresh.current = true;
+    const term = value.trim().toLowerCase();
+    if (!term) return;
+    const current = graph.current;
+    const first = current.nodes.find(node => isTopic(current, node)
+      && [node.label, ...(node.topic?.tags ?? []), node.topic?.note ?? ''].some(field => field.toLowerCase().includes(term)));
+    if (first && flow.getNode(first.id)) {
+      selectOnly({ node: first.id });
+      keepTopicInView(first.id, current);
+    }
+  }
+
   function stepSearchMatch(delta: number) {
     if (!mindMatches.length) return;
-    const nextIndex = (mindMatchIndex + delta + mindMatches.length) % mindMatches.length;
+    // The first step after typing goes to the match the count already shows.
+    const step = mindFresh.current ? 0 : delta;
+    mindFresh.current = false;
+    const nextIndex = ((mindMatchIndex + step) % mindMatches.length + mindMatches.length) % mindMatches.length;
     setMindMatchIndex(nextIndex);
     focusSearchMatch(mindMatches[nextIndex]);
   }
 
+  function closeMindSearch() {
+    setMindSearchOpen(false);
+    focusCanvas();
+  }
+
+  /** Gives the keyboard back to the canvas, and from there to the type-to-edit field of the selected item. */
+  function focusCanvas() {
+    canvas.current?.focus({ preventScroll: true });
+    refocusPrimed();
+  }
+
   function removeElements(removed: Set<string>, edges: Set<string>) {
     const current = graph.current;
+    if (!removed.size && !edges.size) return;
+    // Locked items stay; they are unlocked first, from their context menu.
+    const before = removed.size + edges.size;
+    for (const node of current.nodes) if (removed.has(node.id) && isLocked(node)) removed.delete(node.id);
+    for (const edge of current.edges) if (edges.has(graphEdgeId(edge)) && isLocked(edge)) edges.delete(graphEdgeId(edge));
+    if (removed.size + edges.size < before) setFeedback('已锁定的内容不会被删除');
     if (!removed.size && !edges.size) return;
     const requested = [...removed];
     const tree = topicTree(current);
@@ -1148,6 +1530,85 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     const current = graph.current;
     if (!current.edges.some(edge => graphEdgeId(edge) === id)) return;
     commit({ ...current, edges: current.edges.map(edge => graphEdgeId(edge) === id ? { ...edge, ...change, id } : edge) });
+  }
+
+  /**
+   * Merges single style properties into the stored style. The toolbar sees the edge as drawn, and a mind-map relation
+   * is drawn with projected defaults (dashed, its weight) that must not be written into the note with the change.
+   */
+  function restyleEdge(id: string, change: LineStyle) {
+    const stored = graph.current.edges.find(edge => graphEdgeId(edge) === id);
+    if (!stored) return;
+    const style = { ...stored.style, ...change };
+    if (sameData(stored.style ?? {}, style)) return;
+    changeEdge(id, { style });
+  }
+
+  /** Locks or unlocks items (shapes and connectors; mind-map topics follow their tree and are not locked). */
+  function lockElements(nodes: Set<string>, edges: Set<string>, lock: boolean) {
+    const current = graph.current, tree = topicTree(current);
+    let changed = false;
+    const next = {
+      ...current,
+      nodes: current.nodes.map(node => {
+        if (!nodes.has(node.id) || tree.topics.has(node.id) || isLocked(node) === lock) return node;
+        changed = true;
+        return withMarks(node, { locked: lock });
+      }),
+      edges: current.edges.map(edge => {
+        if (!edges.has(graphEdgeId(edge)) || edge.branch === true || isLocked(edge) === lock) return edge;
+        changed = true;
+        return withMarks(edge, { locked: lock });
+      }),
+    };
+    if (!changed) return;
+    if (lock && editing.current) finishLabel(editing.current.kind, editing.current.id, editing.current.label);
+    commit(next);
+    setFeedback(lock ? '已锁定，右键可解锁' : '已解锁');
+  }
+
+  function lockSelected() {
+    const { nodes, edges } = selectionIds();
+    const current = graph.current;
+    const items = [...current.nodes.filter(node => nodes.has(node.id)), ...current.edges.filter(edge => edges.has(graphEdgeId(edge)))];
+    if (!items.length) return;
+    // Mixed selections lock; one that is all locked unlocks.
+    lockElements(nodes, edges, !items.every(isLocked));
+  }
+
+  /** Groups the selected shapes and lines; a member of another group moves into the new one. */
+  function groupSelected() {
+    const { nodes, edges } = selectionIds();
+    const current = graph.current, tree = topicTree(current);
+    const memberNodes = current.nodes.filter(node => nodes.has(node.id) && !tree.topics.has(node.id));
+    const memberEdges = current.edges.filter(edge => edges.has(graphEdgeId(edge)) && edge.branch !== true);
+    if (memberNodes.length + memberEdges.length < 2) {
+      setFeedback('请至少选择两项再组合');
+      return;
+    }
+    const group = crypto.randomUUID();
+    const chosenNodes = new Set(memberNodes.map(node => node.id)), chosenEdges = new Set(memberEdges.map(graphEdgeId));
+    entered.current = null;
+    commit({
+      ...current,
+      nodes: current.nodes.map(node => chosenNodes.has(node.id) ? withMarks(node, { group }) : node),
+      edges: current.edges.map(edge => chosenEdges.has(graphEdgeId(edge)) ? withMarks(edge, { group }) : edge),
+    }, true, { nodes: chosenNodes, edges: chosenEdges });
+    setFeedback('已组合');
+  }
+
+  function ungroupSelected() {
+    const { nodes, edges } = selectionIds();
+    const current = graph.current;
+    if (!current.nodes.some(node => nodes.has(node.id) && groupOf(node))
+      && !current.edges.some(edge => edges.has(graphEdgeId(edge)) && groupOf(edge))) return;
+    entered.current = null;
+    commit({
+      ...current,
+      nodes: current.nodes.map(node => nodes.has(node.id) && groupOf(node) ? withMarks(node, { group: null }) : node),
+      edges: current.edges.map(edge => edges.has(graphEdgeId(edge)) && groupOf(edge) ? withMarks(edge, { group: null }) : edge),
+    });
+    setFeedback('已取消组合');
   }
 
   function stackNode(id: string, front: boolean) {
@@ -1282,6 +1743,109 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       direct ? { threshold: 4, onTap: () => selectOnly({ edge: id }) } : undefined);
   }
 
+  /**
+   * The nodes that move when `ids` are moved: sub-topics keep their slot in the layout and locked items stay, while a
+   * root topic takes its whole tree along.
+   */
+  function travellers(ids: Iterable<string>) {
+    const current = graph.current, tree = topicTree(current);
+    const byId = new Map(current.nodes.map(node => [node.id, node]));
+    const result = new Set<string>();
+    for (const id of ids) {
+      const node = byId.get(id);
+      if (!node || isLocked(node) || tree.incoming.has(id)) continue;
+      for (const member of tree.topics.has(id) ? topicFamily(tree.children, id) : [id]) result.add(member);
+    }
+    return result;
+  }
+
+  const topicFollowers = (block: GraphBlock) => {
+    const tree = topicTree(block);
+    return {
+      fixed: (id: string) => tree.incoming.has(id),
+      followers: (id: string) => tree.topics.has(id) ? topicFamily(tree.children, id).slice(1) : [],
+    };
+  };
+
+  /**
+   * Starts carrying connectors along with a move of `nodes`: free ends of the `picked` lines and the bends of
+   * connectors whose both ends travel. React Flow redraws attached ends by itself; these it cannot know about.
+   */
+  function startCarry(nodes: Iterable<string>, picked: Set<string>): Carry {
+    const moved = travellers(nodes);
+    const origin = new Map<string, Point>();
+    for (const node of store.getState().nodes) if (moved.has(node.id)) origin.set(node.id, node.position);
+    const edges = new Map<string, GraphEdge>();
+    for (const entry of store.getState().edges) {
+      const edge = entry.data?.edge;
+      if (!edge || (typeof edge.source === 'string' && typeof edge.target === 'string' && !edge.bend)) continue;
+      if (shiftEdge(edge, { x: 1, y: 1 }, moved, picked.has(entry.id)) !== edge) edges.set(entry.id, edge);
+    }
+    const next: Carry = { origin, moved, picked, edges, delta: { x: 0, y: 0 }, shown: false };
+    carry.current = next;
+    return next;
+  }
+
+  /** Draws the carried connectors (and the anchors of their free ends) moved by `delta`. */
+  function showCarry(moving: Carry, delta: Point) {
+    moving.delta = delta;
+    if (!moving.edges.size) return;
+    moving.shown = true;
+    const selected = selectionIds().edges;
+    const anchors = new Map<string, Point>();
+    flow.setEdges(all => all.map(entry => {
+      const base = moving.edges.get(entry.id);
+      if (!base) return entry;
+      const edge = shiftEdge(base, delta, moving.moved, moving.picked.has(entry.id));
+      if (typeof edge.source !== 'string') anchors.set(edgeAnchor(entry.id, 'source'), edge.source);
+      if (typeof edge.target !== 'string') anchors.set(edgeAnchor(entry.id, 'target'), edge.target);
+      return edgeView(edge, selected.has(entry.id));
+    }));
+    if (anchors.size) flow.setNodes(all => all.map(node => {
+      const at = anchors.get(node.id);
+      return at ? { ...node, position: { x: at.x - .5, y: at.y - .5 }, data: { ...node.data, node: { ...node.data.node, ...at } } } : node;
+    }));
+  }
+
+  /** The click that ends a drag would select only what was under the pointer; the dragged selection stays instead. */
+  function swallowClick() {
+    const stop = (event: Event) => { event.stopPropagation(); event.preventDefault(); };
+    window.addEventListener('click', stop, { capture: true, once: true });
+    window.setTimeout(() => window.removeEventListener('click', stop, { capture: true }), 0);
+  }
+
+  /** Drags a free-standing line, and with it the rest of the selection (or of its group) it belongs to. */
+  function dragLine(event: ReactPointerEvent<Element>, id: string) {
+    const current = graph.current, live = selectionIds();
+    const base = live.edges.has(id) ? live : { nodes: new Set<string>(), edges: new Set([id]) };
+    const chosen = withGroups(current, base, entered.current);
+    const zoom = flow.getZoom();
+    let moving: Carry | null = null;
+    adjust(event, delta => ({ x: delta.x / zoom, y: delta.y / zoom }), delta => {
+      if (!moving) {
+        if (chosen !== live) setSelected(chosen);
+        moving = startCarry(chosen.nodes, chosen.edges);
+      }
+      const active = moving;
+      flow.setNodes(all => all.map(node => {
+        const from = active.origin.get(node.id);
+        return from ? { ...node, position: { x: from.x + delta.x, y: from.y + delta.y } } : node;
+      }));
+      showCarry(active, delta);
+    }, delta => {
+      carry.current = null;
+      if (!delta || !moving) {
+        if (moving) replaceScene(graph.current);
+        return;
+      }
+      swallowClick();
+      const { fixed, followers } = topicFollowers(graph.current);
+      const next = moveElements(graph.current, delta, chosen, fixed, followers);
+      if (next === graph.current) replaceScene(next, chosen);
+      else commit(next, true, chosen);
+    }, { threshold: 3 });
+  }
+
   /** Creates the next shape on one side of `id`, connected to it, and starts editing its label. */
   function quickAdd(id: string, port: Port) {
     const current = graph.current;
@@ -1309,14 +1873,25 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   }
 
   function arrange(mode: Arrange) {
-    const current = graph.current, tree = topicTree(current), selected = selectionIds().nodes;
-    const placed = new Map(layoutGraph(current).nodes.map(node => [node.id, node]));
-    const items = current.nodes.filter(node => selected.has(node.id) && !tree.incoming.has(node.id) && placed.has(node.id))
-      .map(node => ({ id: node.id, rect: nodeRect(placed.get(node.id)!) }));
+    const current = graph.current, tree = topicTree(current), selected = selectionIds();
+    const projected = layoutGraph(current);
+    const placed = new Map(projected.nodes.map(node => [node.id, node]));
+    // Shapes are keyed `n:` + id and free-standing lines `e:` + id: a line is arranged by its own bounds, like a shape.
+    const items = [
+      ...current.nodes.filter(node => selected.nodes.has(node.id) && !tree.incoming.has(node.id) && !isLocked(node) && placed.has(node.id))
+        .map(node => ({ id: 'n:' + node.id, rect: nodeRect(placed.get(node.id)!) })),
+      ...projected.edges.flatMap(edge => {
+        const id = graphEdgeId(edge);
+        const rect = selected.edges.has(id) && isFreeLine(edge) && !isLocked(edge) ? edgeRect(edge, placed, current.kind) : undefined;
+        return rect ? [{ id: 'e:' + id, rect }] : [];
+      }),
+    ];
     if (items.length < 2 || ((mode === 'spreadX' || mode === 'spreadY') && items.length < 3)) return;
-    const left = Math.min(...items.map(item => item.rect.x)), top = Math.min(...items.map(item => item.rect.y));
-    const right = Math.max(...items.map(item => item.rect.x + item.rect.width));
-    const bottom = Math.max(...items.map(item => item.rect.y + item.rect.height));
+    let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+    for (const { rect } of items) {
+      left = Math.min(left, rect.x); top = Math.min(top, rect.y);
+      right = Math.max(right, rect.x + rect.width); bottom = Math.max(bottom, rect.y + rect.height);
+    }
     const moves = new Map<string, Point>();
     for (const { id, rect } of items) {
       const dx = mode === 'left' ? left - rect.x : mode === 'right' ? right - rect.x - rect.width
@@ -1338,10 +1913,15 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     }
     if ([...moves.values()].every(move => Math.abs(move.x) < .01 && Math.abs(move.y) < .01)) return;
     const nodes = current.nodes.map(node => {
-      const move = moves.get(node.id);
+      const move = moves.get('n:' + node.id);
       return move ? { ...node, x: Math.round((node.x + move.x) * 100) / 100, y: Math.round((node.y + move.y) * 100) / 100 } : node;
     });
-    commit({ ...current, nodes }, true, undefined, true);
+    const still = new Set<string>();
+    const edges = current.edges.map(edge => {
+      const move = moves.get('e:' + graphEdgeId(edge));
+      return move ? shiftEdge(edge, move, still, true) : edge;
+    });
+    commit({ ...current, nodes, edges }, true, undefined, true);
   }
 
   function connect({ source, target, sourceHandle, targetHandle }: Connection) {
@@ -1430,6 +2010,30 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     flow.setEdges(edges => edges.map(edge => edge.selected === (edge.id === target.edge) ? edge : { ...edge, selected: edge.id === target.edge }));
   }
 
+  /**
+   * React Flow's marquee picks nodes and the connectors attached to them. A line with a free end has nothing to be
+   * picked through (its ends are hidden anchors), so the lines the marquee crosses are added here, then whole groups.
+   */
+  function finishMarquee() {
+    const box = marquee.current;
+    marquee.current = null;
+    if (box && box.width + box.height > 2) {
+      const [tx, ty, zoom] = store.getState().transform;
+      const rect = { x: (box.x - tx) / zoom, y: (box.y - ty) / zoom, width: box.width / zoom, height: box.height / zoom };
+      const current = graph.current, { nodes, edges } = layoutGraph(current);
+      const placed = new Map(nodes.map(node => [node.id, node]));
+      const chosen = selectionIds();
+      let added = false;
+      for (const edge of edges) {
+        const id = graphEdgeId(edge);
+        if (edge.branch === true || chosen.edges.has(id) || (typeof edge.source === 'string' && typeof edge.target === 'string')) continue;
+        if (edgeCrosses(edge, rect, placed, current.kind)) { chosen.edges.add(id); added = true; }
+      }
+      if (added) setSelected(chosen);
+    }
+    selectGroups();
+  }
+
   function selectedTopic() {
     const selected = flow.getNodes().filter(node => node.selected);
     return selected.length === 1 && selected[0].data.node.topicView ? selected[0].data.node : undefined;
@@ -1479,31 +2083,85 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     }) };
   }
 
-  function insertFragment(fragment: GraphBlock, at?: Point, parent?: string) {
+  /**
+   * Adds a copied fragment. `at` is where its centre lands (otherwise it is offset from the original), `parent` makes its
+   * top topics children of a topic, and `homes` (original id → parent id) keeps duplicated sub-topics in their tree,
+   * right after the topic they were copied from.
+   */
+  function insertFragment(fragment: GraphBlock, at?: Point, parent?: string, homes?: ReadonlyMap<string, string>) {
     if (!fragment.nodes.length && !fragment.edges.length) return;
     const current = graph.current;
     const fromTree = topicTree(fragment);
-    const start = fromTree.topics.get(fromTree.roots[0]) ?? fragment.nodes[0]
-      ?? (typeof fragment.edges[0]?.source === 'object' ? fragment.edges[0].source : { x: 0, y: 0 });
-    const delta = at ? { x: at.x - start.x, y: at.y - start.y } : { x: 24, y: 24 };
+    let delta = { x: 24, y: 24 };
+    if (at) {
+      // Sub-topics are placed by the layout; only what the fragment positions itself counts towards its centre.
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      const include = (x: number, y: number) => {
+        left = Math.min(left, x); top = Math.min(top, y); right = Math.max(right, x); bottom = Math.max(bottom, y);
+      };
+      for (const node of fragment.nodes) if (!fromTree.incoming.has(node.id)) {
+        const size = nodeSize(node);
+        include(node.x, node.y);
+        include(node.x + size.width, node.y + size.height);
+      }
+      for (const edge of fragment.edges) for (const end of [edge.source, edge.target]) {
+        if (typeof end !== 'string') include(end.x, end.y);
+      }
+      if (Number.isFinite(left)) delta = { x: Math.round(at.x - (left + right) / 2), y: Math.round(at.y - (top + bottom) / 2) };
+    }
     const ids = new Map(fragment.nodes.map(node => [node.id, crypto.randomUUID()]));
+    // A copy forms groups of its own: it must not join the group its original belongs to.
+    const groups = new Map<string, string>();
+    const regroup = <T extends GraphNode | GraphEdge>(item: T): T => {
+      const group = groupOf(item);
+      if (!group) return item;
+      if (!groups.has(group)) groups.set(group, crypto.randomUUID());
+      return withMarks(item, { group: groups.get(group)! });
+    };
     const shift = (point: Point) => ({ x: point.x + delta.x, y: point.y + delta.y });
-    const nodes = fragment.nodes.map(node => ({ ...node, ...shift(node), id: ids.get(node.id)!,
+    const nodes = fragment.nodes.map(node => regroup({ ...node, ...shift(node), id: ids.get(node.id)!,
       topic: mind || fragment.kind === 'mind' || parent ? node.topic ?? {} : node.topic }));
-    const baseEdges = mind || parent ? [...fromTree.incoming.values()] : fragment.edges;
-    const edges = baseEdges.map(edge => ({ ...edge, id: crypto.randomUUID(), branch: isBranch(fragment, edge) || undefined,
+    const tree = mind || !!parent;
+    // In a tree the copy keeps its branches and the relations (关联) between copied topics; in a mind map an edge
+    // without `branch: false` would be read as a branch, so the relations say so explicitly.
+    const relations = tree ? fragment.edges.filter(edge => !isBranch(fragment, edge)
+      && typeof edge.source === 'string' && typeof edge.target === 'string' && ids.has(edge.source) && ids.has(edge.target)) : [];
+    const baseEdges = tree ? [...fromTree.incoming.values(), ...relations] : fragment.edges;
+    const edges = baseEdges.map(edge => regroup({ ...edge, id: crypto.randomUUID(),
+      branch: isBranch(fragment, edge) || (tree ? false : undefined),
       source: typeof edge.source === 'string' ? ids.get(edge.source)! : shift(edge.source),
       target: typeof edge.target === 'string' ? ids.get(edge.target)! : shift(edge.target),
       bend: edge.bend ? shift(edge.bend) : undefined }));
     const roots = parent ? fragment.nodes.filter(node => !fromTree.incoming.has(node.id)).map(node => ids.get(node.id)!) : [];
     const existing = parent ? current.nodes.map(node => node.id === parent && node.topic?.collapsed
       ? { ...node, topic: { ...node.topic, collapsed: false } } : node) : current.nodes;
-    commit({ ...current, nodes: [...existing, ...nodes], edges: [...current.edges, ...edges, ...roots.map(id => branch(parent!, id))] },
-      true, { node: nodes[0]?.id, edge: nodes.length ? undefined : edges[0]?.id });
+    const links = [...current.edges, ...edges, ...roots.map(id => branch(parent!, id))];
+    if (homes?.size) {
+      const tree = topicTree(current);
+      for (const [original, home] of homes) {
+        const copy = ids.get(original), from = tree.incoming.get(original);
+        if (!copy) continue;
+        const index = from ? links.findIndex(edge => graphEdgeId(edge) === graphEdgeId(from)) : -1;
+        if (index < 0) links.push(branch(home, copy));
+        else links.splice(index + 1, 0, branch(home, copy));
+      }
+    }
+    // Everything that was inserted stays selected, so it can be moved, deleted or duplicated again as one group.
+    const tops = fragment.nodes.filter(node => !fromTree.incoming.has(node.id)).map(node => ids.get(node.id)!);
+    commit({ ...current, nodes: [...existing, ...nodes], edges: links }, true,
+      tops.length ? { nodes: tops } : { edges: edges.map(edge => edge.id) }, mind || !!parent || !!homes?.size);
   }
 
-  function duplicateNodes(ids: string[]) {
-    insertFragment(readSelection(new Set(ids), new Set()));
+  function duplicateSelection(nodes: Set<string>, edges: Set<string>) {
+    const tree = topicTree(graph.current);
+    const fragment = readSelection(nodes, edges);
+    // `readSelection` pulled every descendant into `nodes`, so a topic whose parent is missing from it is a copied branch root.
+    const homes = new Map<string, string>();
+    for (const node of fragment.nodes) {
+      const parent = tree.incoming.get(node.id)?.source;
+      if (parent && !nodes.has(parent)) homes.set(node.id, parent);
+    }
+    insertFragment(fragment, undefined, undefined, homes);
   }
 
   async function copySelection(cut = false) {
@@ -1520,6 +2178,11 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   async function exportImage(mode: 'download' | 'copy', scope: 'all' | 'selection') {
     if (!canvas.current) return;
+    // One export at a time: a second click while a large board renders would only double the memory it needs.
+    if (exportBusy.current) {
+      setFeedback('正在导出图片，请稍候');
+      return;
+    }
     let target: GraphBlock;
     if (scope === 'selection') {
       const selected = selectionIds();
@@ -1531,25 +2194,42 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       setFeedback(scope === 'selection' ? '请先选择要导出的内容' : '画布为空，无法导出');
       return;
     }
+    exportBusy.current = true;
+    setExporting(true);
     try {
-      const blob = await renderGraphPng(target, canvas.current, loadImage);
+      let info: GraphPngInfo | undefined;
+      let blob: Blob | null;
+      try {
+        blob = await renderGraphPng(target, canvas.current, loadImage, result => { info = result; });
+      } finally {
+        if (alive.current) setExporting(false);
+      }
       if (!blob) {
         if (alive.current) setFeedback('导出图片失败');
         return;
       }
+      // A board too large for full sharpness is still exported whole, just at a lower resolution; say so.
+      const reduced = info?.reduced ? `（画面较大，已缩小为 ${Math.max(1, Math.round(info.scale * 50))}% 清晰度）` : '';
       if (mode === 'download') {
-        downloadPng(blob, exportFileName(target, scope === 'selection'));
-        if (alive.current) setFeedback(scope === 'selection' ? '已下载选中区域图片' : '已下载图片');
+        // The webview cancels `<a download>`; the native save dialog is the only path that writes a file.
+        try {
+          const saved = await desktop.saveExportFile(exportFileName(target, scope === 'selection'), 'png', 'PNG 图片', blob);
+          if (saved && alive.current) setFeedback((scope === 'selection' ? '已保存选中区域图片' : '已保存图片') + reduced);
+        } catch {
+          if (alive.current) setFeedback('保存图片失败');
+        }
       } else {
         try {
           await desktop.copyImage(blob);
-          if (alive.current) setFeedback(scope === 'selection' ? '已复制选中区域图片到粘贴板' : '已复制图片到粘贴板');
+          if (alive.current) setFeedback((scope === 'selection' ? '已复制选中区域图片到粘贴板' : '已复制图片到粘贴板') + reduced);
         } catch {
           if (alive.current) setFeedback('无法写入粘贴板，请使用「下载为图片」');
         }
       }
     } catch {
       if (alive.current) setFeedback('导出图片失败');
+    } finally {
+      exportBusy.current = false;
     }
   }
   exportRef.current = (mode, scope) => { void exportImage(mode, scope); };
@@ -1567,18 +2247,27 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       return;
     }
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${blockName(graph.current)}.md`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    if (alive.current) setFeedback('已下载 Markdown 大纲');
+    try {
+      const saved = await desktop.saveExportFile(`${blockName(graph.current)}.md`, 'md', 'Markdown', blob);
+      if (saved && alive.current) setFeedback('已保存 Markdown 大纲');
+    } catch {
+      if (alive.current) setFeedback('保存 Markdown 失败');
+    }
   }
 
-  function pasteAt(text: string, at?: Point) {
+  function pasteAnchor() {
+    return pointerAt.current ? flow.screenToFlowPosition(pointerAt.current) : undefined;
+  }
+
+  /** Where a paste lands: under the pointer or in the middle of the view, stepping aside when the same thing is pasted again. */
+  function pastePoint(text: string, at = pasteAnchor() ?? centerOfCanvas()) {
+    const key = Math.round(at.x) + ':' + Math.round(at.y), memo = pasteMemo.current;
+    const count = memo && memo.text === text && memo.at === key ? memo.count + 1 : 0;
+    pasteMemo.current = { text, at: key, count };
+    return { x: at.x + count * 24, y: at.y + count * 24 };
+  }
+
+  function pasteAt(text: string, at: Point) {
     const topic = selectedTopic();
     const fragment = readBlockSource(text);
     if (fragment && fragment.kind !== 'data') {
@@ -1609,11 +2298,19 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         return;
       }
     }
-    const label = text.trim().replace(/\s+/g, ' ').slice(0, 160);
-    if (!label || !canvas.current) return;
-    if (topic || mind) { addTopic(topic?.id, 'child', at, label); return; }
-    const point = at ?? centerOfCanvas();
-    const node: GraphNode = { ...point, id: crypto.randomUUID(), shape: 'text', label };
+    if (!canvas.current) return;
+    if (topic || mind) {
+      // Topic titles are one line.
+      const title = text.trim().replace(/\s+/g, ' ').slice(0, 160);
+      if (title) addTopic(topic?.id, 'child', at, title);
+      return;
+    }
+    const label = text.replace(/\r\n?/g, '\n').trim().slice(0, 4000);
+    if (!label) return;
+    const node: GraphNode = { ...at, id: crypto.randomUUID(), shape: 'text', label };
+    const size = nodeSize(node);
+    node.x = Math.round(at.x - size.width / 2);
+    node.y = Math.round(at.y - size.height / 2);
     const current = graph.current;
     commit({ ...current, nodes: [...current.nodes, node] }, true, { node: node.id });
   }
@@ -1621,45 +2318,83 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   async function pasteFromMenu(point?: Point) {
     try {
       const text = await desktop.pasteText();
-      if (alive.current) pasteAt(text, point);
+      if (alive.current) pasteAt(text, pastePoint(text, point));
     } catch {
       if (alive.current) setFeedback('剪贴板读取失败');
     }
   }
 
-  function pasteEvent(event: ReactClipboardEvent<HTMLDivElement>) {
-    if (event.target instanceof HTMLElement && event.target.closest('input,textarea,[contenteditable=true]')) return;
-    if (board && saveImage) {
-      const files: File[] = [];
-      for (const file of Array.from(event.clipboardData.files)) {
-        if (file.type.startsWith('image/')) files.push(file);
-      }
-      if (!files.length) {
-        for (const item of Array.from(event.clipboardData.items)) {
-          if (item.kind === 'file' && item.type.startsWith('image/')) {
-            const file = item.getAsFile();
-            if (file) files.push(file);
-          }
+  /** Whether a clipboard event belongs to the canvas: real text fields and open menus keep their own. */
+  function ownsClipboard(target: EventTarget | null) {
+    const surface = canvas.current;
+    if (!surface) return false;
+    if (!(target instanceof Element)) return true;
+    if (target.closest('input,textarea,select,[contenteditable=true]') && !target.matches('[data-primed]')) return false;
+    return surface.contains(target) || target.contains(surface);
+  }
+
+  /** ⌘V leaves the native paste event alone (it carries images); the clipboard plugin steps in if none arrives. */
+  function armPaste() {
+    window.clearTimeout(pasteWait.current);
+    pasteWait.current = window.setTimeout(() => {
+      pasteWait.current = 0;
+      pasteIgnoreUntil.current = performance.now() + 600;
+      void pasteFromMenu();
+    }, 160);
+  }
+
+  async function insertImages(files: File[], origin: Point) {
+    if (!saveImage) return;
+    setUploads(count => count + 1);
+    let added = 0;
+    try {
+      for (const file of files) {
+        const image = await saveImage(file, file.name);
+        if (!alive.current) return;
+        if (!image) continue;
+        // The upload took its time; whatever is being dragged or drawn meanwhile is not interrupted by the picture.
+        while (handsBusy()) {
+          await new Promise(resolve => window.setTimeout(resolve, 120));
+          if (!alive.current) return;
         }
+        place('image', { x: origin.x + added * 24, y: origin.y + added * 24 }, { image }, true);
+        added++;
       }
+    } finally {
+      if (alive.current) {
+        setUploads(count => count - 1);
+        if (added < files.length) setFeedback(added ? `已插入 ${added} 张图片，${files.length - added} 张未能插入` : '图片未能插入');
+      }
+    }
+  }
+
+  const paster = useRef<(event: ClipboardEvent) => void>(() => {});
+  paster.current = event => {
+    window.clearTimeout(pasteWait.current);
+    pasteWait.current = 0;
+    if (event.defaultPrevented || !ownsClipboard(event.target)) return;
+    if (performance.now() < pasteIgnoreUntil.current) { event.preventDefault(); return; }
+    const data = event.clipboardData;
+    if (!data || adjustment.current || adjusting || quick.current || contextOpen || shortcutsOpen || picker) return;
+    const text = data.getData('text/plain');
+    // Office apps add a picture of the copied text or cells next to the text itself; the text is what was meant.
+    const rich = !!text.trim() && (data.types.includes('text/html') || data.types.includes('text/rtf'));
+    if (board && saveImage && !rich) {
+      let files = Array.from(data.files).filter(file => file.type.startsWith('image/'));
+      if (!files.length) files = Array.from(data.items).flatMap(item => {
+        const file = item.kind === 'file' && item.type.startsWith('image/') ? item.getAsFile() : null;
+        return file ? [file] : [];
+      });
       if (files.length) {
         event.preventDefault();
-        const origin = centerOfCanvas();
-        void (async () => {
-          for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            const image = await saveImage(file, file.name);
-            if (image && alive.current) place('image', { x: origin.x + i * 24, y: origin.y + i * 24 }, { image });
-          }
-        })();
+        void insertImages(files, pasteAnchor() ?? centerOfCanvas());
         return;
       }
     }
-    const text = event.clipboardData.getData('text/plain');
     if (!text) return;
     event.preventDefault();
-    pasteAt(text);
-  }
+    pasteAt(text, pastePoint(text));
+  };
 
   function dragOverCanvas(event: ReactDragEvent<HTMLDivElement>) {
     if (!board || !saveImage) return;
@@ -1673,14 +2408,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     const files = Array.from(event.dataTransfer?.files ?? []).filter(file => file.type.startsWith('image/'));
     if (!files.length) return;
     event.preventDefault();
-    const at = flow.screenToFlowPosition({ x: event.clientX, y: event.clientY });
-    void (async () => {
-      for (let i = 0; i < files.length; i++) {
-        const file = files[i];
-        const image = await saveImage(file, file.name);
-        if (image && alive.current) place('image', { x: at.x + i * 24, y: at.y + i * 24 }, { image });
-      }
-    })();
+    void insertImages(files, flow.screenToFlowPosition({ x: event.clientX, y: event.clientY }));
   }
 
   function toggleGrid() {
@@ -1688,6 +2416,18 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       localStorage.setItem('nolora.canvas.grid', value ? 'off' : 'on');
       return !value;
     });
+  }
+
+  function toggleMinimap() {
+    setMinimap(value => {
+      localStorage.setItem('nolora.canvas.minimap', value ? 'off' : 'on');
+      return !value;
+    });
+  }
+
+  function choosePen(next: PenStyle) {
+    setPen(next);
+    try { sessionStorage.setItem(penKey, JSON.stringify(next)); } catch { /* Kept for this canvas only. */ }
   }
 
   function toggleQuick() {
@@ -1806,6 +2546,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   function beginDrag(node: CanvasNode | undefined, nodes: CanvasNode[]) {
     cancelLayoutAnim();
     if (node) beginTopicDrag(node);
+    startCarry(nodes.map(entry => entry.id), selectionIds().edges);
     const moving = nodes.filter(entry => entry.type === 'diagram' && !entry.data.node.topicView);
     if (!moving.length || moving.length !== nodes.length) { dragSnap.current = null; return; }
     const ids = new Set(moving.map(entry => entry.id));
@@ -1833,37 +2574,53 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       ? { ...entry, position: { x: entry.position.x + result.dx, y: entry.position.y + result.dy } } : entry));
   }
 
+  /** Moves the carried lines with a React Flow drag, measured on a dragged node (snapping included). */
+  function carryDrag(nodes: CanvasNode[]) {
+    const moving = carry.current;
+    if (!moving?.edges.size) return;
+    const reference = nodes.find(entry => moving.origin.has(entry.id));
+    if (!reference) return;
+    const from = moving.origin.get(reference.id)!, snap = dragSnap.current;
+    const offset = snap?.ids.has(reference.id) ? snap.offset : { x: 0, y: 0 };
+    showCarry(moving, { x: reference.position.x + offset.x - from.x, y: reference.position.y + offset.y - from.y });
+  }
+
   function endDrag() {
     dragSnap.current = null;
+    carry.current = null;
     drawGuides([]);
   }
 
   function recordMoves(changes: NodeChange<CanvasNode>[]) {
     const moved = new Map<string, Point>();
     const snap = dragSnap.current;
-    let snapped = false;
     for (const change of changes) {
       if (change.type !== 'position' || !change.position || change.dragging) continue;
       if (snap?.ids.has(change.id) && (snap.offset.x || snap.offset.y)) {
-        snapped = true;
         moved.set(change.id, { x: change.position.x + snap.offset.x, y: change.position.y + snap.offset.y });
       } else moved.set(change.id, change.position);
     }
     if (!moved.size) return;
     const current = graph.current;
     const tree = topicTree(current);
-    let changed = false;
-    let layoutChanged = false;
+    let changed = false, delta: Point | undefined;
+    const round = (value: number) => Math.round(value * 100) / 100;
     const nodes = current.nodes.map(node => {
       const position = moved.get(node.id);
       // Positions on screen are projected (topic layout, label auto-fit); store the movement, not the projection.
       const shown = flow.getNode(node.id)?.data.node ?? node;
-      if (!position || tree.incoming.has(node.id) || (shown.x === position.x && shown.y === position.y)) return node;
+      if (!position || tree.incoming.has(node.id) || isLocked(node) || (shown.x === position.x && shown.y === position.y)) return node;
       changed = true;
-      layoutChanged ||= tree.topics.has(node.id) || shown !== node;
-      return { ...node, x: node.x + position.x - shown.x, y: node.y + position.y - shown.y };
+      delta ??= { x: position.x - shown.x, y: position.y - shown.y };
+      return { ...node, x: round(node.x + position.x - shown.x), y: round(node.y + position.y - shown.y) };
     });
-    if (changed) commit({ ...current, nodes }, layoutChanged || snapped);
+    // Everything in one drag moves by the same amount, so the selected lines and the bends between moved shapes
+    // follow by that amount too.
+    const edges = delta ? shiftEdges(current.edges, delta, travellers(moved.keys()), carry.current?.picked ?? new Set()) : current.edges;
+    // Always redraw: it refreshes the projected `data.node` of what moved, which the next drag is measured against.
+    if (changed) commit({ ...current, nodes, edges });
+    // Sub-topics are placed by the layout; dragged along in a selection, they return to their slot.
+    else if (carry.current?.shown || [...moved.keys()].some(id => tree.incoming.has(id))) replaceScene(current);
   }
 
   function fitGraph(duration: number, selected = false) {
@@ -1901,6 +2658,49 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   }
   const zoomIn = () => zoomStep(1.2);
   const zoomOut = () => zoomStep(1 / 1.2);
+
+  /** Zooms by `factor`, keeping the flow point under `client` where it is. */
+  function zoomAround(factor: number, client: Point) {
+    const rect = store.getState().domNode?.getBoundingClientRect(), view = flow.getViewport();
+    const zoom = Math.max(.15, Math.min(2.5, view.zoom * factor));
+    if (!rect || zoom === view.zoom) return;
+    const px = client.x - rect.left, py = client.y - rect.top;
+    zoomTarget.current = null;
+    void flow.setViewport({ x: px - (px - view.x) * zoom / view.zoom, y: py - (py - view.y) * zoom / view.zoom, zoom });
+  }
+
+  /** Scroll and ctrl/⌘-scroll over a surface React Flow cannot see (the pen layer), matching its own speeds. */
+  function wheelView(event: WheelEvent) {
+    const lines = event.deltaMode === 1;
+    if (event.ctrlKey || event.metaKey) {
+      zoomAround(2 ** (-event.deltaY * (lines ? .05 : .002) * (event.ctrlKey && mac ? 10 : 1)), { x: event.clientX, y: event.clientY });
+      return;
+    }
+    const unit = (lines ? 20 : 1) * .5, view = flow.getViewport();
+    const sideways = !mac && event.shiftKey && !event.deltaX;
+    void flow.setViewport({ x: view.x - (sideways ? event.deltaY : event.deltaX) * unit, y: view.y - (sideways ? 0 : event.deltaY) * unit, zoom: view.zoom });
+  }
+
+  /**
+   * Keeps keyboard focus on the hidden type-to-edit field after a click on a dock or toolbar button, and whenever the
+   * canvas itself (or the workspace around it, as right after opening) gets focus back. With focus anywhere else an
+   * IME is not engaged, so the first key of a Chinese word would arrive as a bare letter.
+   */
+  function refocusPrimed() {
+    requestAnimationFrame(() => {
+      const surface = canvas.current, active = document.activeElement;
+      if (!surface || !alive.current) return;
+      if (active && active !== document.body && !active.contains(surface)) {
+        if (!surface.contains(active) || active.matches('input,textarea,select,[contenteditable=true]')
+          || active.getAttribute('aria-expanded') === 'true'
+          || active.closest('.canvas-outline,.canvas-search-bar,.canvas-style-panel,.canvas-shape-picker,.canvas-shortcuts,[role="menu"]')) return;
+      }
+      // Moving focus out of an open panel or menu would close it.
+      if (document.querySelector('.canvas-style-panel[data-state="open"],.canvas-shape-picker[data-state="open"],'
+        + '.canvas-shortcuts[data-state="open"],.menu[data-state="open"]')) return;
+      surface.querySelector<HTMLElement>('[data-primed]')?.focus({ preventScroll: true });
+    });
+  }
   const resetZoom = () => {
     zoomTarget.current = { value: 1, until: performance.now() + viewportDuration() + 60 };
     void flow.zoomTo(1, { duration: viewportDuration() });
@@ -1948,18 +2748,14 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   }
 
   function nudge(key: string, shift: boolean, repeat: boolean) {
-    const current = graph.current, selected = selectionIds().nodes, tree = topicTree(current);
+    const current = graph.current, selected = withGroups(current, selectionIds(), entered.current);
     const step = shift ? 10 : 1;
     const x = key === 'arrowleft' ? -step : key === 'arrowright' ? step : 0;
     const y = key === 'arrowup' ? -step : key === 'arrowdown' ? step : 0;
-    let changed = false;
-    const nodes = current.nodes.map(node => {
-      if (!selected.has(node.id) || tree.incoming.has(node.id)) return node;
-      changed = true;
-      return { ...node, x: node.x + x, y: node.y + y };
-    });
-    if (!changed) return;
-    const next = { ...current, nodes };
+    const { fixed, followers } = topicFollowers(current);
+    // Shapes and the selected lines move together; sub-topics keep their slot and locked items stay.
+    const next = moveElements(current, { x, y }, selected, fixed, followers);
+    if (next === current) return;
     if (!repeat) commit(next);
     else {
       graph.current = next;
@@ -1972,10 +2768,10 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     if (tool !== 'select' || spaceHeld.current || selected.nodes.size + selected.edges.size !== 1) return false;
     if (selected.nodes.size) {
       const node = flow.getNode([...selected.nodes][0])?.data.node;
-      return !!node && node.shape !== 'ink' && !(node.shape === 'image' && node.image);
+      return !!node && node.shape !== 'ink' && !(node.shape === 'image' && node.image) && !isLocked(node);
     }
     const edge = flow.getEdge([...selected.edges][0]);
-    return !!edge?.data?.controls;
+    return !!edge?.data?.controls && !edge.data.locked;
   }
 
   const keyboard = useRef<(event: KeyboardEvent) => void>(() => {});
@@ -1985,6 +2781,8 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     const primedTarget = !!target?.matches('[data-primed]');
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229
       || (!primedTarget && target?.closest('input,textarea,select,[contenteditable=true]'))) return;
+    // The workspace is closing; an edit made now would not be written back.
+    if (performance.now() < exitUntil.current) return;
     const key = event.key.toLowerCase();
     const mod = event.metaKey || event.ctrlKey;
     const run = (action: () => void) => {
@@ -1992,13 +2790,17 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       event.stopPropagation();
       action();
     };
+    // With one editable item selected, every printable key starts its label, `?`, `-` and `+` included; the bare-key
+    // shortcuts below apply only otherwise.
+    const printable = event.key.length === 1 && key !== ' ' && !mod && !event.altKey;
+    const typing = printable && soleEditable(selectionIds());
     const helpKey = key === '?' || (event.shiftKey && (key === '/' || event.code === 'Slash'));
-    if (helpKey && !mod && !event.altKey && !quick.current && !contextOpen) {
+    if (helpKey && !typing && !mod && !event.altKey && !quick.current && !contextOpen) {
       run(() => { setPicker(null); setShortcutsOpen(value => !value); });
       return;
     }
     if (key === 'escape' && shortcutsOpen) { run(() => setShortcutsOpen(false)); return; }
-    if (key === 'escape' && mindSearchOpen) { run(() => { setMindSearchOpen(false); canvas.current?.focus({ preventScroll: true }); }); return; }
+    if (key === 'escape' && mindSearchOpen) { run(closeMindSearch); return; }
     if (key === 'escape' && relatingRef.current) { run(() => { clearRelating(); setFeedback(''); }); return; }
     if (key === 'escape' && picker) { run(() => setPicker(null)); return; }
     if (key === 'escape' && quick.current) { run(() => closeQuick(false)); return; }
@@ -2012,7 +2814,11 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       // Esc never leaves the editor: it cancels the tool, then clears the selection, then does nothing.
       run(() => {
         if (gesture.current || tool !== 'select') choose('select');
-        else if (hasSelection) selectOnly({});
+        else if (entered.current) {
+          // Leaving an opened group selects it whole again.
+          entered.current = null;
+          selectGroups();
+        } else if (hasSelection) selectOnly({});
       });
       return;
     }
@@ -2027,15 +2833,17 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       }
       return;
     }
-    if (key === '=' || key === '+') { run(zoomIn); return; }
-    if (key === '-') { run(zoomOut); return; }
     if (mod) {
-      if (key === 'a') run(selectAll);
+      if (key === '=' || key === '+') run(zoomIn);
+      else if (key === '-') run(zoomOut);
+      else if (key === 'g' && !mind && hasSelection) run(event.shiftKey ? ungroupSelected : groupSelected);
+      else if (key === 'l' && event.shiftKey && !mind && hasSelection) run(lockSelected);
+      else if (key === 'a') run(selectAll);
       else if (key === 'f' && mind) run(openMindSearch);
       else if (key === '0') run(resetZoom);
       else if ((key === 'c' || key === 'x') && hasSelection) run(() => void copySelection(key === 'x'));
-      else if (key === 'v') run(() => void pasteFromMenu());
-      else if (key === 'd' && hasSelection) run(() => insertFragment(readSelection(selected.nodes, selected.edges)));
+      else if (key === 'v') armPaste();
+      else if (key === 'd' && hasSelection) run(() => duplicateSelection(selected.nodes, selected.edges));
       else if (key === 'z' || key === 'y') run(() => stepHistory(key === 'y' || event.shiftKey));
       return;
     }
@@ -2048,15 +2856,17 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       });
       return;
     }
-    if (event.shiftKey && (event.code === 'Digit1' || key === '!')) { run(fit); return; }
-    if (event.shiftKey && (event.code === 'Digit2' || key === '@')) { run(() => fitGraph(viewportDuration(true), true)); return; }
-    const typing = soleEditable(selected);
-    if (typing && event.key.length === 1 && key !== ' ') {
+    if (typing) {
       // Type-to-edit: the character lands in the item's (focused, invisible) label field, which IME also composes into.
       if (primedTarget) return;
       canvas.current?.querySelector<HTMLElement>('[data-primed]')?.focus({ preventScroll: true });
       return;
     }
+    if (!event.altKey && (key === '=' || key === '+')) { run(zoomIn); return; }
+    if (!event.altKey && key === '-') { run(zoomOut); return; }
+    if (event.shiftKey && (event.code === 'Digit1' || key === '!')) { run(fit); return; }
+    if (event.shiftKey && (event.code === 'Digit2' || key === '@')) { run(() => fitGraph(viewportDuration(true), true)); return; }
+    if (event.shiftKey && key === 'o') { run(toggleMinimap); return; }
     if (event.shiftKey && !hasSelection) {
       if (key === 'g') { run(toggleGrid); return; }
       if (key === 'q' && !mind) { run(toggleQuick); return; }
@@ -2082,7 +2892,8 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       }
       return;
     }
-    if (hasSelection) return;
+    // Single editable selections never get here with a printable key (it starts the label), so tools stay reachable
+    // with several items or a stroke selected.
     if (key === '0') { run(fit); return; }
     const toolKey = (['select', 'hand', ...tools, ...(!mind ? ['line'] as const : [])] as const)
       .find(candidate => canvasTools[candidate].shortcut.toLowerCase() === key);
@@ -2100,29 +2911,78 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       setSpace(false);
     };
     const releaseKey = (event: KeyboardEvent) => { if (event.code === 'Space') releaseSpace(); };
+    const paste = (event: ClipboardEvent) => paster.current(event);
+    // WebKit only enables Paste outside text fields when `beforepaste` is cancelled.
+    const allowPaste = (event: Event) => { if (ownsClipboard(event.target)) event.preventDefault(); };
+    // Trackpad pinch arrives as gesture events in WebKit (other engines send ctrl+wheel, which React Flow handles).
+    const surface = canvas.current;
+    let pinch = 1;
+    const overControls = (event: Event) => event.target instanceof Element && !!event.target.closest('.canvas-outline,.canvas-dock,.canvas-object-tools');
+    const pinchStart = (event: Event) => { event.preventDefault(); pinch = 1; };
+    const pinchMove = (event: Event) => {
+      event.preventDefault();
+      const { scale, clientX, clientY } = event as Event & { scale: number; clientX: number; clientY: number };
+      if (!(scale > 0) || overControls(event)) return;
+      zoomAround(scale / pinch, { x: clientX, y: clientY });
+      pinch = scale;
+    };
     window.addEventListener('keydown', listener, true);
     window.addEventListener('keyup', releaseKey, true);
     window.addEventListener('blur', releaseSpace);
+    window.addEventListener('paste', paste);
+    window.addEventListener('beforepaste', allowPaste);
+    surface?.addEventListener('gesturestart', pinchStart, { passive: false });
+    surface?.addEventListener('gesturechange', pinchMove, { passive: false });
     return () => {
       alive.current = false;
       adjustment.current?.abort();
       window.removeEventListener('keydown', listener, true);
       window.removeEventListener('keyup', releaseKey, true);
       window.removeEventListener('blur', releaseSpace);
+      window.removeEventListener('paste', paste);
+      window.removeEventListener('beforepaste', allowPaste);
+      surface?.removeEventListener('gesturestart', pinchStart);
+      surface?.removeEventListener('gesturechange', pinchMove);
       cancelAnimationFrame(previewFrame.current);
       cancelAnimationFrame(relatingFrame.current);
-      cancelLayoutAnim();
+      cancelAnimationFrame(topicFrame.current);
+      cancelAnimationFrame(draftFrame.current);
+      cancelLayoutAnim(false);
       window.clearTimeout(freshTimer.current);
+      window.clearTimeout(pasteWait.current);
     };
+    // Everything used here reads refs or stable handles.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const firstOutline = useRef(true);
   useEffect(() => {
-    // Opening or closing the outline changes the free area; re-fit so the map isn't hidden under the panel.
-    if (firstOutline.current) { firstOutline.current = false; return; }
-    fitGraph(viewportDuration(true));
+    // Opening the outline covers the right of the canvas. Keep the user's zoom and place; only slide the view left
+    // when the selection (or, with none, the map) would end up under the panel. Closing uncovers and needs nothing.
+    const surface = canvas.current;
+    if (!outline || !surface) return;
+    const chosen = store.getState().nodes.filter(node => node.selected && node.type === 'diagram').map(node => node.id);
+    const bounds = chosen.length ? flow.getNodesBounds(chosen) : graphBounds(graph.current);
+    if (!bounds) return;
+    const rect = surface.getBoundingClientRect(), limit = rect.right - 336 - 16;
+    const left = flow.flowToScreenPosition({ x: bounds.x, y: bounds.y }).x;
+    const right = flow.flowToScreenPosition({ x: bounds.x + bounds.width, y: bounds.y }).x;
+    const overlap = right - limit, room = Math.max(0, left - rect.left - 78);
+    // A selection is always brought out from under the panel; the whole map only moves into free space on its left.
+    const shift = chosen.length ? overlap : Math.min(overlap, room);
+    if (shift <= 0) return;
+    const view = flow.getViewport();
+    zoomTarget.current = null;
+    void flow.setViewport({ x: view.x - shift, y: view.y, zoom: view.zoom }, { duration: viewportDuration() });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [outline]);
+
+  // React Flow clears its marquee before reporting the end of a selection, so the last one is kept as it is drawn.
+  useEffect(() => store.subscribe(state => {
+    if (state.userSelectionActive && state.userSelectionRect) {
+      const { x, y, width, height } = state.userSelectionRect;
+      marquee.current = { x, y, width, height };
+    }
+  }), [store]);
 
   useEffect(() => {
     if (!feedback) return;
@@ -2183,13 +3043,37 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     },
     close() {
       setOutline(false);
-      canvas.current?.focus({ preventScroll: true });
+      focusCanvas();
     },
   };
+
+  // The outline and the decoration layer are memoised; they get one stable set of callbacks that forwards to the latest.
+  const outlineLatest = useRef(outlineActions);
+  outlineLatest.current = outlineActions;
+  const outlineHandlers = useMemo<OutlineActions>(() => ({
+    rename: (id, label) => outlineLatest.current.rename(id, label),
+    insert: id => outlineLatest.current.insert(id),
+    indent: id => outlineLatest.current.indent(id),
+    outdent: id => outlineLatest.current.outdent(id),
+    toggle: id => outlineLatest.current.toggle(id),
+    patch: (id, change) => outlineLatest.current.patch(id, change),
+    remove: id => outlineLatest.current.remove(id),
+    select: id => outlineLatest.current.select(id),
+    close: () => outlineLatest.current.close(),
+  }), []);
+  const decoration = useRef({ select: (id: string) => selectOnly({ node: id }), patch: patchTopic });
+  decoration.current = { select: id => selectOnly({ node: id }), patch: patchTopic };
+  const selectDecorated = useCallback((id: string) => decoration.current.select(id), []);
+  const patchDecorated = useCallback((id: string, change: Partial<MindTopic>) => decoration.current.patch(id, change), []);
 
   function toggleOutline() {
     setOutline(value => !value);
     setRevision(value => value + 1);
+  }
+
+  function leave() {
+    exitUntil.current = performance.now() + 400;
+    onExit();
   }
 
   function toolButton(value: keyof typeof canvasTools) {
@@ -2207,12 +3091,13 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const canvasContent = <div ref={canvas} tabIndex={-1} className="block-canvas" data-kind={initial.kind}
     data-tool={panning ? 'hand' : tool} data-right-pan={rightPan || undefined} data-relating={relatingFrom ? 'true' : undefined}
     data-placement={!panning && isShapeTool(tool)} data-adjusting={adjusting} data-multiple={selection > 1}
-    onContextMenuCapture={canvasContext} onPaste={pasteEvent}
+    onContextMenuCapture={canvasContext}
     onDragOver={dragOverCanvas} onDrop={dropOnCanvas}
     onPointerDownCapture={startPlacement} onPointerMoveCapture={moveRightPan}
     onPointerMove={relatingFrom ? moveRelatingPreview : isShapeTool(tool) || isLineTool(tool) ? movePlacement : undefined}
-    onPointerUpCapture={finishPlacement} onPointerCancelCapture={event => endRightPan(event, false)}
-    onPointerLeave={() => { if (!gesture.current) hidePlacement(); }}
+    onPointerUpCapture={finishPlacement} onPointerUp={refocusPrimed} onPointerCancelCapture={event => endRightPan(event, false)}
+    onPointerLeave={() => { pointerAt.current = null; if (!gesture.current) hidePlacement(); }}
+    onFocus={event => { if (event.target === event.currentTarget) refocusPrimed(); }}
     onDoubleClick={event => {
       // Double-click on empty canvas creates a floating topic (mind) or text box (board/flow).
       if (tool !== 'select' || panning || !(event.target instanceof Element) || !event.target.classList.contains('react-flow__pane')) return;
@@ -2227,15 +3112,24 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     <ReactFlow<CanvasNode, CanvasEdge> defaultNodes={initialScene.nodes} defaultEdges={initialScene.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
       onNodesChange={recordMoves} onSelectionChange={changedSelection}
       onNodeDragStart={(_, node, nodes) => beginDrag(node, nodes)}
-      onNodeDrag={(event, node, nodes) => { previewTopicDrag(event, node); snapDrag(event, nodes); }}
+      onNodeDrag={(event, node, nodes) => { previewTopicDrag(event, node); snapDrag(event, nodes); carryDrag(nodes); }}
       onNodeDragStop={(event, node) => { endDrag(); finishTopicDrag(event, node); }}
       onSelectionDragStart={(_, nodes) => beginDrag(undefined, nodes)}
-      onSelectionDrag={(event, nodes) => snapDrag(event, nodes)} onSelectionDragStop={endDrag}
-      onNodeDoubleClick={(_, node) => { if (tool === 'select') startText(node.data.node); }}
-      onNodeClick={(_, node) => {
+      onSelectionDrag={(event, nodes) => { snapDrag(event, nodes); carryDrag(nodes); }} onSelectionDragStop={endDrag}
+      onSelectionStart={() => { marquee.current = null; }} onSelectionEnd={finishMarquee}
+      onNodeDoubleClick={(_, node) => { if (tool === 'select' && !enterGroup(node.id)) startText(node.data.node); }}
+      onNodeClick={(event, node) => {
         if (relatingRef.current && node.data.node.topicView) {
           completeRelating(node.id);
           return;
+        }
+        // A multi-select click that took a grouped shape out of the selection takes its whole group out.
+        const group = groupIndex(graph.current).get('n:' + node.id);
+        if (group && group !== entered.current && (event.shiftKey || event.metaKey || event.ctrlKey) && !flow.getNode(node.id)?.selected) {
+          const chosen = selectionIds(), members = groupsOf(graph.current).get(group)!;
+          for (const id of members.nodes) chosen.nodes.delete(id);
+          for (const id of members.edges) chosen.edges.delete(id);
+          setSelected(chosen);
         }
         if (!isLineTool(tool) || panning || node.data.node.shape === 'ink') return;
         if (source.current && source.current !== node.id) {
@@ -2248,9 +3142,25 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       }}
       onPaneClick={() => {
         source.current = null;
+        entered.current = null;
         if (relatingRef.current) clearRelating();
       }}
-      onEdgeDoubleClick={(_, edge) => { if (tool === 'select' && !edge.data?.edge.branch) startEdgeText(edge.id); }}
+      onEdgeClick={(_, edge) => {
+        const group = groupIndex(graph.current).get('e:' + edge.id);
+        if (group !== entered.current) entered.current = null;
+        selectGroups();
+      }}
+      onEdgeDoubleClick={(_, edge) => {
+        if (tool !== 'select' || edge.data?.edge.branch) return;
+        const group = groupIndex(graph.current).get('e:' + edge.id);
+        if (group && group !== entered.current) {
+          entered.current = group;
+          selectOnly({ edge: edge.id });
+          setFeedback('正在编辑组合内的图形，按 Esc 或点击组合外退出');
+          return;
+        }
+        startEdgeText(edge.id);
+      }}
       onConnect={edge => { connect(edge); source.current = null; }}
       onConnectEnd={endConnection} onReconnect={reconnect}
       onReconnectStart={() => { reconnecting.current = true; setAdjusting(true); }} onReconnectEnd={endReconnect}
@@ -2260,44 +3170,53 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       elementsSelectable={!panning && (tool === 'select' || isLineTool(tool))}
       edgesReconnectable={!mind && !panning && tool === 'select'} reconnectRadius={6} deleteKeyCode={null}
       panOnDrag={panning || tool === 'hand' ? true : [1]} panActivationKeyCode={null}
-      panOnScroll={tool !== 'pen' || panning} zoomOnScroll={false} zoomActivationKeyCode={['Meta', 'Control']}
-      zoomOnDoubleClick={false} zoomOnPinch={tool !== 'pen'} selectionOnDrag={!panning && tool === 'select'} selectionMode={SelectionMode.Partial}
-      minZoom={0.15} maxZoom={2.5} onInit={() => fitGraph(0)}
+      panOnScroll zoomOnScroll={false} zoomActivationKeyCode={['Meta', 'Control']}
+      zoomOnDoubleClick={false} zoomOnPinch selectionOnDrag={!panning && tool === 'select'} selectionMode={SelectionMode.Partial}
+      multiSelectionKeyCode={['Shift', 'Meta', 'Control']} selectionKeyCode={null}
+      minZoom={0.15} maxZoom={2.5} onInit={() => { fitGraph(0); refocusPrimed(); }}
       onlyRenderVisibleElements={cullNodes} proOptions={{ hideAttribution: true }}>
       {grid && <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />}
-      {mind && <ViewportPortal>
-        <MindDecorations block={graph.current} onSelectTopic={id => selectOnly({ node: id })} onPatchTopic={patchTopic} />
+      {minimap && <MiniMap<CanvasNode> className="canvas-minimap" position="bottom-right" pannable zoomable ariaLabel="小地图"
+        nodeColor={minimapColor} nodeStrokeWidth={0} nodeBorderRadius={3} />}
+      {hasTopics && <ViewportPortal>
+        <MindDecorations block={graph.current} onSelectTopic={selectDecorated} onPatchTopic={patchDecorated} />
         {relatingFrom && <svg className="canvas-relating-preview" aria-hidden="true"><path ref={relatingPreview} /></svg>}
       </ViewportPortal>}
       <SnapGuides path={guidePath} />
       <SelectionFrame arrange={arrange} tools={!mind && tool === 'select' && !panning && !adjusting}
-        onExport={mode => void exportImage(mode, 'selection')} />
+        onExport={mode => void exportImage(mode, 'selection')}
+        onGroup={groupSelected} onUngroup={ungroupSelected} onLock={lock => {
+          const { nodes, edges } = selectionIds();
+          lockElements(nodes, edges, lock);
+        }} />
     </ReactFlow>
     {mind && mindSearchOpen && <div className="canvas-search-bar" role="search" aria-label="搜索主题">
       <Search size={14} />
       <input ref={mindSearchInput} type="text" value={mindQuery} placeholder="搜索主题、标签或备注…"
         onChange={event => {
-          const val = event.target.value;
-          setMindQuery(val);
-          setMindMatchIndex(0);
-          const term = val.trim().toLowerCase();
-          if (term) {
-            const first = graph.current.nodes.find(node => isTopic(graph.current, node)
-              && [node.label, ...(node.topic?.tags ?? []), node.topic?.note ?? ''].some(field => field.toLowerCase().includes(term)));
-            if (first) focusSearchMatch(first.id);
-          }
+          const value = event.target.value;
+          setMindQuery(value);
+          // Pinyin being composed is not a search term yet; composition end applies the result.
+          if (!mindComposing.current && !(event.nativeEvent as InputEvent).isComposing) searchFor(value);
+        }}
+        onCompositionStart={() => { mindComposing.current = true; }}
+        onCompositionEnd={event => {
+          mindComposing.current = false;
+          searchFor(event.currentTarget.value);
         }}
         onKeyDown={event => {
           event.stopPropagation();
-          if (event.key === 'Escape') { setMindSearchOpen(false); canvas.current?.focus({ preventScroll: true }); }
+          // Enter and Esc belong to the IME while it is composing.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === 'Escape') closeMindSearch();
           else if (event.key === 'Enter') { event.preventDefault(); stepSearchMatch(event.shiftKey ? -1 : 1); }
         }} />
-      {mindQuery.trim() && <span className="canvas-search-count">
+      {mindTerm.trim() && <span className="canvas-search-count">
         {mindMatches.length ? `${(mindMatchIndex % mindMatches.length) + 1} / ${mindMatches.length}` : '0 / 0'}
       </span>}
       <IconButton label="上一个匹配" disabled={!mindMatches.length} onClick={() => stepSearchMatch(-1)}><ChevronUp size={15} /></IconButton>
       <IconButton label="下一个匹配" disabled={!mindMatches.length} onClick={() => stepSearchMatch(1)}><ChevronDown size={15} /></IconButton>
-      <IconButton label="关闭搜索" onClick={() => { setMindSearchOpen(false); canvas.current?.focus({ preventScroll: true }); }}><X size={15} /></IconButton>
+      <IconButton label="关闭搜索" onClick={closeMindSearch}><X size={15} /></IconButton>
     </div>}
     {summary === 'empty' && !mind && <div className="canvas-empty" role="note">
       <strong>{board ? '空白画板' : '空白流程图'}</strong>
@@ -2308,19 +3227,31 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         <li>按 <kbd>?</kbd> 查看全部快捷键</li>
       </ul>
     </div>}
+    {summary === 'empty' && mind && <div className="canvas-empty" role="note">
+      <strong>空白思维导图</strong>
+      <ul>
+        <li>双击空白处添加中心主题，粘贴文字也会成为主题</li>
+        <li>按 <kbd>?</kbd> 查看全部快捷键</li>
+      </ul>
+      <button type="button" className="button canvas-empty-action" onClick={() => addTopic()}>添加中心主题</button>
+    </div>}
     {summary === 'lonely' && mind && <div className="canvas-hint" role="note">
       选中主题后按 <kbd>Tab</kbd> 添加子主题，按 <kbd>Enter</kbd> 添加同级主题，直接输入即可改名
     </div>}
-    {outlinePresence.mounted && mind && <MindOutline block={graph.current} focus={outlineFocus} selectedId={sole} onFocused={outlineFocused} actions={outlineActions} state={outlinePresence.state} />}
+    {outlinePresence.mounted && mind && <MindOutline block={graph.current} focus={outlineFocus} selectedId={sole} onFocused={outlineFocused} actions={outlineHandlers} state={outlinePresence.state} />}
     <div ref={measureHud} className="canvas-measure-hud" hidden aria-hidden="true" />
     {isShapeTool(tool) && <div ref={ghost} className={'canvas-placement is-' + tool} hidden aria-hidden="true">
       {isGraphShape(tool) ? <ShapeArt shape={tool} className="diagram-shape-art" /> : <span className="diagram-shape"
         style={tool === 'note' ? { backgroundColor: noteColor } : undefined} />}
     </div>}
     {isLineTool(tool) && <svg className="canvas-line-preview" aria-hidden="true"><path ref={linePreview} /></svg>}
-    {tool === 'pen' && !space && <InkLayer add={node => commit({ ...graph.current, nodes: [...graph.current.nodes, node] })} />}
+    {tool === 'pen' && !space && <InkLayer moveView={wheelView} pen={pen}
+      add={node => commit({ ...graph.current, nodes: [...graph.current.nodes, node] })} />}
+    {tool === 'eraser' && !space && <EraserLayer moveView={wheelView}
+      strokes={() => graph.current.nodes.filter(node => node.shape === 'ink' && !isLocked(node))}
+      erase={ids => removeElements(new Set(ids), new Set())} />}
     <div className="canvas-dock canvas-tools" role="group" aria-label="画布工具">
-      <IconButton label="返回文档" onClick={onExit}><ArrowLeft size={18} /></IconButton>
+      <IconButton label="返回文档" onClick={leave}><ArrowLeft size={18} /></IconButton>
       <span className="canvas-separator" />
       {toolButton('select')}{toolButton('hand')}
       <span className="canvas-separator" />
@@ -2346,7 +3277,10 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         {tools.map(value => value === 'note'
           ? <NotePicker key={value} open={picker === 'notes'} active={tool === 'note'} shortcut={canvasKeys.note} value={noteColor}
               onOpenChange={open => togglePicker('notes', open)} onPick={color => { setNoteColor(color); choose('note'); }} />
-          : toolButton(value))}
+          : value === 'pen'
+            ? <PenPicker key={value} open={picker === 'pen'} active={tool === 'pen'} shortcut={canvasKeys.pen} value={pen}
+                onOpenChange={open => togglePicker('pen', open)} onChange={choosePen} />
+            : toolButton(value))}
       </>}
       {board && <IconButton label="插入图片" onClick={() => void pickImage().then(image => {
         if (!image || !canvas.current) return;
@@ -2362,23 +3296,36 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     </div>
     <CanvasZoom fit={fit} zoomIn={zoomIn} zoomOut={zoomOut} reset={resetZoom} kind={initial.kind}
       help={shortcutsOpen} onHelp={setShortcutsOpen} selection={selection}
+      minimap={minimap} onMinimap={toggleMinimap} busy={exporting}
       onExport={(mode, scope) => void exportImage(mode, scope)}
       onExportMarkdown={mind ? mode => void exportMarkdown(mode) : undefined} />
     {quickLink && <QuickShapes at={quickLink.screen} onPick={shape => closeQuick(false, shape)} onClose={closeQuick} />}
-    {feedbackPresence.mounted && <div className="canvas-feedback" data-state={feedbackPresence.state} role="status">{feedback || feedbackText}</div>}
+    {feedbackPresence.mounted && <div className="canvas-feedback" data-state={feedbackPresence.state} role="status">
+      {uploads > 0 ? '正在插入图片…' : exporting ? '正在导出图片…' : feedback || feedbackText}
+    </div>}
   </div>;
 
   const item = (label: string, icon: React.ReactNode, action: () => void, shortcut?: string, danger = false) =>
     <ContextMenu.Item className={'menu-item' + (danger ? ' danger' : '')} onSelect={action}>
       {icon}<span>{label}</span>{shortcut && <kbd>{shortcut}</kbd>}
     </ContextMenu.Item>;
-  return <CanvasState.Provider value={canvasState}><ContextMenu.Root onOpenChange={setContextOpen}>
+  const contextStored = shapeSelected ?? (contextEdge ? graph.current.edges.find(edge => graphEdgeId(edge) === contextEdge) : undefined);
+  const contextLocked = !!contextStored && isLocked(contextStored);
+  // Lock and group belong to shapes and connectors on boards and flowcharts; topics follow their tree.
+  const groupItems = !mind && !topicSelected && contextStored && <>
+    <ContextMenu.Separator className="menu-separator" />
+    {item(contextLocked ? '解锁' : '锁定', contextLocked ? <LockOpen size={15} /> : <Lock size={15} />, lockSelected, canvasKeys.lock)}
+    {!!groupOf(contextStored) && item('取消组合', <Ungroup size={15} />, ungroupSelected, canvasKeys.ungroup)}
+    {selection > 1 && item('组合', <Group size={15} />, groupSelected, canvasKeys.group)}
+    <ContextMenu.Separator className="menu-separator" />
+  </>;
+  return <CanvasState.Provider value={canvasFacts}><ContextMenu.Root onOpenChange={setContextOpen}>
     <ContextMenu.Trigger asChild>{canvasContent}</ContextMenu.Trigger>
     <ContextMenu.Content className="menu canvas-context" aria-label="画板菜单" collisionPadding={12}>
       {(shapeSelected || contextEdge) && <>
         {item('剪切', <Scissors size={15} />, () => void copySelection(true), modifier + ' X')}
         {item('复制', <Copy size={15} />, () => void copySelection(), modifier + ' C')}
-        {shapeSelected && item('创建副本', <CopyPlus size={15} />, () => duplicateNodes([shapeSelected.id]), modifier + ' D')}
+        {shapeSelected && item('创建副本', <CopyPlus size={15} />, () => duplicateSelection(new Set([shapeSelected.id]), new Set()), modifier + ' D')}
         <ContextMenu.Separator className="menu-separator" />
         {item('下载为图片', <Download size={15} />, () => void exportImage('download', 'selection'))}
         {item('复制图片到粘贴板', <Copy size={15} />, () => void exportImage('copy', 'selection'))}
@@ -2402,12 +3349,14 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         {item('编辑主题', <Type size={15} />, () => startText(topicSelected), 'F2')}
         {item('删除主题', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
       </> : shapeSelected ? <>
-        {item('移到顶层', <ArrowUpToLine size={15} />, () => stackNode(shapeSelected.id, true))}
-        {item('移到底层', <ArrowDownToLine size={15} />, () => stackNode(shapeSelected.id, false))}
-        {item('删除图形', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
+        {!contextLocked && item('移到顶层', <ArrowUpToLine size={15} />, () => stackNode(shapeSelected.id, true))}
+        {!contextLocked && item('移到底层', <ArrowDownToLine size={15} />, () => stackNode(shapeSelected.id, false))}
+        {groupItems}
+        {!contextLocked && item('删除图形', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
       </> : contextEdge ? <>
-        {item('编辑连线文字', <Type size={15} />, () => startEdgeText(contextEdge))}
-        {item('删除连线', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
+        {!contextLocked && item('编辑连线文字', <Type size={15} />, () => startEdgeText(contextEdge))}
+        {groupItems}
+        {!contextLocked && item('删除连线', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
       </> : <>
         {(mind || board) && item(mind ? '添加中心主题' : '插入思维导图', <Network size={15} />,
           () => addTopic(undefined, 'child', context?.point), board ? canvasKeys.mindmap : undefined)}
@@ -2417,13 +3366,14 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
           {item('折叠至 1 级', <FoldHorizontal size={15} />, () => applyFoldDepth(1))}
         </>}
         {item(grid ? '隐藏网格' : '显示网格', <Grid2X2 size={15} />, toggleGrid, '⇧ G')}
+        {item(minimap ? '隐藏小地图' : '显示小地图', <MapIcon size={15} />, toggleMinimap, canvasKeys.minimap)}
         {!mind && <ContextMenu.CheckboxItem className="menu-item canvas-menu-check" checked={quickCreate} onSelect={toggleQuick}>
           <Zap size={15} /><span>拖出连线后快速创建</span>
           <ContextMenu.ItemIndicator className="canvas-menu-indicator"><Check size={14} /></ContextMenu.ItemIndicator><kbd>⇧ Q</kbd>
         </ContextMenu.CheckboxItem>}
         <ContextMenu.Separator className="menu-separator" />
-        {item('放大', <ZoomIn size={15} />, zoomIn, '+')}
-        {item('缩小', <ZoomOut size={15} />, zoomOut, '−')}
+        {item('放大', <ZoomIn size={15} />, zoomIn, modifier + ' +')}
+        {item('缩小', <ZoomOut size={15} />, zoomOut, modifier + ' −')}
         {item('恢复 100%', <span className="canvas-menu-glyph" aria-hidden="true">1:1</span>, resetZoom, modifier + ' 0')}
         {item('画布全览', <Maximize size={15} />, fit, canvasKeys.fit)}
         <ContextMenu.Separator className="menu-separator" />

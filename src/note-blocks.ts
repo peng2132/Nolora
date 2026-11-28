@@ -48,6 +48,8 @@ export type MindTopic = {
 export type GraphNode = Point & {
   id: string; label: string; shape: NodeShape; size?: Size; image?: string; ink?: Ink;
   rotation?: number; style?: ShapeStyle; topic?: MindTopic;
+  /** Board items sharing a group id select, move, copy and delete together. */
+  group?: string; locked?: boolean;
 };
 export type GraphEdge = {
   id?: string;
@@ -56,6 +58,7 @@ export type GraphEdge = {
   route?: typeof edgeRoutes[number]; arrows?: typeof edgeArrows[number];
   style?: LineStyle; label?: string; bend?: Point;
   branch?: boolean;
+  group?: string; locked?: boolean;
 };
 export type GraphBlock = { version: 1; kind: GraphKind; nodes: GraphNode[]; edges: GraphEdge[] };
 
@@ -86,8 +89,13 @@ export function blockSource(block: NoteBlock) {
   // Tables keep one record per line: compact for big tables, and a change shows up as a one-line diff.
   const { records, ...rest } = stripFormulas(block);
   const head = JSON.stringify({ ...rest, records: [] }, null, 2);
+  if (!records.length) return fence + blockLanguage + '\n' + head + '\n' + fence;
   const rows = records.map(record => '    ' + JSON.stringify(record)).join(',\n');
-  return fence + blockLanguage + '\n' + head.replace('"records": []', records.length ? '"records": [\n' + rows + '\n  ]' : '"records": []') + '\n' + fence;
+  // `records` is the last key, so its empty list closes the head. Splice by position: String.replace would read
+  // "$&" or "$$" inside a cell as replacement patterns and corrupt the table.
+  const empty = '"records": []';
+  const at = head.lastIndexOf(empty);
+  return fence + blockLanguage + '\n' + head.slice(0, at) + '"records": [\n' + rows + '\n  ]' + head.slice(at + empty.length) + '\n' + fence;
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -141,6 +149,11 @@ function validTopic(value: unknown) {
     && (value.summary === undefined || typeof value.summary === 'string');
 }
 
+function validMarks(item: Record<string, unknown>) {
+  return (item.group === undefined || (typeof item.group === 'string' && item.group.length > 0))
+    && (item.locked === undefined || typeof item.locked === 'boolean');
+}
+
 function validEdge(edge: unknown, ids: Set<string>, mind: boolean): edge is GraphEdge {
   if (!object(edge)) return false;
   const attached = (end: unknown) => typeof end === 'string' && ids.has(end);
@@ -157,7 +170,8 @@ function validEdge(edge: unknown, ids: Set<string>, mind: boolean): edge is Grap
     && (edge.arrows === undefined || edgeArrows.some(arrows => arrows === edge.arrows))
     && (edge.label === undefined || typeof edge.label === 'string')
     && (edge.bend === undefined || point(edge.bend))
-    && (edge.style === undefined || validStyle(edge.style));
+    && (edge.style === undefined || validStyle(edge.style))
+    && validMarks(edge);
 }
 
 export function readBlock(json: string): NoteBlock | null {
@@ -177,7 +191,8 @@ export function readBlock(json: string): NoteBlock | null {
     && (node.image === undefined || typeof node.image === 'string')
     && (node.rotation === undefined || Number.isFinite(node.rotation))
     && (node.style === undefined || validStyle(node.style))
-    && (node.topic === undefined || validTopic(node.topic)))) return null;
+    && (node.topic === undefined || validTopic(node.topic))
+    && validMarks(node))) return null;
   const ids = new Set(nodes.map(node => node.id));
   if (!edges.every(edge => validEdge(edge, ids, value.kind === 'mind'))) return null;
   if (new Set(edges.map(graphEdgeId)).size !== edges.length) return null;

@@ -1,9 +1,20 @@
 use crate::{
     documents::{self, Documents, Format, LineEnding, Snapshot},
-    files, markdown,
+    files,
+    history::{History, Kind},
+    markdown,
 };
-use std::{fs, path::Path};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
 use uuid::Uuid;
+
+// Version history goes beside the drafts, as it does under a library's metadata folder.
+fn documents_at(drafts: PathBuf) -> Documents {
+    let history = History::new(drafts.with_file_name("history"));
+    Documents::new(drafts, history)
+}
 
 fn snapshot(
     path: &str,
@@ -34,7 +45,7 @@ fn folder_changes_preserve_nested_content_and_path_boundaries() {
     fs::write(root_path.join(note), "原稿").unwrap();
     fs::write(root_path.join("记录/周记/附件.txt"), "附件").unwrap();
     let root = files::root_handle(root_path).unwrap();
-    let mut docs = Documents::new(root_path.join(".drafts"));
+    let mut docs = documents_at(root_path.join(".drafts"));
     let saved = docs.read(&root, note, true, None).unwrap();
     docs.checkpoint(&root, snapshot(note, saved.draft_id, 1, "编辑", saved.base_revision, saved.format)).unwrap();
     assert_eq!(docs.require_no_draft_in_folder("记录").unwrap_err().code, "draft");
@@ -112,19 +123,19 @@ fn late_draft_keeps_latest_text_and_rebases_after_restart() {
         bom: false,
         line_ending: LineEnding::Crlf,
     };
-    let mut docs = Documents::new(drafts_path.clone());
+    let mut docs = documents_at(drafts_path.clone());
     let tenth = snapshot(path, id, 10, "# 周记\n第十版", base.clone(), format);
-    let first_commit = docs.save(&root, &root_path, tenth.clone()).unwrap();
+    let first_commit = docs.save(&root, &root_path, tenth.clone(), false).unwrap();
     assert_eq!(
         fs::read_to_string(root_path.join(path)).unwrap(),
         "# 周记\r\n第十版"
     );
     let eleventh = snapshot(path, id, 11, "# 周记\n第十一版", base.clone(), format);
     docs.checkpoint(&root, eleventh.clone()).unwrap();
-    let retry = docs.save(&root, &root_path, tenth).unwrap();
+    let retry = docs.save(&root, &root_path, tenth, false).unwrap();
     assert_eq!(retry.id, first_commit.id);
     drop(docs);
-    let mut recovered = Documents::new(drafts_path.clone());
+    let mut recovered = documents_at(drafts_path.clone());
     let doc = recovered.read(&root, path, true, Some(id)).unwrap();
     assert_eq!(doc.text, eleventh.text);
     assert!(doc.recovered);
@@ -135,11 +146,11 @@ fn late_draft_keeps_latest_text_and_rebases_after_restart() {
     );
 
     drop(recovered);
-    let mut recovered = Documents::new(drafts_path);
+    let mut recovered = documents_at(drafts_path);
     let doc = recovered.read(&root, path, true, Some(id)).unwrap();
     assert_eq!(doc.text, eleventh.text);
     // A checkpoint and commit can still carry the client-side pre-confirmation revision.
-    let commit = recovered.save(&root, &root_path, eleventh).unwrap();
+    let commit = recovered.save(&root, &root_path, eleventh, false).unwrap();
     recovered.confirm(&root, id, commit.id).unwrap();
     assert!(recovered.drafts().unwrap().is_empty());
     assert_eq!(
@@ -156,7 +167,7 @@ fn changed_disk_bytes_are_kept_next_to_the_recovery_draft() {
     fs::create_dir(&root_path).unwrap();
     let root = files::root_handle(&root_path).unwrap();
     fs::write(root_path.join(path), "初稿").unwrap();
-    let mut docs = Documents::new(run.path().join("drafts"));
+    let mut docs = documents_at(run.path().join("drafts"));
     let doc = docs.read(&root, path, true, None).unwrap();
     let working = snapshot(
         path,
@@ -168,7 +179,7 @@ fn changed_disk_bytes_are_kept_next_to_the_recovery_draft() {
     );
     fs::write(root_path.join(path), "外部编辑").unwrap();
     assert_eq!(
-        docs.save(&root, &root_path, working.clone())
+        docs.save(&root, &root_path, working.clone(), false)
             .unwrap_err()
             .code,
         "conflict"
@@ -180,7 +191,7 @@ fn changed_disk_bytes_are_kept_next_to_the_recovery_draft() {
     assert_eq!(docs.require_no_draft(path).unwrap_err().code, "draft");
     assert!(docs.require_no_draft("另一篇笔记.md").is_ok());
     drop(docs);
-    let recovered = Documents::new(run.path().join("drafts"))
+    let recovered = documents_at(run.path().join("drafts"))
         .read(&root, path, true, Some(working.draft_id))
         .unwrap();
     assert_eq!(recovered.text, "本地编辑");
@@ -192,7 +203,7 @@ fn exclusive_create_and_rename_do_not_overwrite_names() {
     let run = tempfile::tempdir().unwrap();
     let root = files::root_handle(run.path()).unwrap();
     fs::write(run.path().join("同名.md"), "保留").unwrap();
-    let mut docs = Documents::new(run.path().join("drafts"));
+    let mut docs = documents_at(run.path().join("drafts"));
     let new = snapshot(
         "同名.md",
         Uuid::new_v4(),
@@ -201,7 +212,7 @@ fn exclusive_create_and_rename_do_not_overwrite_names() {
         None,
         Format::default(),
     );
-    assert!(docs.save(&root, run.path(), new).is_err());
+    assert!(docs.save(&root, run.path(), new, false).is_err());
     fs::write(run.path().join("笔记.md"), "内容").unwrap();
     assert!(documents::rename(
         &root,
@@ -312,4 +323,516 @@ fn vault_stats_detect_orphans_and_zip_backup_writes_valid_archive() {
     let zip = fs::read(&dest).unwrap();
     assert!(zip.starts_with(b"PK\x03\x04"));
     assert_eq!(&zip[zip.len() - 22..zip.len() - 18], b"PK\x05\x06");
+}
+
+#[test]
+fn moving_a_note_keeps_its_bytes_and_never_replaces_a_file() {
+    let run = tempfile::tempdir().unwrap();
+    let path = fs::canonicalize(run.path()).unwrap();
+    let root = files::root_handle(&path).unwrap();
+    fs::create_dir_all(path.join("随笔/归档")).unwrap();
+    fs::write(path.join("随笔/日记.md"), "正文").unwrap();
+    fs::write(path.join("随笔/归档/占位.md"), "已有").unwrap();
+    let revision = files::hash("正文".as_bytes());
+
+    // A stale revision or an occupied destination leaves both files alone.
+    assert!(documents::relocate(&root, &path, "随笔/日记.md", "日记.md", "stale").is_err());
+    assert!(
+        documents::relocate(&root, &path, "随笔/日记.md", "随笔/归档/占位.md", &revision).is_err()
+    );
+    assert!(documents::relocate(&root, &path, "随笔/日记.md", "../外面.md", &revision).is_err());
+    assert_eq!(fs::read_to_string(path.join("随笔/日记.md")).unwrap(), "正文");
+    assert_eq!(
+        fs::read_to_string(path.join("随笔/归档/占位.md")).unwrap(),
+        "已有"
+    );
+
+    documents::relocate(&root, &path, "随笔/日记.md", "随笔/归档/日记.md", &revision).unwrap();
+    assert!(!path.join("随笔/日记.md").exists());
+    assert_eq!(
+        fs::read_to_string(path.join("随笔/归档/日记.md")).unwrap(),
+        "正文"
+    );
+    documents::relocate(&root, &path, "随笔/归档/日记.md", "日记.md", &revision).unwrap();
+    assert_eq!(fs::read_to_string(path.join("日记.md")).unwrap(), "正文");
+}
+
+#[test]
+fn mixed_line_endings_and_gbk_notes_open_for_editing() {
+    let run = tempfile::tempdir().unwrap();
+    let root = files::root_handle(run.path()).unwrap();
+
+    // Mostly CRLF with one stray LF: editable, saved back as CRLF throughout.
+    fs::write(run.path().join("混合.md"), b"a\r\nb\r\nc\nd\r\n").unwrap();
+    let mixed = documents::read_disk(&root, "混合.md", true).unwrap();
+    assert!(mixed.writable);
+    assert_eq!(mixed.text, "a\nb\nc\nd\n");
+    assert_eq!(mixed.format.line_ending, LineEnding::Crlf);
+    assert_eq!(mixed.problem.as_ref().unwrap().code, "format");
+    assert_eq!(
+        documents::encode(&mixed.text, mixed.format),
+        b"a\r\nb\r\nc\r\nd\r\n"
+    );
+
+    // "中文笔记" in GBK is not valid UTF-8.
+    let gbk = [0xd6, 0xd0, 0xce, 0xc4, 0xb1, 0xca, 0xbc, 0xc7, b'\n'];
+    assert!(documents::decode(&gbk).is_err());
+    fs::write(run.path().join("旧.md"), gbk).unwrap();
+    let legacy = documents::read_disk(&root, "旧.md", true).unwrap();
+    assert!(legacy.writable);
+    assert_eq!(legacy.text, "中文笔记\n");
+    assert_eq!(legacy.problem.as_ref().unwrap().code, "format");
+    assert_eq!(documents::decode_any(&gbk).unwrap().0, "中文笔记\n");
+
+    // Binary content still refuses to open as text.
+    fs::write(run.path().join("坏.md"), [0xff, 0x00, 0xfe, 0x01]).unwrap();
+    assert!(documents::read_disk(&root, "坏.md", true).is_err());
+
+    // A plain note carries no notice.
+    fs::write(run.path().join("普通.md"), "正文\n").unwrap();
+    assert!(documents::read_disk(&root, "普通.md", true).unwrap().problem.is_none());
+}
+
+#[test]
+fn saving_twice_keeps_one_draft_record_and_confirms_cleanly() {
+    let run = tempfile::tempdir().unwrap();
+    let root = files::root_handle(run.path()).unwrap();
+    let drafts = run.path().join("drafts");
+    let mut docs = documents_at(drafts.clone());
+    let id = Uuid::new_v4();
+    let first = docs
+        .save(&root, run.path(), snapshot("新.md", id, 1, "一", None, Format::default()), false)
+        .unwrap();
+    docs.confirm(&root, id, first.id).unwrap();
+    assert_eq!(fs::read_to_string(run.path().join("新.md")).unwrap(), "一");
+    assert!(docs.drafts().unwrap().is_empty());
+
+    let second = docs
+        .save(
+            &root,
+            run.path(),
+            snapshot("新.md", id, 2, "一二", Some(first.revision.clone()), Format::default()),
+            false,
+        )
+        .unwrap();
+    docs.confirm(&root, id, second.id).unwrap();
+    assert_eq!(fs::read_to_string(run.path().join("新.md")).unwrap(), "一二");
+    assert!(docs.drafts().unwrap().is_empty());
+
+    // An outside edit turns the next save into a conflict, and the unsaved text survives as a draft.
+    fs::write(run.path().join("新.md"), "外部修改").unwrap();
+    let conflict = docs.save(
+        &root,
+        run.path(),
+        snapshot("新.md", id, 3, "一二三", Some(second.revision), Format::default()),
+        false,
+    );
+    assert_eq!(conflict.unwrap_err().code, "conflict");
+    assert_eq!(fs::read_to_string(run.path().join("新.md")).unwrap(), "外部修改");
+    assert_eq!(docs.drafts().unwrap().len(), 1);
+    assert!(fs::read_to_string(drafts.join(format!("{id}.json")))
+        .unwrap()
+        .contains("一二三"));
+}
+
+// The record and candidate a save leaves behind when it stops while writing the candidate.
+#[cfg(unix)]
+fn interrupted_save(
+    root_path: &Path,
+    drafts: &Path,
+    path: &str,
+    before: &str,
+    text: &str,
+    candidate: &[u8],
+) -> (Uuid, PathBuf) {
+    let (id, write) = (Uuid::new_v4(), Uuid::new_v4());
+    let base = files::hash(before.as_bytes());
+    fs::write(root_path.join(path), before).unwrap();
+    fs::create_dir_all(drafts).unwrap();
+    let record = serde_json::json!({
+        "path": path, "draftId": id, "editSeq": 1, "baseRevision": base, "text": text,
+        "format": { "bom": false, "lineEnding": "lf" },
+        "pending": { "id": write, "seq": 1, "before": base, "after": files::hash(text.as_bytes()) },
+    });
+    fs::write(drafts.join(format!("{id}.json")), record.to_string()).unwrap();
+    let leftover = root_path.join(files::hidden_name(write, "write"));
+    fs::write(&leftover, candidate).unwrap();
+    (id, leftover)
+}
+
+#[cfg(unix)]
+#[test]
+fn half_written_candidate_is_cleared_instead_of_reported_as_a_conflict() {
+    let run = tempfile::tempdir().unwrap();
+    let root_path = run.path().join("vault");
+    let drafts = run.path().join("drafts");
+    fs::create_dir(&root_path).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let text = "初稿，后来写长了";
+    let mut docs = documents_at(drafts.clone());
+
+    // Reopening the note offers the draft without a problem and removes the fragment.
+    let (id, leftover) =
+        interrupted_save(&root_path, &drafts, "一.md", "初稿", text, &text.as_bytes()[..9]);
+    let doc = docs.read(&root, "一.md", true, Some(id)).unwrap();
+    assert!(doc.recovered && doc.problem.is_none());
+    assert_eq!(doc.text, text);
+    assert!(!leftover.exists());
+    assert_eq!(fs::read_to_string(root_path.join("一.md")).unwrap(), "初稿");
+    // Not knowing for certain, it went to the history rather than nowhere.
+    let history = History::new(run.path().join("history"));
+    let filed = history.list("一.md").unwrap();
+    assert_eq!(filed.len(), 1);
+    assert_eq!(filed[0].kind, Kind::Displaced);
+    assert_eq!(history.read("一.md", &filed[0].id).unwrap(), &text.as_bytes()[..9]);
+
+    // Saving again without reopening works just as well.
+    let (id, leftover) =
+        interrupted_save(&root_path, &drafts, "二.md", "初稿", text, &text.as_bytes()[..9]);
+    let base = Some(files::hash("初稿".as_bytes()));
+    let commit = docs
+        .save(&root, &root_path, snapshot("二.md", id, 1, text, base, Format::default()), false)
+        .unwrap();
+    docs.confirm(&root, id, commit.id).unwrap();
+    assert_eq!(fs::read_to_string(root_path.join("二.md")).unwrap(), text);
+    assert!(!leftover.exists());
+
+    // A save that changes nothing cannot tell a fragment from a displaced file, so there an
+    // unknown file is kept and reported.
+    let (id, leftover) = interrupted_save(&root_path, &drafts, "三.md", "初稿", "初稿", "别人的内容".as_bytes());
+    let doc = docs.read(&root, "三.md", true, Some(id)).unwrap();
+    assert_eq!(doc.problem.unwrap().code, "conflict");
+    assert_eq!(fs::read_to_string(leftover).unwrap(), "别人的内容");
+}
+
+#[test]
+fn keeping_my_version_overwrites_the_disk_and_files_what_was_there() {
+    let run = tempfile::tempdir().unwrap();
+    let root_path = run.path().join("vault");
+    fs::create_dir(&root_path).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let path = "笔记.md";
+    let on_disk = || fs::read_to_string(root_path.join(path)).unwrap();
+    let hidden = || {
+        fs::read_dir(&root_path)
+            .unwrap()
+            .filter(|entry| entry.as_ref().unwrap().file_name().to_string_lossy().starts_with('.'))
+            .count()
+    };
+    fs::write(root_path.join(path), "初稿").unwrap();
+    let mut docs = documents_at(run.path().join("drafts"));
+    let history = History::new(run.path().join("history"));
+    let doc = docs.read(&root, path, true, None).unwrap();
+    let id = doc.draft_id;
+    let edit = |seq, text: &str| snapshot(path, id, seq, text, doc.base_revision.clone(), doc.format);
+
+    fs::write(root_path.join(path), "外部编辑").unwrap();
+    assert_eq!(docs.save(&root, &root_path, edit(1, "我的版本"), false).unwrap_err().code, "conflict");
+    assert_eq!(on_disk(), "外部编辑");
+    let commit = docs.save(&root, &root_path, edit(1, "我的版本"), true).unwrap();
+    docs.confirm(&root, id, commit.id).unwrap();
+    assert_eq!(on_disk(), "我的版本");
+    assert!(docs.drafts().unwrap().is_empty());
+    assert_eq!(hidden(), 0);
+
+    // Newest first: what the save wrote, then the version it displaced.
+    let versions = history.list(path).unwrap();
+    let kinds: Vec<Kind> = versions.iter().map(|version| version.kind).collect();
+    assert_eq!(kinds, [Kind::Save, Kind::Displaced]);
+    assert_eq!(history.read(path, &versions[1].id).unwrap(), "外部编辑".as_bytes());
+    assert_eq!(history.read(path, &versions[0].id).unwrap(), "我的版本".as_bytes());
+    assert!(history.read(path, "../../drafts").is_err());
+
+    // The same edit, already saved, still wins over a later outside change.
+    fs::write(root_path.join(path), "又一次外部编辑").unwrap();
+    let commit = docs.save(&root, &root_path, edit(1, "我的版本"), true).unwrap();
+    docs.confirm(&root, id, commit.id).unwrap();
+    assert_eq!(on_disk(), "我的版本");
+    assert_eq!(history.list(path).unwrap().len(), 3);
+
+    // A note that was deleted outside is created again.
+    fs::remove_file(root_path.join(path)).unwrap();
+    assert_eq!(docs.save(&root, &root_path, edit(2, "还在"), false).unwrap_err().code, "conflict");
+    let commit = docs.save(&root, &root_path, edit(2, "还在"), true).unwrap();
+    docs.confirm(&root, id, commit.id).unwrap();
+    assert_eq!(on_disk(), "还在");
+    assert_eq!(hidden(), 0);
+}
+
+#[test]
+fn first_save_of_a_legacy_note_keeps_its_original_bytes() {
+    let run = tempfile::tempdir().unwrap();
+    let root_path = run.path().join("vault");
+    fs::create_dir(&root_path).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let path = "舊筆記.md";
+    // Big5 is not UTF-8, yet every byte pair of it also reads as GB18030, so it opens garbled.
+    let (big5, _, _) = encoding_rs::BIG5.encode("繁體中文筆記\n");
+    fs::write(root_path.join(path), &big5).unwrap();
+    let mut docs = documents_at(run.path().join("drafts"));
+    let history = History::new(run.path().join("history"));
+    let doc = docs.read(&root, path, true, None).unwrap();
+    assert_ne!(doc.text, "繁體中文筆記\n");
+    assert_eq!(doc.problem.as_ref().unwrap().code, "format");
+
+    let garbled = format!("{}自动保存", doc.text);
+    let first = docs
+        .save(&root, &root_path, snapshot(path, doc.draft_id, 1, &garbled, doc.base_revision, doc.format), false)
+        .unwrap();
+    docs.confirm(&root, doc.draft_id, first.id).unwrap();
+    let original: Vec<_> = history
+        .list(path)
+        .unwrap()
+        .into_iter()
+        .filter(|version| version.kind == Kind::Original)
+        .collect();
+    assert_eq!(original.len(), 1);
+    let bytes = history.read(path, &original[0].id).unwrap();
+    assert_eq!(bytes, big5.as_ref());
+    assert_eq!(documents::decode_as(&bytes, Some("big5")).unwrap(), "繁體中文筆記\n");
+    assert!(documents::decode_as(&bytes, Some("no-such-encoding")).is_err());
+
+    // Later saves replace UTF-8 and add nothing of that kind.
+    let second = docs
+        .save(
+            &root,
+            &root_path,
+            snapshot(path, doc.draft_id, 2, "改写", Some(first.revision), doc.format),
+            false,
+        )
+        .unwrap();
+    docs.confirm(&root, doc.draft_id, second.id).unwrap();
+    let kinds: Vec<Kind> = history.list(path).unwrap().iter().map(|version| version.kind).collect();
+    assert_eq!(kinds.iter().filter(|kind| **kind == Kind::Original).count(), 1);
+    assert_eq!(kinds.iter().filter(|kind| **kind == Kind::Save).count(), 1);
+}
+
+#[test]
+fn trashed_note_keeps_its_name_and_returns_when_the_trash_refuses_it() {
+    let run = tempfile::tempdir().unwrap();
+    let path = fs::canonicalize(run.path()).unwrap();
+    let vault = path.join("vault");
+    let bin = path.join("trash");
+    fs::create_dir_all(vault.join("随笔")).unwrap();
+    fs::create_dir(&bin).unwrap();
+    let root = files::root_handle(&vault).unwrap();
+    let note = "随笔/想法.md";
+    fs::write(vault.join(note), "正文").unwrap();
+    let revision = files::hash("正文".as_bytes());
+    let names = || {
+        let mut names: Vec<String> = fs::read_dir(vault.join("随笔"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+
+    let stale = documents::trash_with(&root, &vault, note, "stale", |_| panic!("not reached"));
+    assert_eq!(stale.unwrap_err().code, "conflict");
+
+    // The trash is handed the note under its own name, and a refusal puts the note back.
+    let refused = documents::trash_with(&root, &vault, note, &revision, |staged| {
+        assert_eq!(staged.file_name().unwrap(), "想法.md");
+        assert_eq!(fs::read_to_string(staged).unwrap(), "正文");
+        Err(files::Error::new("trash", "系统废纸篓不可用"))
+    });
+    assert_eq!(refused.unwrap_err().code, "trash");
+    assert_eq!(names(), ["想法.md"]);
+    assert_eq!(fs::read_to_string(vault.join(note)).unwrap(), "正文");
+
+    documents::trash_with(&root, &vault, note, &revision, |staged| {
+        fs::rename(staged, bin.join(staged.file_name().unwrap())).map_err(Into::into)
+    })
+    .unwrap();
+    assert!(names().is_empty());
+    assert_eq!(fs::read_to_string(bin.join("想法.md")).unwrap(), "正文");
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn saving_keeps_finder_tags_and_the_creation_date() {
+    use std::{ffi::CString, os::unix::ffi::OsStrExt};
+    let run = tempfile::tempdir().unwrap();
+    let root_path = run.path().join("vault");
+    fs::create_dir(&root_path).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let file = root_path.join("带标签.md");
+    fs::write(&file, "初稿").unwrap();
+    let c_path = CString::new(file.as_os_str().as_bytes()).unwrap();
+    let name = CString::new("com.apple.metadata:_kMDItemUserTags").unwrap();
+    let tags = b"bplist00\xa1\x01Ured\n6";
+    let set = unsafe {
+        libc::setxattr(c_path.as_ptr(), name.as_ptr(), tags.as_ptr().cast(), tags.len(), 0, 0)
+    };
+    assert_eq!(set, 0);
+    let created = fs::metadata(&file).unwrap().created().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(30));
+
+    let mut docs = documents_at(run.path().join("drafts"));
+    let doc = docs.read(&root, "带标签.md", true, None).unwrap();
+    let commit = docs
+        .save(
+            &root,
+            &root_path,
+            snapshot("带标签.md", doc.draft_id, 1, "改过的正文", doc.base_revision, doc.format),
+            false,
+        )
+        .unwrap();
+    docs.confirm(&root, doc.draft_id, commit.id).unwrap();
+
+    assert_eq!(fs::read_to_string(&file).unwrap(), "改过的正文");
+    let mut kept = [0u8; 64];
+    let size = unsafe {
+        libc::getxattr(c_path.as_ptr(), name.as_ptr(), kept.as_mut_ptr().cast(), kept.len(), 0, 0)
+    };
+    assert_eq!(&kept[..size.max(0) as usize], tags);
+    assert_eq!(fs::metadata(&file).unwrap().created().unwrap(), created);
+}
+
+#[test]
+fn history_is_trimmed_and_follows_renamed_notes() {
+    let run = tempfile::tempdir().unwrap();
+    let history = History::new(run.path().join("history"));
+    let folder = |path: &str| run.path().join("history").join(&files::hash(path.as_bytes())[..32]);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let day = 24 * 60 * 60 * 1000;
+
+    // The first save is always kept; one within five minutes of it is not.
+    history.record_save("记/甲.md", b"one").unwrap();
+    history.record_save("记/甲.md", b"two").unwrap();
+    let fresh = history.list("记/甲.md").unwrap();
+    assert_eq!(fresh.len(), 1);
+    fs::remove_file(folder("记/甲.md").join(&fresh[0].id)).unwrap();
+
+    // 70 versions spread over 70 days, plus the original-encoding copy.
+    for age in 1..=70u64 {
+        // Half a day off the boundaries, so the clock moving on cannot change the outcome.
+        let name = format!("{:013}-save", now - age * day + day / 2);
+        fs::write(folder("记/甲.md").join(name), b"old").unwrap();
+    }
+    fs::write(folder("记/甲.md").join(format!("{:013}-original", now - 400 * day)), b"gbk").unwrap();
+    history.record_save("记/甲.md", b"three").unwrap();
+    let kept = history.list("记/甲.md").unwrap();
+    let saves: Vec<_> = kept.iter().filter(|version| version.kind == Kind::Save).collect();
+    // The 20 newest stay whatever their age, then only what is younger than 30 days.
+    assert_eq!(saves.len(), 31);
+    assert!(saves.iter().all(|version| now.saturating_sub(version.time) <= 30 * day));
+    assert_eq!(kept.iter().filter(|version| version.kind == Kind::Original).count(), 1);
+    assert!(kept.windows(2).all(|pair| pair[0].time >= pair[1].time));
+
+    history.relocate("记/甲.md", "记/乙.md");
+    assert!(history.list("记/甲.md").unwrap().is_empty());
+    assert_eq!(history.list("记/乙.md").unwrap().len(), kept.len());
+    history.relocate_folder("记", "归档/记");
+    assert_eq!(history.list("归档/记/乙.md").unwrap().len(), kept.len());
+    assert!(history.list("记/乙.md").unwrap().is_empty());
+}
+
+#[test]
+fn damaged_settings_and_preferences_fall_back_and_are_set_aside() {
+    let run = tempfile::tempdir().unwrap();
+    let data = run.path().join("data");
+    let root_path = fs::canonicalize(run.path()).unwrap().join("vault");
+    fs::create_dir_all(&root_path).unwrap();
+    let id = Uuid::new_v4();
+    let metadata = data.join("libraries").join(id.to_string());
+    fs::create_dir_all(&metadata).unwrap();
+    fs::write(metadata.join("preferences.json"), "{ not json").unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let identity = files::directory_identity(&root, &root_path).unwrap();
+    let (vault, _rx) = crate::library::Vault::new(
+        root_path.clone(), root, identity.clone(), id, &data, &run.path().join("cache"),
+    )
+    .unwrap();
+    assert!(vault.info().preferences.recent.is_empty());
+    assert!(metadata.join("preferences.json.corrupt").is_file());
+    vault.note_location();
+
+    // The list of libraries is rebuilt from what each library noted about itself.
+    let settings = crate::library::Settings::path(&data);
+    fs::write(&settings, "\0garbage").unwrap();
+    let loaded = crate::library::Settings::load(&data).unwrap();
+    assert!(data.join("libraries.json.corrupt").is_file());
+    assert_eq!(loaded.locations.len(), 1);
+    assert_eq!((loaded.locations[0].id, &loaded.locations[0].identity), (id, &identity));
+    assert_eq!(loaded.locations[0].path, root_path);
+    assert_eq!(loaded.active, None);
+}
+
+#[test]
+fn automatic_backups_rotate_and_restore_into_a_new_folder() {
+    let run = tempfile::tempdir().unwrap();
+    let base = fs::canonicalize(run.path()).unwrap();
+    let root_path = base.join("库");
+    let out = base.join("备份");
+    fs::create_dir_all(root_path.join("空的/更空")).unwrap();
+    fs::create_dir_all(root_path.join("随笔")).unwrap();
+    fs::create_dir(&out).unwrap();
+    fs::write(root_path.join("随笔/一.md"), "第一篇").unwrap();
+    fs::write(root_path.join("附件.bin"), vec![3u8; 70_000]).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let identity = files::directory_identity(&root, &root_path).unwrap();
+    let (vault, _rx) = crate::library::Vault::new(
+        root_path.clone(), root, identity, Uuid::new_v4(), &base.join("data"), &base.join("cache"),
+    )
+    .unwrap();
+    // Neither a hand-made backup nor another library's backup is touched by the rotation.
+    let manual = out.join("库-backup-20260101.zip");
+    let foreign = out.join("库-backup-20260101-120000-00000000.zip");
+    fs::write(&manual, "mine").unwrap();
+    fs::write(&foreign, "other library").unwrap();
+
+    let mut written = Vec::new();
+    for _ in 0..4 {
+        let result = crate::backup::backup_to(&vault, &out, "20261128", 2).unwrap();
+        assert_eq!(result.files, 3);
+        written.push(PathBuf::from(result.path));
+    }
+    // A name freed by the rotation may be used again, so the folder is counted, not the list.
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2 + 2);
+    assert!(written[2].exists() && written[3].exists() && manual.exists() && foreign.exists());
+    assert!(crate::backup::backup_to(&vault, &root_path.join("随笔"), "20261128", 2).is_err());
+
+    // Restoring twice makes two folders and leaves the first one alone.
+    let first = crate::backup::restore_zip(&written[3]).unwrap();
+    let second = crate::backup::restore_zip(&written[3]).unwrap();
+    assert_ne!(first.path, second.path);
+    let restored = PathBuf::from(&first.path);
+    assert_eq!(restored.parent().unwrap(), out);
+    assert_eq!(first.files, 2);
+    assert_eq!(fs::read_to_string(restored.join("随笔/一.md")).unwrap(), "第一篇");
+    assert_eq!(fs::read(restored.join("附件.bin")).unwrap().len(), 70_000);
+    assert!(restored.join("空的/更空").is_dir());
+    assert!(!restored.join(".nolora-meta").exists());
+
+    // An archive naming a path outside its folder is refused before anything is created.
+    let mut bytes = fs::read(&written[3]).unwrap();
+    let (name, escape) = ("随笔/一.md".as_bytes(), b"../../abcd.md");
+    assert_eq!(name.len(), escape.len());
+    let at = bytes.windows(name.len()).rposition(|window| window == name).unwrap();
+    bytes[at..at + name.len()].copy_from_slice(escape);
+    let hostile = out.join("hostile.zip");
+    fs::write(&hostile, bytes).unwrap();
+    assert_eq!(crate::backup::restore_zip(&hostile).unwrap_err().code, "path");
+    assert!(!out.join("hostile").exists() && !base.join("escape").exists());
+    fs::write(out.join("junk.zip"), "not a zip").unwrap();
+    assert_eq!(crate::backup::restore_zip(&out.join("junk.zip")).unwrap_err().code, "format");
+}
+
+#[test]
+fn inline_tags_come_from_prose_only() {
+    let text = "---\ntags: [生活]\n---\n# 标题 #标题里\n\n#行首 正文 #工作/周报 和 #a_b-c，还有 #2024 与 #2024计划。\n\
+        不算：a#b、\\#转义、`#代码`、[#链接字](x.md)、[[#小节]]、<https://x.dev/#frag>。\n\n\
+        ```\n#围栏\n```\n\n    #缩进代码\n\n- #列表项\n\n| #表格 | b |\n|---|---|\n| c | d |\n\n<div>#块级HTML</div>\n";
+    let parsed = markdown::parse_structure(text);
+    assert_eq!(
+        parsed.tags,
+        ["2024计划", "a_b-c", "列表项", "工作/周报", "标题里", "生活", "行首", "表格"]
+    );
+    assert_eq!(parsed.title, "标题 #标题里");
+    assert!(markdown::parse_structure("# 只是标题\n\n正文 # 不是标签").tags.is_empty());
 }

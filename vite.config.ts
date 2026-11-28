@@ -11,6 +11,8 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           if (!id.includes('node_modules')) return;
+          if (id.includes('/node_modules/katex/')) return 'katex';
+          if (id.includes('/node_modules/highlight.js/')) return 'hljs';
           if (id.includes('@codemirror') || id.includes('@lezer')) return 'codemirror';
           if (id.includes('@radix-ui')) return 'radix';
           if (id.includes('lucide-react')) return 'lucide';

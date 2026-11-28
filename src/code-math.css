@@ -1,0 +1,496 @@
+/* ==================== Code Block Card & Themes ==================== */
+
+.code-card,
+.cm-code-edit-header {
+  --code-bg: #f6f8fa;
+  --code-header-bg: #eef1f4;
+  --code-border: var(--line-strong);
+  --code-fg: #24292f;
+  --code-muted: #6e7781;
+  --code-btn-bg: #ffffff;
+  --code-btn-hover: #eaeef2;
+  --tok-comment: #6e7781;
+  --tok-keyword: #cf222e;
+  --tok-string: #0a3069;
+  --tok-number: #0550ae;
+  --tok-title: #8250df;
+  --tok-type: #953800;
+  --tok-attr: #116329;
+  --tok-builtin: #0550ae;
+}
+
+:root[data-theme="dark"] .code-card[data-code-theme="auto"],
+:root[data-theme="dark"] .cm-code-edit-header[data-code-theme="auto"],
+.code-card[data-code-theme="one-dark"],
+.cm-code-edit-header[data-code-theme="one-dark"] {
+  --code-bg: #23272e;
+  --code-header-bg: #1e2227;
+  --code-border: #363c46;
+  --code-fg: #abb2bf;
+  --code-muted: #676e7b;
+  --code-btn-bg: #2c313a;
+  --code-btn-hover: #353b45;
+  --tok-comment: #7f848e;
+  --tok-keyword: #c678dd;
+  --tok-string: #98c379;
+  --tok-number: #d19a66;
+  --tok-title: #61afef;
+  --tok-type: #e5c07b;
+  --tok-attr: #56b6c2;
+  --tok-builtin: #e06c75;
+}
+
+.code-card[data-code-theme="solarized"],
+.cm-code-edit-header[data-code-theme="solarized"] {
+  --code-bg: #fdf6e3;
+  --code-header-bg: #f5edd6;
+  --code-border: #e2d8bd;
+  --code-fg: #586e75;
+  --code-muted: #93a1a1;
+  --code-btn-bg: #fffbf0;
+  --code-btn-hover: #eee6cf;
+  --tok-comment: #93a1a1;
+  --tok-keyword: #859900;
+  --tok-string: #2aa198;
+  --tok-number: #d33682;
+  --tok-title: #268bd2;
+  --tok-type: #b58900;
+  --tok-attr: #cb4b16;
+  --tok-builtin: #268bd2;
+}
+
+.code-card {
+  margin: 12px 0;
+  border: 1px solid var(--code-border);
+  border-radius: 10px;
+  background: var(--code-bg);
+  color: var(--code-fg);
+  overflow: hidden;
+  font-family: var(--mono);
+  box-shadow: 0 2px 8px #14261a0a;
+}
+
+.code-card-header,
+.cm-code-edit-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 36px;
+  padding: 4px 10px;
+  background: var(--code-header-bg);
+  color: var(--code-fg);
+  border-bottom: 1px solid var(--code-border);
+  font-family: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  user-select: none;
+}
+
+.cm-code-edit-header {
+  margin-top: 8px;
+  border: 1px solid var(--code-border);
+  border-bottom: 1px solid var(--code-border);
+  border-radius: 10px 10px 0 0;
+}
+
+.code-card-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+.code-card-dots i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--code-border);
+}
+.code-card-dots i:nth-child(1) { background: #e86b5e; opacity: .78; }
+.code-card-dots i:nth-child(2) { background: #e5b74f; opacity: .78; }
+.code-card-dots i:nth-child(3) { background: #65be64; opacity: .78; }
+
+.code-card-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-inline-start: auto;
+}
+
+.code-card-lang {
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 580;
+  color: var(--code-muted);
+}
+
+.code-card-select,
+.code-card-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 7px;
+  border: 1px solid var(--code-border);
+  border-radius: 5px;
+  background: var(--code-btn-bg);
+  color: var(--code-fg);
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard);
+}
+
+.code-card-select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-inline-end: 20px;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='11' height='11' viewBox='0 0 24 24' fill='none' stroke='%23888' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 6px center;
+  background-size: 11px 11px;
+}
+
+.code-card-select:hover,
+.code-card-btn:hover {
+  background-color: var(--code-btn-hover);
+}
+
+.code-card-btn[aria-pressed="true"],
+.code-card-btn.is-copied {
+  color: var(--accent-strong);
+  border-color: var(--accent);
+}
+[data-code-theme="one-dark"] .code-card-btn[aria-pressed="true"],
+[data-code-theme="one-dark"] .code-card-btn.is-copied {
+  color: #98c379;
+  border-color: #98c37980;
+}
+
+.code-card-action {
+  font-weight: 560;
+}
+
+.code-card-body {
+  overflow-x: auto;
+  padding: 10px 0;
+  font: 13px/1.62 var(--mono);
+  cursor: text;
+}
+
+.code-card-lines {
+  display: table;
+  min-width: 100%;
+}
+
+.code-line {
+  display: table-row;
+}
+.code-line:hover {
+  background: color-mix(in srgb, var(--code-fg) 4%, transparent);
+}
+
+.code-line-no {
+  display: table-cell;
+  width: 1%;
+  min-width: 36px;
+  padding: 0 10px 0 12px;
+  text-align: right;
+  color: var(--code-muted);
+  opacity: .72;
+  font-size: 11.5px;
+  user-select: none;
+  vertical-align: top;
+}
+
+.code-line-code {
+  display: table-cell;
+  padding: 0 14px 0 6px;
+  white-space: pre;
+  tab-size: 2;
+  color: var(--code-fg);
+  background: transparent !important;
+  font: inherit;
+}
+
+/* A very long block is one row: numbers and code are each a single pre-formatted text node. */
+.code-card-lines.is-plain .code-line-no { white-space: pre; }
+.code-card-lines.is-plain .code-line:hover { background: none; }
+
+.code-card-note {
+  padding: 6px 14px;
+  border-top: 1px solid var(--code-border);
+  color: var(--code-muted);
+  font: 11.5px/1.5 "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.code-card.is-wrapped .code-card-body { overflow-x: hidden; }
+.code-card.is-wrapped .code-card-lines { display: block; }
+.code-card.is-wrapped .code-line { display: flex; }
+.code-card.is-wrapped .code-line-no { flex: none; display: block; }
+.code-card.is-wrapped .code-line-code {
+  flex: 1; min-width: 0; display: block; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* Syntax tokens */
+.hljs-comment, .hljs-quote { color: var(--tok-comment); font-style: italic; }
+.hljs-keyword, .hljs-selector-tag, .hljs-subst, .hljs-operator { color: var(--tok-keyword); }
+.hljs-string, .hljs-doctag, .hljs-regexp, .hljs-addition { color: var(--tok-string); }
+.hljs-number, .hljs-literal, .hljs-variable, .hljs-template-variable { color: var(--tok-number); }
+.hljs-title, .hljs-section, .hljs-name, .hljs-function > .hljs-title { color: var(--tok-title); font-weight: 550; }
+.hljs-type, .hljs-class .hljs-title, .hljs-title.class_ { color: var(--tok-type); }
+.hljs-attr, .hljs-attribute, .hljs-property, .hljs-symbol, .hljs-bullet, .hljs-meta { color: var(--tok-attr); }
+.hljs-built_in, .hljs-deletion { color: var(--tok-builtin); }
+.hljs-emphasis { font-style: italic; }
+.hljs-strong { font-weight: 680; }
+
+/* Live editing fenced code lines paired with .cm-code-edit-header */
+.live-editor .cm-live-code-block {
+  padding-inline: 12px;
+  color: var(--code-ink);
+  font: 13px/1.65 var(--mono);
+  background: var(--hover);
+  border-inline: 1px solid var(--line-strong);
+}
+.live-editor .cm-live-code-block-end {
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0 0 10px 10px;
+  padding-bottom: 6px;
+}
+
+/* ==================== KaTeX Math Formulas ==================== */
+
+.cm-live-math-block,
+.prose .math-block {
+  margin: 12px 0;
+  padding: 14px 18px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--list) 65%, var(--paper));
+  overflow-x: auto;
+  text-align: center;
+}
+
+.cm-live-math-block {
+  cursor: pointer;
+  transition: border-color var(--dur-micro) var(--ease-standard), background-color var(--dur-micro) var(--ease-standard);
+}
+.cm-live-math-block:hover {
+  border-color: var(--line-strong);
+  background: var(--list);
+}
+.cm-live-math-block .katex-display,
+.prose .math-block .katex-display {
+  margin: 0;
+}
+
+.cm-live-math-empty {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 6px;
+  background: var(--hover);
+  border: 1px solid var(--line);
+  color: var(--ink-secondary);
+  font-size: 13px;
+  font-weight: 540;
+}
+
+.cm-live-math-inline,
+.prose .math-inline {
+  display: inline-block;
+  padding: 0 3px;
+  border-radius: 4px;
+  vertical-align: baseline;
+}
+.cm-live-math-inline {
+  cursor: pointer;
+  transition: background-color var(--dur-micro) var(--ease-standard);
+}
+.cm-live-math-inline:hover {
+  background: var(--accent-tint);
+}
+/* `$$…$$` sharing its line with text: a display formula kept in the flow of the paragraph. */
+.cm-live-math-inline.is-display {
+  max-width: 100%;
+  overflow-x: auto;
+  vertical-align: middle;
+}
+.cm-live-math-inline.is-display .katex-display { margin: 2px 0; }
+
+/* Inline Markdown inside live-preview table cells */
+.cm-live-table code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--hover);
+  font: .92em var(--mono);
+}
+
+/* Interactive TeX Formula Editor Card (Yuque-inspired) */
+.cm-math-editor-card {
+  margin: 10px 0 14px;
+  display: grid;
+  gap: 8px;
+  font-family: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+}
+
+.cm-math-editor-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  min-height: 36px;
+  padding: 6px 2px;
+}
+
+.cm-math-preview-eq {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--list);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  text-align: center;
+}
+.cm-math-preview-eq .katex-display {
+  margin: 0;
+}
+
+.cm-math-error-hint {
+  font-size: 11.5px;
+  color: var(--warning-ink);
+  background: var(--warning);
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+
+.cm-math-editor-input {
+  width: 100%;
+  min-height: 76px;
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-bottom: 0;
+  border-radius: 9px 9px 0 0;
+  background: var(--panel);
+  color: var(--ink);
+  font: 13.5px/1.6 var(--mono);
+  resize: vertical;
+  outline: none;
+  display: block;
+}
+.cm-math-editor-input::placeholder {
+  color: var(--ink-muted);
+}
+.cm-math-editor-input:focus {
+  border-color: var(--focus-ring);
+}
+
+.cm-math-editor-footer {
+  margin-top: -8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 0 0 9px 9px;
+  background: var(--list);
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.cm-math-help-btn,
+.cm-math-confirm-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  transition: background-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard);
+}
+.cm-math-help-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.cm-math-help-icon {
+  display: inline-grid;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.cm-math-confirm-btn {
+  color: var(--accent-strong);
+  font-weight: 560;
+}
+.cm-math-confirm-btn:hover {
+  background: var(--accent-tint);
+}
+
+.math-cheatsheet {
+  margin-top: -8px;
+  padding: 9px 10px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 6px;
+  border-inline: 1px solid var(--line-strong);
+  background: var(--panel);
+}
+
+.math-snippet-btn {
+  display: grid;
+  gap: 3px;
+  place-items: center;
+  padding: 7px 6px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--list);
+  color: var(--ink);
+  transition: background-color var(--dur-micro) var(--ease-standard), border-color var(--dur-micro) var(--ease-standard);
+}
+.math-snippet-btn:hover {
+  background: var(--accent-tint);
+  border-color: var(--accent);
+}
+.math-snippet-label {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+.math-snippet-eq {
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+/* Reading mode code pre reset once hydrated */
+.prose .code-card pre,
+.prose .code-card code {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+
+/* Slash & Insert Menu two-line subtitle styling */
+.slash-item-text {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  flex: 1;
+}
+.slash-item-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

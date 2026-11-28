@@ -2,11 +2,11 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { readText, writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type {
-  BackupResult, Batch, Catalog, Commit, DirectoryPage, Draft, NoteDocument, Preferences, Problem,
-  Relations, SearchMode, Snapshot, VaultStats, Workspace,
+  BackupResult, Batch, Catalog, Commit, DirectoryPage, Draft, ExportTarget, Note, NoteDocument, Preferences, Problem,
+  Relations, SearchMode, Snapshot, VaultStats, Version, Workspace,
 } from './types';
 import { exampleCatalog, exampleDocument, exampleSession, exampleWorkspace } from './examples';
-import { base64ToBytes, bytesToBase64, storeNoteImage } from './image-bed';
+import { base64ToBytes, loadImageBedConfig, storeNoteImage } from './image-bed';
 import { folderName, noteName } from './types';
 
 export const native = isTauri();
@@ -51,7 +51,56 @@ export function enableMacTitlebarDrag() {
   window.addEventListener('blur', reset);
 }
 
+/** Stop the webview from navigating away when a file is dropped outside a drop target. */
+export function preventFileDropNavigation() {
+  const carriesFiles = (event: DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+  window.addEventListener('dragover', event => {
+    if (!carriesFiles(event) || event.defaultPrevented) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+  });
+  window.addEventListener('drop', event => {
+    if (carriesFiles(event) && !event.defaultPrevented) event.preventDefault();
+  });
+}
+
+/** Image type from magic bytes; binary IPC responses carry no content type. */
+export function imageMime(bytes: Uint8Array): string {
+  const ascii = (from: number, text: string) => text.split('').every((char, i) => bytes[from + i] === char.charCodeAt(0));
+  if (bytes[0] === 0x89 && ascii(1, 'PNG')) return 'image/png';
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+  if (ascii(0, 'GIF8')) return 'image/gif';
+  if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'image/webp';
+  if (ascii(4, 'ftypavif')) return 'image/avif';
+  if (ascii(0, 'BM')) return 'image/bmp';
+  const head = new TextDecoder().decode(bytes.subarray(0, 256)).trimStart().toLowerCase();
+  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml';
+  return 'application/octet-stream';
+}
+
+function imageBlob(buffer: ArrayBuffer | number[]): Blob {
+  const bytes = buffer instanceof ArrayBuffer ? new Uint8Array(buffer) : Uint8Array.from(buffer);
+  return new Blob([bytes], { type: imageMime(bytes) });
+}
+
+function localDateStamp() {
+  const now = new Date();
+  return String(now.getFullYear()) + String(now.getMonth() + 1).padStart(2, '0') + String(now.getDate()).padStart(2, '0');
+}
+
+function browserDownload(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = name;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const local = (sessionId: string) => sessionId === exampleSession;
+const fileLimit = 100 * 1024 * 1024;
 const request = <T>(command: string, sessionId: string, args = {}) => invoke<T>(command, { sessionId, ...args });
 
 export const desktop = {
@@ -61,8 +110,12 @@ export const desktop = {
     return restored.vault ? restored : { ...exampleWorkspace(), notice: restored.notice };
   },
   openVault: () => invoke<Workspace | null>('open_vault'),
+  /** Opens a folder `restoreBackup` just created; the host refuses any other path. */
+  openRestored: (path: string) => invoke<Workspace>('open_restored', { path }),
   closeVault: () => invoke<void>('close_vault'),
   finishClose: () => invoke<void>('finish_close'),
+  /** Tells the host the window heard the close request, so it does not offer a forced quit. */
+  ackClose: () => native ? invoke<void>('ack_close') : Promise.resolve(),
   copyText: (text: string) => native ? writeText(text) : navigator.clipboard.writeText(text),
   copyImage: async (blob: Blob) => {
     if (native) {
@@ -99,11 +152,14 @@ export const desktop = {
     });
   },
   refresh: (id: string) => local(id) ? Promise.resolve() : request<void>('refresh_library', id),
-  read: (id: string, path: string, draftId?: string) => local(id)
-    ? Promise.resolve(exampleDocument(path)) : request<NoteDocument>('read_doc', id, { path, draftId }),
+  /** `peek` reads a note without marking it as the one last opened. */
+  read: (id: string, path: string, draftId?: string, peek = false) => local(id)
+    ? Promise.resolve(exampleDocument(path)) : request<NoteDocument>('read_doc', id, { path, draftId, peek }),
   revision: (id: string, path: string) => request<string | null>('disk_revision', id, { path }),
   checkpoint: (id: string, snapshot: Snapshot) => request<void>('checkpoint_draft', id, { snapshot }),
-  save: (id: string, snapshot: Snapshot) => request<Commit>('save_doc', id, { snapshot }),
+  /** `overwrite` saves over a file that changed on disk since `baseRevision`; the host keeps that version in history. */
+  save: (id: string, snapshot: Snapshot, overwrite = false) =>
+    request<Commit>('save_doc', id, { snapshot, overwrite }),
   confirm: (id: string, draftId: string, commitId: string) => request<void>('confirm_save', id, { draftId, commitId }),
   drafts: (id: string) => request<Draft[]>('list_drafts', id),
   discard: (id: string, draftId: string, editSeq: number) => request<void>('resolve_draft', id, { draftId, editSeq }),
@@ -111,6 +167,9 @@ export const desktop = {
   changeFolder: (id: string, path: string, to: string | null) => request<Problem | null>('change_folder', id, { path, to }),
   rename: (id: string, path: string, to: string, revision: string) =>
     request<NoteDocument>('rename_doc', id, { path, to, revision }),
+  /** Move a note to another folder, keeping its file name. */
+  move: (id: string, path: string, to: string, revision: string) =>
+    request<NoteDocument>('move_doc', id, { path, to, revision }),
   trash: (id: string, path: string, revision: string) => request<void>('trash_doc', id, { path, revision }),
   favorite: (id: string, path: string) => request<Preferences>('toggle_favorite', id, { path }),
   startSearch: (id: string, queryId: string, mode: SearchMode, query: string) =>
@@ -119,8 +178,21 @@ export const desktop = {
   cancelSearch: (id: string, queryId: string) => request<void>('cancel_search', id, { queryId }),
   render: (id: string, path: string, editSeq: number, text: string) =>
     request<{ path: string; editSeq: number; html: string }>('render_preview', id, { path, editSeq, text }),
-  asset: (id: string, path: string, target: string) =>
-    request<{ mime: string; base64: string }>('resolve_asset', id, { path, target }),
+  assetVersion: (id: string, path: string, target: string) => local(id)
+    ? Promise.resolve('example') : request<string>('asset_version', id, { path, target }),
+  /** A vault image as a Blob. Bytes cross IPC as a raw buffer. */
+  asset: async (id: string, path: string, target: string): Promise<Blob> =>
+    imageBlob(await request<ArrayBuffer>('resolve_asset', id, { path, target })),
+  /** Fetch a remote image through the host: the webview CSP and CORS block direct fetches. */
+  fetchRemoteImage: async (url: string): Promise<Blob> => {
+    if (!/^https?:\/\//i.test(url)) throw new Error('仅支持 http(s) 图片地址');
+    if (!native) {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error('图片下载失败（' + response.status + '）');
+      return response.blob();
+    }
+    return imageBlob(await invoke<ArrayBuffer>('fetch_remote_image', { url }));
+  },
   pickImage: async (
     id: string,
     path: string,
@@ -175,13 +247,18 @@ export const desktop = {
     blob: Blob,
     name?: string,
     onNotice?: (message: string) => void,
+    /** Keep the image in the library even when an image bed is set up. */
+    localOnly = false,
   ): Promise<string> => {
     const saveLocal = async (file: Blob, renamedFilename: string): Promise<string> => {
       if (!native || local(id)) return URL.createObjectURL(file);
-      const bytesBase64 = bytesToBase64(new Uint8Array(await file.arrayBuffer()));
-      return request<string>('save_image_asset', id, { path, bytesBase64, name: renamedFilename });
+      return invoke<string>('save_image_asset', new Uint8Array(await file.arrayBuffer()), { headers: {
+        'x-session-id': id,
+        'x-note-path': encodeURIComponent(path),
+        'x-file-name': encodeURIComponent(renamedFilename),
+      } });
     };
-    const result = await storeNoteImage(blob, name, saveLocal);
+    const result = await storeNoteImage(blob, name, saveLocal, localOnly ? { ...loadImageBedConfig(), provider: 'local' } : undefined);
     if (result.remote) {
       onNotice?.(`已上传图片到图床（${result.filename}）`);
     } else if (result.fallbackError) {
@@ -189,6 +266,26 @@ export const desktop = {
     }
     return result.url;
   },
+  /** Copies any file into the library next to the note and returns the link to it. */
+  saveFile: async (id: string, path: string, blob: Blob, name: string): Promise<string> => {
+    if (blob.size > fileLimit) throw { code: 'size', message: `「${name}」有 ${(blob.size / 1048576).toFixed(0)} MB，附件不能超过 100 MB` };
+    if (!native || local(id)) return URL.createObjectURL(blob);
+    return invoke<string>('save_file_asset', new Uint8Array(await blob.arrayBuffer()), { headers: {
+      'x-session-id': id,
+      'x-note-path': encodeURIComponent(path),
+      'x-file-name': encodeURIComponent(name),
+    } });
+  },
+  /** Opens a file a note links to with the system's application for it. */
+  openAsset: (id: string, path: string, target: string) => request<void>('open_asset', id, { path, target }),
+  versions: (id: string, path: string) => request<Version[]>('list_versions', id, { path }),
+  readVersion: (id: string, path: string, versionId: string, encoding?: string) =>
+    request<string>('read_version', id, { path, id: versionId, encoding }),
+  pickBackupDir: () => native ? invoke<string | null>('pick_backup_dir') : Promise.resolve(null),
+  backupTo: (id: string, dir: string, keep: number) =>
+    request<BackupResult>('backup_vault_to', id, { dir, stamp: localDateStamp(), keep }),
+  restoreBackup: () => native ? invoke<{ path: string; files: number } | null>('restore_backup')
+    : Promise.reject(new Error('请在 Nolora 桌面版中恢复备份')),
   vaultStats: async (id: string): Promise<VaultStats> => {
     if (!native || local(id)) {
       const catalog = exampleCatalog();
@@ -206,25 +303,37 @@ export const desktop = {
     return request<VaultStats>('vault_stats', id);
   },
   backupVault: (id: string) => native && !local(id)
-    ? request<BackupResult | null>('backup_vault', id)
+    ? request<BackupResult | null>('backup_vault', id, { stamp: localDateStamp() })
     : Promise.reject(new Error('请在桌面端打开本地文件夹笔记库后再导出备份')),
-  saveExportFile: async (defaultName: string, extension: string, filterName: string, blob: Blob): Promise<string | null> => {
-    if (native) {
-      const bytesBase64 = bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
-      return invoke<string | null>('save_export_file', { defaultName, extension, filterName, bytesBase64 });
+  /** Ask where to save before any rendering starts. Resolves null when the user cancels. */
+  pickExportTarget: (defaultName: string, extension: string, filterName: string): Promise<ExportTarget | null> => native
+    ? invoke<ExportTarget | null>('pick_export_target', { defaultName, extension, filterName })
+    : Promise.resolve({ token: '', path: defaultName }),
+  /** Write to a destination returned by pickExportTarget. Resolves the saved path. */
+  writeExportFile: async (target: ExportTarget, blob: Blob): Promise<string> => {
+    if (!native) {
+      browserDownload(target.path, blob);
+      return target.path;
     }
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = defaultName;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return defaultName;
+    return invoke<string>('write_export_file', new Uint8Array(await blob.arrayBuffer()), {
+      headers: { 'x-export-token': target.token },
+    });
   },
-  cleanOrphanImages: (id: string) => native && !local(id)
-    ? request<number>('clean_orphan_images', id)
+  /** Show a file written by writeExportFile in the system file manager. */
+  revealExport: (target: ExportTarget) => native
+    ? invoke<void>('reveal_export', { token: target.token }) : Promise.resolve(),
+  /** Pick a destination, then write. Resolves null when the user cancels the dialog. */
+  saveExportFile: async (defaultName: string, extension: string, filterName: string, blob: Blob): Promise<string | null> => {
+    const target = await desktop.pickExportTarget(defaultName, extension, filterName);
+    return target ? desktop.writeExportFile(target, blob) : null;
+  },
+  /** Vault-relative paths of images under assets/ that no note references. */
+  orphanImages: (id: string) => native && !local(id)
+    ? request<string[]>('orphan_images', id)
+    : Promise.resolve([] as string[]),
+  /** Trash exactly these images, skipping any that became referenced since they were listed. */
+  cleanOrphanImages: (id: string, paths: string[]) => native && !local(id)
+    ? request<number>('clean_orphan_images', id, { paths })
     : Promise.resolve(0),
   resolveLink: async (id: string, path: string, target: string, wiki: boolean) => {
     if (!local(id)) return request<string>('resolve_link', id, { path, target, wiki });
@@ -243,6 +352,13 @@ export const desktop = {
   revealFolder: (id: string, path: string) => request<void>('reveal_folder', id, { path }),
   onLibrary: (callback: (id: string) => void) => native
     ? listen<string>('library-changed', event => callback(event.payload)) : Promise.resolve(() => {}),
+  onNote: (callback: (update: { sessionId: string; generation: number; index: number; note: Note }) => void) => native
+    ? listen<Parameters<typeof callback>[0]>('note-changed', event => callback(event.payload)) : Promise.resolve(() => {}),
+  onAssets: (callback: (id: string, paths: string[]) => void) => native
+    ? listen<[string, string[]]>('assets-changed', event => callback(...event.payload)) : Promise.resolve(() => {}),
   onClose: (callback: () => void) => native
     ? listen('request-close', callback) : Promise.resolve(() => {}),
+  /** An item of the native menu was chosen; the payload is the id of the action. */
+  onMenu: (callback: (action: string) => void) => native
+    ? listen<string>('menu-action', event => callback(event.payload)) : Promise.resolve(() => {}),
 };

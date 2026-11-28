@@ -1,21 +1,26 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  Archive, Check, CloudUpload, Code, Copy, Eye, EyeOff, FilePlus2, FolderOpen, HardDrive, Hash,
-  Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, PencilLine, RotateCcw, Search, Sun, Trash2,
+  Archive, CloudUpload, Copy, Eye, EyeOff, FolderOpen, HardDrive,
+  Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, PencilLine, RotateCcw, Sun, Trash2,
 } from 'lucide-react';
 import { desktop, mac, modifier, native } from './desktop';
 import { exampleSession } from './examples';
 import {
-  customPresets, defaultImageBedConfig, previewImageTarget, testImageBedConfig,
+  customPresets, defaultImageBedConfig, flushImageBedConfig, previewImageTarget, testImageBedConfig,
   type CustomUploadMode, type ImageBedConfig, type ImageBedProvider,
 } from './image-bed';
-import { problem, type Vault, type VaultStats } from './types';
+import { BackupSettings } from './backup-settings';
+import { shortcutGroups } from './shell-commands';
+import { confirmsUpload, setConfirmsUpload } from './upload-confirm';
+import { problem, type BackupResult, type Vault, type VaultStats } from './types';
 import { Modal } from './ui';
-import { useSettings } from './use-settings';
+import { fontSizes, useSettings } from './use-settings';
 
 export { useSettings };
 
 const widths = [['compact', '窄版'], ['standard', '标准'], ['wide', '宽版']] as const;
+const spacings = [['compact', '紧凑'], ['standard', '标准'], ['loose', '宽松']] as const;
+const families = [['system', '系统默认'], ['serif', '衬线'], ['mono', '等宽']] as const;
 const modes = [['light', '浅色', Sun], ['dark', '深色', Moon], ['system', '跟随系统', Monitor]] as const;
 const sections = [
   ['appearance', '外观', PaletteIcon],
@@ -23,10 +28,6 @@ const sections = [
   ['imageBed', '图床', CloudUpload],
   ['storage', '存储与备份', HardDrive],
   ['shortcuts', '快捷键', Keyboard],
-] as const;
-const shortcuts = [
-  ['搜索笔记', 'K', Search], ['搜索正文', '⇧ F', Hash], ['新建笔记', 'N', FilePlus2], ['保存笔记', 'S', Check],
-  ['切换 Markdown 源码', 'E', Code], ['打开设置', ',', PaletteIcon],
 ] as const;
 const imageBedProviders: ReadonlyArray<{ id: ImageBedProvider; name: string; hint: string }> = [
   { id: 'local', name: '本地笔记库', hint: '无需配置，自动保存到库内 assets/' },
@@ -43,17 +44,42 @@ function formatBytes(bytes: number) {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
-export function SettingsDialog({ open, onOpenChange, settings, vault, session, onOpenVault, onRevealVault, notify }: {
+/** A short question shown in place, before something that cannot be undone from here. */
+function InlineConfirm({ text, action, busy, onCancel, onConfirm, children }: {
+  text: string; action: string; busy?: boolean; onCancel(): void; onConfirm(): void; children?: ReactNode;
+}) {
+  return <div className="settings-confirm" role="alertdialog" aria-label={text}>
+    <strong>{text}</strong>
+    {children}
+    <div className="settings-backup-actions">
+      <button type="button" className="button" disabled={busy} onClick={onCancel}>取消</button>
+      <button type="button" className="button destructive" disabled={busy} onClick={onConfirm}>
+        {busy && <LoaderCircle size={14} className="spin" />}{action}
+      </button>
+    </div>
+  </div>;
+}
+
+const emptyJson = (text: string) => !text.trim() || text.replace(/\s+/g, '') === '{}';
+
+export function SettingsDialog({ open, onOpenChange, settings, vault, session, onOpenVault, onOpenRestored, onRevealVault, notify, flush, templates = [] }: {
   open: boolean;
+  /** Paths of the notes in the template folder. */
+  templates?: string[];
   onOpenChange: (open: boolean) => void;
   settings: ReturnType<typeof useSettings>;
   vault?: Vault | null;
   session?: string;
   onOpenVault?(): void;
+  /** Opens a folder a backup was just restored into as the library. */
+  onOpenRestored?(path: string): void;
   onRevealVault?(): void;
   notify?(message: string): void;
+  /** Writes unsaved editor text to disk, so storage tools see the notes as they are now. */
+  flush?(): Promise<void>;
 }) {
   const [section, setSection] = useState<(typeof sections)[number][0]>('appearance');
+  const [confirmUpload, setConfirmUpload] = useState(confirmsUpload);
   const selectedSection = useRef<HTMLButtonElement>(null);
   const [stats, setStats] = useState<VaultStats | null>(null);
   const [loadingStats, setLoadingStats] = useState(false);
@@ -64,33 +90,77 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   const [showGithubToken, setShowGithubToken] = useState(false);
   const [testingUpload, setTestingUpload] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [showHeaders, setShowHeaders] = useState(false);
+  const [pendingPreset, setPendingPreset] = useState<string | null>(null);
+  const [endpointHint, setEndpointHint] = useState('');
+  const [confirmReset, setConfirmReset] = useState(false);
+  const [orphans, setOrphans] = useState<string[] | null>(null);
+  const [backup, setBackup] = useState<BackupResult | null>(null);
+  const testRun = useRef(0);
+  const statsRun = useRef(0);
 
   const isExample = !native || !session || session === exampleSession;
   const bed = settings.imageBed;
 
-  function patchBed(patch: Partial<ImageBedConfig>) {
+  // Closing the dialog hides revealed secrets again, drops pending confirmations and
+  // writes the image-bed settings out.
+  useEffect(() => {
+    if (open) return;
+    setShowS3Secret(false);
+    setShowGithubToken(false);
+    setShowHeaders(false);
+    setPendingPreset(null);
+    setConfirmReset(false);
+    setOrphans(null);
+    flushImageBedConfig();
+  }, [open]);
+
+  // An answer to a test started before this edit would describe the old configuration.
+  function edited() {
+    testRun.current++;
+    setTestingUpload(false);
     setTestResult(null);
+    setConfirmReset(false);
+  }
+
+  function patchBed(patch: Partial<ImageBedConfig>) {
+    edited();
     settings.setImageBed(prev => ({ ...prev, ...patch }));
   }
 
   function patchS3(patch: Partial<ImageBedConfig['s3']>) {
-    setTestResult(null);
+    edited();
     settings.setImageBed(prev => ({ ...prev, s3: { ...prev.s3, ...patch } }));
   }
 
   function patchGithub(patch: Partial<ImageBedConfig['github']>) {
-    setTestResult(null);
+    edited();
     settings.setImageBed(prev => ({ ...prev, github: { ...prev.github, ...patch } }));
   }
 
   function patchCustom(patch: Partial<ImageBedConfig['custom']>) {
-    setTestResult(null);
+    edited();
     settings.setImageBed(prev => ({ ...prev, custom: { ...prev.custom, ...patch } }));
+  }
+
+  const customFilled = !!bed.custom.endpoint.trim() || !emptyJson(bed.custom.headersJson) || !emptyJson(bed.custom.extraFieldsJson);
+  const providerFilled = bed.provider === 's3' ? [bed.s3.endpoint, bed.s3.bucket, bed.s3.accessKeyId, bed.s3.secretAccessKey].some(value => value.trim())
+    : bed.provider === 'github' ? !!(bed.github.repo.trim() || bed.github.token.trim())
+    : bed.provider === 'custom' ? customFilled
+    : bed.provider === 'picgo' && bed.picgo.endpoint.trim() !== defaultImageBedConfig().picgo.endpoint;
+
+  function applyPreset(key: string) {
+    const preset = customPresets[key];
+    if (!preset) return;
+    setPendingPreset(null);
+    setEndpointHint(preset.endpointHint ?? '');
+    patchCustom(preset.patch);
   }
 
   function resetCurrentProvider() {
     const fresh = defaultImageBedConfig();
-    setTestResult(null);
+    edited();
+    setEndpointHint('');
     settings.setImageBed(prev => {
       if (prev.provider === 'picgo') return { ...prev, picgo: fresh.picgo };
       if (prev.provider === 's3') return { ...prev, s3: fresh.s3 };
@@ -101,39 +171,74 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   }
 
   async function runTestUpload() {
+    const run = ++testRun.current;
     setTestingUpload(true);
     setTestResult(null);
     try {
       const res = await testImageBedConfig(bed);
+      // An upload can succeed while the address it returns is private or wrong, and then
+      // every image in the notes is broken. Read the address back before calling it a success.
+      let unreadable = '';
+      try {
+        if (!(await desktop.fetchRemoteImage(res.url)).size) unreadable = '返回了空内容';
+      } catch (error) {
+        unreadable = problem(error).message;
+      }
+      if (run !== testRun.current) return;
+      if (unreadable) {
+        setTestResult({
+          ok: false,
+          text: `上传成功，但返回的地址读不到图片（${unreadable}）：${res.url}。笔记里的图片将无法显示，请检查访问域名或存储桶的公开读取权限。`,
+        });
+        notify?.('图床上传成功，但返回的图片地址无法读取');
+        return;
+      }
       setTestResult({
         ok: true,
-        text: `测试上传成功（${res.elapsedMs} ms）：${res.filename} → ${res.url}`,
+        text: `测试上传成功，返回的地址可以读取（${res.elapsedMs} ms）：${res.url}。测试文件 ${res.filename} 留在了图床上，可自行删除。`,
       });
       notify?.('图床测试上传成功');
     } catch (error) {
+      if (run !== testRun.current) return;
       const msg = problem(error).message;
       setTestResult({ ok: false, text: msg });
       notify?.(msg);
     } finally {
-      setTestingUpload(false);
+      if (run === testRun.current) setTestingUpload(false);
     }
   }
 
   const refreshStats = useCallback(async () => {
     const id = session ?? exampleSession;
+    // A slow scan of the previous vault must not overwrite the numbers of the current one.
+    const run = ++statsRun.current;
     setLoadingStats(true);
     try {
-      setStats(await desktop.vaultStats(id));
+      const next = await desktop.vaultStats(id);
+      if (run === statsRun.current) setStats(next);
     } catch (error) {
-      setStorageNote(problem(error).message);
+      if (run === statsRun.current) setStorageNote(problem(error).message);
     } finally {
-      setLoadingStats(false);
+      if (run === statsRun.current) setLoadingStats(false);
     }
   }, [session]);
+
+  /** Saves the open note first. Resolves a warning when that was not possible. */
+  async function saveOpenNote() {
+    if (!flush) return '';
+    try {
+      await flush();
+      return '';
+    } catch (error) {
+      return `当前笔记的修改未能保存（${problem(error).message}），以下操作只能看到磁盘上的旧版本。`;
+    }
+  }
 
   useEffect(() => {
     if (!open || section !== 'storage') return;
     setStorageNote('');
+    setBackup(null);
+    setOrphans(null);
     void refreshStats();
   }, [open, section, refreshStats]);
 
@@ -144,12 +249,17 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     }
     setBackingUp(true);
     setStorageNote('');
+    setBackup(null);
+    setOrphans(null);
     try {
+      const warning = await saveOpenNote();
       const result = await desktop.backupVault(session);
       if (result) {
-        const msg = `已备份 ${result.files} 个文件（${formatBytes(result.bytes)}）到 ${result.path}`;
-        setStorageNote(msg);
-        notify?.('已完成笔记库 ZIP 备份');
+        setBackup(result);
+        setStorageNote(warning + `已备份 ${result.files} 个文件（${formatBytes(result.bytes)}）到 ${result.path}`);
+        notify?.(result.skipped ? `已完成 ZIP 备份，有 ${result.skipped} 项未包含` : '已完成笔记库 ZIP 备份');
+      } else if (warning) {
+        setStorageNote(warning);
       }
     } catch (error) {
       const msg = problem(error).message;
@@ -160,13 +270,38 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     }
   }
 
-  async function runCleanup() {
+  /** Step one: list what would be removed. Nothing is touched until the list is confirmed. */
+  async function reviewCleanup() {
     if (!session || isExample || !stats?.orphanImages) return;
     setCleaning(true);
     setStorageNote('');
+    setBackup(null);
     try {
-      const count = await desktop.cleanOrphanImages(session);
-      const msg = count ? `已将 ${count} 张未引用图片移到系统废纸篓` : '没有发现未引用的孤立图片';
+      await flush?.();
+      const found = await desktop.orphanImages(session);
+      setOrphans(found.length ? found : null);
+      if (!found.length) {
+        setStorageNote('没有发现未引用的图片');
+        await refreshStats();
+      }
+    } catch (error) {
+      setStorageNote(problem(error).message);
+    } finally {
+      setCleaning(false);
+    }
+  }
+
+  async function runCleanup() {
+    if (!session || isExample || !orphans?.length) return;
+    setCleaning(true);
+    setStorageNote('');
+    try {
+      await flush?.();
+      const count = await desktop.cleanOrphanImages(session, orphans);
+      const kept = orphans.length - count;
+      const msg = (count ? `已将 ${count} 张未引用图片移到系统废纸篓` : '没有图片被移走')
+        + (kept ? `，${kept} 张在确认期间被重新引用或移走，已保留` : '');
+      setOrphans(null);
       setStorageNote(msg);
       notify?.(msg);
       await refreshStats();
@@ -223,6 +358,61 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 </label>)}
               </div>
             </fieldset>
+            <fieldset>
+              <legend>字号</legend>
+              <div className="settings-range">
+                <input type="range" min={fontSizes.min} max={fontSizes.max} step={0.5} value={settings.fontSize}
+                  aria-label="正文字号" aria-valuetext={settings.fontSize + ' 像素'}
+                  onChange={event => settings.setFontSize(Number(event.target.value))} />
+                <output>{settings.fontSize} px</output>
+                {settings.fontSize !== fontSizes.initial && <button type="button" className="text-button"
+                  onClick={() => settings.setFontSize(fontSizes.initial)}>恢复默认</button>}
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>行距</legend>
+              <div className="settings-options" style={{ '--seg-index': Math.max(0, spacings.findIndex(([value]) => value === settings.lineHeight)) } as CSSProperties}>
+                {spacings.map(([value, label]) => <label key={value}>
+                  <input type="radio" className="sr-only" name="line-height" checked={settings.lineHeight === value}
+                    onChange={() => settings.setLineHeight(value)} />
+                  <span>{label}</span>
+                </label>)}
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>字体</legend>
+              <div className="settings-options" style={{ '--seg-index': Math.max(0, families.findIndex(([value]) => value === settings.fontFamily)) } as CSSProperties}>
+                {families.map(([value, label]) => <label key={value}>
+                  <input type="radio" className="sr-only" name="font-family" checked={settings.fontFamily === value}
+                    onChange={() => settings.setFontFamily(value)} />
+                  <span>{label}</span>
+                </label>)}
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>日记与模板</legend>
+              <div className="settings-field-grid">
+                <label className="settings-field">
+                  <span>日记文件夹 <small>{modifier} ⇧ D 打开今天的日记</small></span>
+                  <input type="text" value={settings.dailyFolder} placeholder="日记" maxLength={120}
+                    onChange={event => settings.setDailyFolder(event.target.value.replace(/^\/+/, ''))} />
+                </label>
+                <label className="settings-field">
+                  <span>模板文件夹</span>
+                  <input type="text" value={settings.templateFolder} placeholder="模板" maxLength={120}
+                    onChange={event => settings.setTemplateFolder(event.target.value.replace(/^\/+/, ''))} />
+                </label>
+              </div>
+              <label className="settings-field settings-field-gap">
+                <span>新日记使用的模板 <small>可用变量：{'{{title}} {{date}} {{time}} {{datetime}} {{weekday}}'}</small></span>
+                <select value={settings.dailyTemplate} onChange={event => settings.setDailyTemplate(event.target.value)}>
+                  <option value="">不使用模板</option>
+                  {settings.dailyTemplate && !templates.includes(settings.dailyTemplate) &&
+                    <option value={settings.dailyTemplate}>{settings.dailyTemplate}（当前笔记库中没有）</option>}
+                  {templates.map(path => <option key={path} value={path}>{path}</option>)}
+                </select>
+              </label>
+            </fieldset>
           </>}
           {section === 'imageBed' && <div className="settings-image-bed">
             <section className="settings-storage-section">
@@ -256,6 +446,12 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 <code>{previewPath}</code>
               </div>
               {bed.provider !== 'local' && <label className="settings-toggle">
+                粘贴或拖入图片时先确认再上传
+                <input type="checkbox" role="switch" className="sr-only" checked={confirmUpload}
+                  onChange={event => { setConfirmsUpload(event.target.checked); setConfirmUpload(event.target.checked); }} />
+                <span aria-hidden="true" />
+              </label>}
+              {bed.provider !== 'local' && <label className="settings-toggle">
                 上传失败时自动回退保存到本地 assets/
                 <input type="checkbox" role="switch" className="sr-only" checked={bed.fallbackToLocal}
                   onChange={event => patchBed({ fallbackToLocal: event.target.checked })} />
@@ -271,7 +467,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
               <label className="settings-field">
                 <span>PicGo Server 接口地址</span>
                 <input type="url" value={bed.picgo.endpoint} placeholder="http://127.0.0.1:36677/upload"
-                  onChange={event => { setTestResult(null); settings.setImageBed(prev => ({ ...prev, picgo: { endpoint: event.target.value } })); }} />
+                  onChange={event => patchBed({ picgo: { endpoint: event.currentTarget.value } })} />
               </label>
               <p className="settings-note-tip">
                 在 PicGo 或 PicList 设置中开启「PicGo-Server」（默认端口 <code>36677</code>），即可直接使用你已配置的阿里云 OSS、腾讯云 COS、七牛云、SM.MS 等任意图床。
@@ -302,13 +498,13 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 </label>
                 <label className="settings-field">
                   <span>AccessKey ID</span>
-                  <input type="text" value={bed.s3.accessKeyId} placeholder="输入 AccessKey ID"
+                  <input type="text" value={bed.s3.accessKeyId} placeholder="输入 AccessKey ID" autoComplete="off" spellCheck={false}
                     onChange={event => patchS3({ accessKeyId: event.target.value })} />
                 </label>
                 <label className="settings-field">
                   <span>SecretAccessKey</span>
                   <div className="settings-secret-input">
-                    <input type={showS3Secret ? 'text' : 'password'} value={bed.s3.secretAccessKey} placeholder="输入 SecretAccessKey"
+                    <input type={showS3Secret ? 'text' : 'password'} value={bed.s3.secretAccessKey} placeholder="输入 SecretAccessKey" autoComplete="off" spellCheck={false}
                       onChange={event => patchS3({ secretAccessKey: event.target.value })} />
                     <button type="button" aria-label={showS3Secret ? '隐藏密钥' : '显示密钥'} onClick={() => setShowS3Secret(v => !v)}>
                       {showS3Secret ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -349,7 +545,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 <label className="settings-field">
                   <span>Personal Access Token</span>
                   <div className="settings-secret-input">
-                    <input type={showGithubToken ? 'text' : 'password'} value={bed.github.token} placeholder="ghp_... / github_pat_..."
+                    <input type={showGithubToken ? 'text' : 'password'} value={bed.github.token} placeholder="ghp_... / github_pat_..." autoComplete="off" spellCheck={false}
                       onChange={event => patchGithub({ token: event.target.value })} />
                     <button type="button" aria-label={showGithubToken ? '隐藏 Token' : '显示 Token'} onClick={() => setShowGithubToken(v => !v)}>
                       {showGithubToken ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -368,14 +564,18 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
               <div className="settings-presets">
                 <span>常用预设：</span>
                 {Object.entries(customPresets).map(([key, preset]) => (
-                  <button type="button" key={key} className="button" onClick={() => patchCustom(preset.patch)}>
+                  <button type="button" key={key} className="button"
+                    onClick={() => { if (customFilled) setPendingPreset(key); else applyPreset(key); }}>
                     {preset.label}
                   </button>
                 ))}
               </div>
+              {pendingPreset && customPresets[pendingPreset] && <InlineConfirm
+                text={`套用「${customPresets[pendingPreset].label}」预设会覆盖现在填写的接口地址、请求头和附加字段`}
+                action="覆盖" onCancel={() => setPendingPreset(null)} onConfirm={() => applyPreset(pendingPreset)} />}
               <label className="settings-field">
                 <span>上传接口 URL</span>
-                <input type="url" value={bed.custom.endpoint} placeholder="https://api.example.com/upload"
+                <input type="url" value={bed.custom.endpoint} placeholder={endpointHint || 'https://api.example.com/upload'}
                   onChange={event => patchCustom({ endpoint: event.target.value })} />
               </label>
               <div className="settings-field-grid">
@@ -409,8 +609,15 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
               </div>
               <div className="settings-field-grid">
                 <label className="settings-field">
-                  <span>自定义请求头（JSON）</span>
-                  <textarea rows={3} spellCheck={false} value={bed.custom.headersJson} placeholder='{"Authorization": "Bearer ..."}'
+                  <span>自定义请求头（JSON）
+                    {!emptyJson(bed.custom.headersJson) && <button type="button" className="text-button settings-reveal"
+                      aria-pressed={showHeaders} onClick={event => { event.preventDefault(); setShowHeaders(value => !value); }}>
+                      {showHeaders ? <EyeOff size={12} /> : <Eye size={12} />}{showHeaders ? '隐藏' : '显示'}
+                    </button>}
+                  </span>
+                  {/* Request headers usually carry the token, so they are masked like the other secrets. */}
+                  <textarea rows={3} spellCheck={false} autoComplete="off" value={bed.custom.headersJson} placeholder='{"Authorization": "Bearer ..."}'
+                    className={!showHeaders && !emptyJson(bed.custom.headersJson) ? 'is-masked' : undefined}
                     onChange={event => patchCustom({ headersJson: event.target.value })} />
                 </label>
                 <label className="settings-field">
@@ -431,10 +638,13 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 {testingUpload ? <LoaderCircle size={14} className="spin" /> : <CloudUpload size={14} />}
                 测试上传
               </button>
-              <button type="button" className="button" disabled={testingUpload} onClick={resetCurrentProvider}>
+              <button type="button" className="button" disabled={testingUpload}
+                onClick={() => { if (providerFilled) setConfirmReset(true); else resetCurrentProvider(); }}>
                 <RotateCcw size={14} />恢复默认
               </button>
             </div>}
+            {confirmReset && bed.provider !== 'local' && <InlineConfirm text="恢复默认会清空这个图床已填写的地址和密钥"
+              action="清空并恢复" onCancel={() => setConfirmReset(false)} onConfirm={resetCurrentProvider} />}
             {testResult && <p className={'settings-test-result ' + (testResult.ok ? 'is-ok' : 'is-error')} role="status">
               {testResult.text}
             </p>}
@@ -469,6 +679,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 <div className="settings-stat-card"><span>图片附件</span><strong>{stats ? stats.images : '—'}</strong></div>
                 <div className="settings-stat-card"><span>总占用</span><strong>{stats ? formatBytes(stats.totalBytes) : '—'}</strong></div>
               </div>
+              {!!stats?.leftovers && <p className="settings-note-tip">{stats.leftovers} 个无法自动清理的临时文件</p>}
             </section>
 
             <section className="settings-storage-section">
@@ -478,23 +689,44 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                   {backingUp ? <LoaderCircle size={14} className="spin" /> : <Archive size={14} />}
                   导出整库 ZIP 备份
                 </button>
-                <button type="button" className="button" disabled={cleaning || isExample || !stats?.orphanImages} onClick={() => void runCleanup()}>
-                  {cleaning ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}
-                  清理未引用图片{stats ? `（${stats.orphanImages}）` : ''}
+                <button type="button" className="button" disabled={cleaning || backingUp || isExample || !stats?.orphanImages || !!orphans}
+                  onClick={() => void reviewCleanup()}>
+                  {cleaning && !orphans ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}
+                  清理未引用图片{stats ? `（${stats.orphanImages}）` : ''}…
                 </button>
               </div>
+              {orphans && <InlineConfirm text={`把这 ${orphans.length} 张图片移到系统废纸篓？`} action="移到废纸篓" busy={cleaning}
+                onCancel={() => setOrphans(null)} onConfirm={() => void runCleanup()}>
+                <p className="settings-note-tip">库内笔记和可恢复草稿均未引用这些图片。移走后仍可从废纸篓放回。</p>
+                <ul className="settings-confirm-list">
+                  {orphans.map(path => <li key={path}><code title={path}>{path}</code></li>)}
+                </ul>
+              </InlineConfirm>}
               {storageNote && <p className="settings-storage-status" role="status">{storageNote}</p>}
+              {backup && backup.skipped > 0 && <details className="settings-skipped">
+                <summary>有 {backup.skipped} 项没有包含在备份里</summary>
+                <p className="settings-note-tip">隐藏文件和文件夹（以 . 开头）、<code>node_modules</code>、符号链接以及无法读取的项目不会进入备份。</p>
+                <ul className="settings-confirm-list">
+                  {backup.skippedPaths.map(path => <li key={path}><code title={path}>{path}</code></li>)}
+                  {backup.skipped > backup.skippedPaths.length && <li>…以及另外 {backup.skipped - backup.skippedPaths.length} 项</li>}
+                </ul>
+              </details>}
               <p className="settings-note-tip">
                 所有笔记均以标准 <code>.md</code> 保存在上述文件夹中；未配置图床时图片自动归档至库内 <code>assets/</code> 目录，也可随时在「图床」页签中接入外部图床，直接拷贝文件夹、使用 iCloud / Git 或导出 ZIP 即可完整备份。
               </p>
             </section>
+            {vault && session && !isExample && <BackupSettings vault={vault} session={session} disabled={!native}
+              flush={flush ?? (() => Promise.resolve())} notify={notify} onOpenRestored={onOpenRestored} />}
           </div>}
-          {section === 'shortcuts' && <dl className="settings-shortcuts">
-            {shortcuts.map(([label, key, Icon]) => <div key={key}>
-              <dt><Icon />{label}</dt>
-              <dd><kbd>{modifier} {key}</kbd></dd>
-            </div>)}
-          </dl>}
+          {section === 'shortcuts' && shortcutGroups.map(group => <section key={group.name} className="settings-shortcut-group">
+            <h3>{group.name}</h3>
+            <dl className="settings-shortcuts">
+              {group.items.map(([label, keys]) => <div key={label}>
+                <dt>{label}</dt>
+                <dd><kbd>{keys}</kbd></dd>
+              </div>)}
+            </dl>
+          </section>)}
         </div>
       </div>
     </div>

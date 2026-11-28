@@ -1,3 +1,4 @@
+import { desktop } from './desktop';
 import { edgeGeometry, labelLayout, nodeCenter, resolveEnd, rotatedSize, shapeTextColor, wrapText } from './graph-geometry';
 import { graphShape, isGraphShape } from './graph-shapes';
 import { topicMarkerInfo } from './graph-tools';
@@ -54,21 +55,63 @@ function mixColor(foreground: string, background: string, weight: number) {
   return `rgb(${r}, ${g}, ${b})`;
 }
 
+function loadImageElement(url: string) {
+  return new Promise<HTMLImageElement>((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('无法读取图片'));
+    image.src = url;
+  });
+}
+
+const embedLimit = 2048;
+
+/** Lets input and painting happen before the export carries on. */
+const nextTask = () => new Promise<void>(resolve => window.setTimeout(resolve));
+
+function blobDataUrl(blob: Blob) {
+  return new Promise<string | null>(resolve => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : null);
+    reader.onerror = () => resolve(null);
+    reader.readAsDataURL(blob);
+  });
+}
+
+/**
+ * An image as a data URL for embedding in the exported SVG. It is decoded through an `<img>` and re-encoded at no more
+ * than 2048px: the webview's connect-src policy blocks `fetch()` of blob and remote URLs, and a board of full-size
+ * photos would otherwise sit in memory several times over as base64. The encoding goes through `toBlob`, which hands
+ * the result back in a later task; `toDataURL` held the interface for the whole encode of every picture.
+ */
 async function resolveDataUrl(url: string): Promise<string | null> {
   if (!url) return null;
-  if (url.startsWith('data:')) return url;
+  if (url.startsWith('data:') && url.length < 1_500_000) return url;
+  let temporary: string | undefined;
   try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const blob = await response.blob();
-    return await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : '');
-      reader.onerror = () => reject(reader.error);
-      reader.readAsDataURL(blob);
-    });
+    let source = url;
+    if (/^https?:\/\//i.test(url)) {
+      // Drawing a cross-origin image would taint the canvas, so the host fetches the bytes.
+      temporary = URL.createObjectURL(await desktop.fetchRemoteImage(url));
+      source = temporary;
+    }
+    const image = await loadImageElement(source);
+    const longest = Math.max(image.naturalWidth, image.naturalHeight);
+    if (!longest) return null;
+    const scale = Math.min(1, embedLimit / longest);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
+    canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) return null;
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const encoded = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+    canvas.width = canvas.height = 0;
+    return encoded ? await blobDataUrl(encoded) : null;
   } catch {
     return null;
+  } finally {
+    if (temporary) URL.revokeObjectURL(temporary);
   }
 }
 
@@ -79,16 +122,24 @@ export function exportFileName(block: GraphBlock, selected: boolean) {
   return `${blockName(block)}${selected ? '-选中' : ''}-${stamp}.png`;
 }
 
-export function downloadPng(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+/** The export is drawn at twice the board's size unless that would exceed what a canvas can safely hold. */
+const fullScale = 2;
+/**
+ * WebKit and Chromium give up on a canvas beyond 16384 px on a side or 16384² pixels in area, and then draw nothing
+ * without raising an error. The export stays at a quarter of that area: every pixel costs four bytes in the canvas
+ * and as many again while the SVG is rasterised, so 8192² is already half a gigabyte in flight.
+ */
+const maxSide = 16384;
+const maxArea = 8192 * 8192;
+/** The size the export was limited to before; the last resort when a larger canvas cannot be had. */
+const safeArea = 4096 * 4096;
+
+function exportScale(width: number, height: number, area: number) {
+  return Math.min(fullScale, maxSide / Math.max(width, height), Math.sqrt(area / (width * height)));
 }
+
+/** `scale` is bitmap pixels per board pixel; `reduced` is set when the board was too large for the full scale. */
+export type GraphPngInfo = { scale: number; reduced: boolean };
 
 /**
  * Renders a graph block (or selected subset) directly from pure SVG to a Retina PNG blob.
@@ -98,6 +149,7 @@ export async function renderGraphPng(
   block: GraphBlock,
   host: HTMLElement,
   loadImage?: (target: string) => Promise<string>,
+  report?: (info: GraphPngInfo) => void,
 ): Promise<Blob | null> {
   const projected = layoutGraph(block);
   const nodes = projected.nodes;
@@ -139,15 +191,20 @@ export async function renderGraphPng(
   }
   for (const { edge, from, to, geometry } of lines) {
     if (geometry.weight <= 0 || edge.style?.stroke === 'transparent') continue;
-    bounds.push(from, to, geometry.center, ...geometry.polyline);
+    bounds.push(from, to, geometry.center);
+    for (const point of geometry.polyline) bounds.push(point);
     if (edge.bend) bounds.push(edge.bend);
   }
 
   const margin = 40;
-  const minX = Math.min(...bounds.map(point => point.x)) - margin;
-  const minY = Math.min(...bounds.map(point => point.y)) - margin;
-  const maxX = Math.max(...bounds.map(point => point.x)) + margin;
-  const maxY = Math.max(...bounds.map(point => point.y)) + margin;
+  // A loop, not `Math.min(...points)`: a large board has more points than a call can take as arguments.
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const point of bounds) {
+    minX = Math.min(minX, point.x); minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x); maxY = Math.max(maxY, point.y);
+  }
+  if (!Number.isFinite(minX)) return null;
+  minX -= margin; minY -= margin; maxX += margin; maxY += margin;
   const width = Math.max(1, Math.ceil(maxX - minX));
   const height = Math.max(1, Math.ceil(maxY - minY));
 
@@ -168,19 +225,24 @@ export async function renderGraphPng(
 
   const imageDataUrls = new Map<string, string>();
   if (loadImage) {
-    await Promise.all(
-      nodes
-        .filter(node => node.shape === 'image' && node.image)
-        .map(async node => {
-          try {
-            const url = await loadImage(node.image!);
-            const dataUrl = await resolveDataUrl(url);
-            if (dataUrl) imageDataUrls.set(node.id, dataUrl);
-          } catch {
-            // Skip unreadable image assets rather than failing the whole export.
-          }
-        }),
-    );
+    // One at a time: decoding every picture of a board at once is what made large exports run out of memory.
+    const embedded = new Map<string, string | null>();
+    for (const node of nodes) {
+      if (node.shape !== 'image' || !node.image) continue;
+      let dataUrl = embedded.get(node.image);
+      if (dataUrl === undefined) {
+        // Decoding and re-encoding a picture is the slow part of an export: give way between two of them.
+        await nextTask();
+        try {
+          dataUrl = await resolveDataUrl(await loadImage(node.image));
+        } catch {
+          // Skip unreadable image assets rather than failing the whole export.
+          dataUrl = null;
+        }
+        embedded.set(node.image, dataUrl);
+      }
+      if (dataUrl) imageDataUrls.set(node.id, dataUrl);
+    }
   }
 
   const parts: string[] = [];
@@ -316,6 +378,7 @@ export async function renderGraphPng(
           'stroke-width': node.style?.weight ?? 2.6,
           'stroke-linecap': 'round',
           'stroke-linejoin': 'round',
+          'stroke-dasharray': node.style?.dashed ? '7 6' : undefined,
         })} />`,
       );
       continue;
@@ -638,15 +701,39 @@ export async function renderGraphPng(
       img.onerror = () => reject(new Error('无法渲染画板图像'));
       img.src = svgUrl;
     });
-    const scale = Math.min(2, 4096 / Math.max(width, height));
+    if (imageDataUrls.size) {
+      // WebKit can report an SVG as loaded before the pictures embedded in it are decoded; the first draw then
+      // misses them. Wait for the decode and one more turn before drawing.
+      try { await image.decode(); } catch { /* Drawn as loaded. */ }
+      await new Promise(resolve => window.setTimeout(resolve, 60));
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = Math.max(1, Math.round(width * scale));
-    canvas.height = Math.max(1, Math.round(height * scale));
-    const context = canvas.getContext('2d');
-    if (!context) return null;
-    context.scale(scale, scale);
-    context.drawImage(image, 0, 0, width, height);
-    return await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png'));
+    try {
+      // A canvas the engine could not allocate stays blank instead of failing, so each attempt is checked and a
+      // smaller one follows. The paper fills the whole picture: a transparent corner means nothing was drawn.
+      for (let area = maxArea; ; area = Math.max(safeArea, area / 2)) {
+        const scale = exportScale(width, height, area);
+        canvas.width = Math.max(1, Math.round(width * scale));
+        canvas.height = Math.max(1, Math.round(height * scale));
+        const context = canvas.getContext('2d');
+        let drew = false;
+        if (context) {
+          context.setTransform(scale, 0, 0, scale, 0, 0);
+          context.drawImage(image, 0, 0, width, height);
+          try { drew = context.getImageData(0, 0, 1, 1).data[3] > 0; } catch { drew = true; }
+        }
+        const blob = drew ? await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/png')) : null;
+        if (blob) {
+          report?.({ scale, reduced: scale < fullScale - .001 });
+          return blob;
+        }
+        // Trying again only helps when the next attempt is actually smaller.
+        if (area <= safeArea || exportScale(width, height, Math.max(safeArea, area / 2)) >= scale) return null;
+      }
+    } finally {
+      // Release the backing store now instead of waiting for the collector.
+      canvas.width = canvas.height = 0;
+    }
   } finally {
     URL.revokeObjectURL(svgUrl);
   }

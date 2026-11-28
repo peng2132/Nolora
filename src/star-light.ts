@@ -12,6 +12,9 @@ const paperGold = [184, 104, 36] as const;
 const rgba = (color: Color, alpha: number) => 'rgba(' + color.join(',') + ',' + clamp(alpha) + ')';
 const smooth = (value: number) => { const t = clamp(value); return t * t * (3 - 2 * t); };
 const typeface = '"Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif';
+const inkStyle = 'rgb(' + ink.join(',') + ')';
+/** Halo size per role (lone, sun, planet, moon), in star radii. */
+const glowReach = [6.0, 10, 7.2, 5.6];
 export type LabelBox = { id: number; x: number; y: number; w: number; h: number };
 
 type Frame = {
@@ -59,6 +62,39 @@ function seededStars(count: number) {
   return Array.from({ length: count }, () => ({
     x: random(), y: random(), depth: random(), size: .35 + random() ** 3 * .85, light: .15 + random() ** 3 * .65,
   }));
+}
+
+// The backdrop depends only on the theme and the stage size, so it outlives any one sky: a theme switch,
+// a new layout or a resize back and forth across a size bucket reuses what was already painted.
+let backdropStars: ReturnType<typeof seededStars> | undefined;
+const spriteSets = new Map<Look, HTMLCanvasElement[]>();
+const galaxies: (ReturnType<typeof milkyWay> & { paper: boolean })[] = [];
+
+/**
+ * Hands back the bitmaps kept for the backdrop. They are tens of megabytes and only the star view uses them, so
+ * they go when it closes instead of staying for the life of the app; the next visit paints them again.
+ */
+export function releaseStarBackdrops() {
+  for (const galaxy of galaxies) galaxy.canvas.width = galaxy.canvas.height = 0;
+  galaxies.length = 0;
+  for (const sprites of spriteSets.values()) for (const sprite of sprites) sprite.width = sprite.height = 0;
+  spriteSets.clear();
+  backdropStars = undefined;
+}
+
+const cachedGalaxy = (length: number, band: number, paper: boolean) =>
+  galaxies.find(item => item.paper === paper && item.length === length && item.band === band);
+
+function galaxyFor(length: number, band: number, paper: boolean) {
+  const found = galaxies.findIndex(item => item.paper === paper && item.length === length && item.band === band);
+  const galaxy = found >= 0 ? galaxies.splice(found, 1)[0] : { ...milkyWay(length, band, paper), paper };
+  galaxies.push(galaxy);
+  // Each one is a large bitmap: keep the last few and hand the memory of the rest straight back.
+  while (galaxies.length > 3) {
+    const old = galaxies.shift()!;
+    old.canvas.width = old.canvas.height = 0;
+  }
+  return galaxy;
 }
 
 /** Fine star dust that hugs the Milky Way band, stored in band units so it survives resizes. */
@@ -132,27 +168,37 @@ function milkyWay(length: number, band: number, paper: boolean) {
   return { canvas, length, band };
 }
 
+/** Pre-rendered night-sky names: the soft shadow behind each one is costly to blur again on every frame. */
+const labelSprites = 96, labelPad = 9;
+
+/**
+ * Returns the painter for one sky. `repaint` is asked for a frame when something finished outside a frame (the
+ * backdrop for a new window size); `release` drops what this sky keeps and stops anything it has pending.
+ */
 export function starLight(
   ctx: CanvasRenderingContext2D,
   plot: RelationPlot,
   map: StarMap,
   look: Look = 'night',
-  noteTags?: ReadonlyMap<string, string[]>,
+  noteTags?: () => ReadonlyMap<string, string[]> | undefined,
+  repaint?: () => void,
 ) {
   const paper = look === 'paper';
   const palette = paper ? paperInks : starColors;
   const sunGold: Color = paper ? paperGold : goldenStar;
   const starInk: Color = paper ? [34, 42, 56] : ink;
   const ground = paper ? getComputedStyle(document.documentElement).getPropertyValue('--paper').trim() || '#fdfdfd' : '#070b14';
-  const sprites = [...palette, sunGold].map(color => starSprite(color, paper));
+  let sprites = spriteSets.get(look);
+  if (!sprites) spriteSets.set(look, sprites = [...palette, sunGold].map(color => starSprite(color, paper)));
   const gold = sprites.length - 1;
-  const layers = seededStars(760);
+  const layers = backdropStars ??= seededStars(760);
   const { density } = map;
   const landmarks = new Set(map.labels.slice(0, 8).filter(id => map.roles[id] === 1));
   const few = clamp(1 - plot.nodes.length / 120);
   const widths = new Float32Array(plot.nodes.length).fill(-1);
   const alphas = new Float32Array(plot.nodes.length);
   const radii = new Float32Array(plot.nodes.length);
+  const hashes = Float64Array.from({ length: plot.nodes.length }, (_, i) => hash(i));
   const outgoing = new Uint32Array(plot.nodes.length);
   const incident = plot.nodes.map((): StarEdge[] => []);
   for (const edge of plot.edges) {
@@ -165,10 +211,18 @@ export function starLight(
     return paper ? tint : [mix(tint[0], 255, .3), mix(tint[1], 255, .3), mix(tint[2], 255, .3)];
   });
   let galaxy: ReturnType<typeof milkyWay> | undefined;
+  // The size the backdrop is waiting to be painted at while a resize goes on.
+  let wanted: { length: number; band: number } | null = null, rebuild = 0;
+  const names = new Map<string, HTMLCanvasElement>();
+  let vignette: CanvasGradient | undefined, vignetteWidth = 0, vignetteHeight = 0;
+  // Scratch space reused by every frame, so a steady view allocates next to nothing.
+  let lines = new Float32Array(9 * 512);
+  const cells = new Map<number, number[]>();
+  let orderSystem: StarSystem | null = null, systemOrder: number[] = [];
 
   function glow(x: number, y: number, radius: number, color: number, alpha: number) {
     ctx.globalAlpha = clamp(alpha);
-    ctx.drawImage(sprites[color], x - radius, y - radius, radius * 2, radius * 2);
+    ctx.drawImage(sprites![color], x - radius, y - radius, radius * 2, radius * 2);
     ctx.globalAlpha = 1;
   }
 
@@ -178,11 +232,32 @@ export function starLight(
     ctx.fillRect(0, 0, width, height);
     if (paper) graticule(frame);
     const size = galaxySize(width, height);
-    if (galaxy?.length !== size.length || galaxy.band !== size.band) galaxy = milkyWay(size.length, size.band, paper);
+    if (galaxy?.length !== size.length || galaxy.band !== size.band) {
+      const cached = cachedGalaxy(size.length, size.band, paper);
+      if (!galaxy || cached) {
+        window.clearTimeout(rebuild);
+        wanted = null;
+        galaxy = galaxyFor(size.length, size.band, paper);
+      } else if (wanted?.length !== size.length || wanted.band !== size.band) {
+        // Painting the Milky Way takes a few hundred gradients over megapixels. While the window is being dragged
+        // to a new size the old one is stretched to fit, and the new one is painted once the size stays put.
+        wanted = size;
+        window.clearTimeout(rebuild);
+        rebuild = window.setTimeout(() => {
+          const target = wanted;
+          wanted = null;
+          if (!target) return;
+          galaxy = galaxyFor(target.length, target.band, paper);
+          repaint?.();
+        }, 240);
+      }
+    }
+    const stretchX = size.length / galaxy.length, stretchY = size.band / galaxy.band;
+    const drawnWidth = galaxy.canvas.width * stretchX, drawnHeight = galaxy.canvas.height * stretchY;
     ctx.save();
     ctx.translate(width * .52 - x * .06 + parallaxX * .45, height * .47 - y * .06 + parallaxY * .45);
     ctx.rotate(-.42);
-    ctx.drawImage(galaxy.canvas, -galaxy.canvas.width / 2, -galaxy.canvas.height / 2);
+    ctx.drawImage(galaxy.canvas, -drawnWidth / 2, -drawnHeight / 2, drawnWidth, drawnHeight);
     ctx.restore();
     const wrap = (value: number, size: number) => ((value % size) + size) % size;
     const zoomDepth = Math.log(Math.max(.5, scale / fitted));
@@ -208,10 +283,14 @@ export function starLight(
       }
     }
     ctx.globalAlpha = 1;
-    const vignette = ctx.createRadialGradient(width / 2, height * .46, Math.min(width, height) * .32,
-      width / 2, height * .46, Math.hypot(width, height) * .64);
-    vignette.addColorStop(0, paper ? 'rgba(85,85,85,0)' : 'rgba(4,7,13,0)');
-    vignette.addColorStop(1, paper ? 'rgba(85,85,85,.08)' : 'rgba(4,7,13,.46)');
+    if (!vignette || vignetteWidth !== width || vignetteHeight !== height) {
+      vignette = ctx.createRadialGradient(width / 2, height * .46, Math.min(width, height) * .32,
+        width / 2, height * .46, Math.hypot(width, height) * .64);
+      vignette.addColorStop(0, paper ? 'rgba(85,85,85,0)' : 'rgba(4,7,13,0)');
+      vignette.addColorStop(1, paper ? 'rgba(85,85,85,.08)' : 'rgba(4,7,13,.46)');
+      vignetteWidth = width;
+      vignetteHeight = height;
+    }
     ctx.fillStyle = vignette;
     ctx.fillRect(0, 0, width, height);
   }
@@ -295,7 +374,7 @@ export function starLight(
     if (alpha < .005 || !edges.length) return;
     if (paper) alpha = Math.min(.75, alpha * 1.6);
     const gap = system ? 8 : 6;
-    const lines: number[] = [];
+    let filled = 0;
     for (const [a, b] of edges) {
       const x = xs[a], y = ys[a], endX = xs[b], endY = ys[b];
       const dx = endX - x, dy = endY - y;
@@ -306,21 +385,33 @@ export function starLight(
       // A constant side means a link and its reverse bow apart into a lens instead of overlapping.
       const cx = (x + endX) / 2 - dy / distance * bend, cy = (y + endY) / 2 + dx / distance * bend;
       const startLength = Math.hypot(cx - x, cy - y), endLength = Math.hypot(endX - cx, endY - cy);
-      lines.push(a, b, x + (cx - x) / startLength * gap, y + (cy - y) / startLength * gap, cx, cy,
-        endX - (endX - cx) / endLength * gap, endY - (endY - cy) / endLength * gap, distance);
+      if (filled + 9 > lines.length) {
+        const grown = new Float32Array(lines.length * 2);
+        grown.set(lines);
+        lines = grown;
+      }
+      lines[filled++] = a;
+      lines[filled++] = b;
+      lines[filled++] = x + (cx - x) / startLength * gap;
+      lines[filled++] = y + (cy - y) / startLength * gap;
+      lines[filled++] = cx;
+      lines[filled++] = cy;
+      lines[filled++] = endX - (endX - cx) / endLength * gap;
+      lines[filled++] = endY - (endY - cy) / endLength * gap;
+      lines[filled++] = distance;
     }
-    if (!lines.length) return;
+    if (!filled) return;
     ctx.lineWidth = 1;
     ctx.lineCap = 'round';
-    if (lines.length / 9 > 260) {
+    if (filled / 9 > 260) {
       ctx.beginPath();
-      for (let k = 0; k < lines.length; k += 9) {
+      for (let k = 0; k < filled; k += 9) {
         ctx.moveTo(lines[k + 2], lines[k + 3]);
         ctx.quadraticCurveTo(lines[k + 4], lines[k + 5], lines[k + 6], lines[k + 7]);
       }
       ctx.strokeStyle = rgba(paper ? [70, 84, 108] : [164, 196, 236], alpha);
       ctx.stroke();
-    } else for (let k = 0; k < lines.length; k += 9) {
+    } else for (let k = 0; k < filled; k += 9) {
       const gradient = ctx.createLinearGradient(lines[k + 2], lines[k + 3], lines[k + 6], lines[k + 7]);
       gradient.addColorStop(0, rgba(lineTints[lines[k]], alpha * 1.3));
       gradient.addColorStop(.5, rgba(paper ? [112, 124, 144] : [150, 180, 226], alpha * .55));
@@ -331,9 +422,9 @@ export function starLight(
       ctx.quadraticCurveTo(lines[k + 4], lines[k + 5], lines[k + 6], lines[k + 7]);
       ctx.stroke();
     }
-    if (!arrows || (!system && lines.length / 9 > 220)) return;
+    if (!arrows || (!system && filled / 9 > 220)) return;
     ctx.beginPath();
-    for (let k = 0; k < lines.length; k += 9) {
+    for (let k = 0; k < filled; k += 9) {
       if (lines[k + 8] < (system ? 30 : 42)) continue;
       const tipX = lines[k + 6], tipY = lines[k + 7];
       const dx = tipX - lines[k + 4], dy = tipY - lines[k + 5], length = Math.hypot(dx, dy) || 1;
@@ -390,7 +481,7 @@ export function starLight(
     const label = item.label;
     const inCount = plot.incoming[node];
     const outCount = outgoing[node];
-    const nodeTags = noteTags?.get(item.path);
+    const nodeTags = noteTags?.()?.get(item.path);
     const linkSummary = inCount || outCount ? `入链 ${inCount} · 出链 ${outCount}` : '暂无链接 · 孤立笔记';
     const metaText = nodeTags?.length ? `${linkSummary} · ${nodeTags.slice(0, 2).map(tag => '#' + tag).join(' ')}` : linkSummary;
 
@@ -467,12 +558,46 @@ export function starLight(
     ctx.globalAlpha = 1;
   }
 
+  /** One name in one font and colour, drawn once with its halo at the canvas resolution and then reused. */
+  function nameSprite(id: number, font: string, color: Color, w: number, h: number) {
+    const ratio = ctx.getTransform().a || 1;
+    const key = id + '|' + font + '|' + color.join(',') + '|' + ratio;
+    let sprite = names.get(key);
+    if (sprite) {
+      // Most recently used last, so the oldest is the one dropped.
+      names.delete(key);
+      names.set(key, sprite);
+      return sprite;
+    }
+    sprite = document.createElement('canvas');
+    sprite.width = Math.ceil((w + labelPad * 2) * ratio);
+    sprite.height = Math.ceil((h + labelPad * 2) * ratio);
+    const pen = sprite.getContext('2d')!;
+    pen.scale(ratio, ratio);
+    pen.font = font;
+    pen.textBaseline = 'middle';
+    pen.textAlign = 'left';
+    pen.shadowColor = 'rgba(3,6,12,.95)';
+    // Like the stage itself: shadowBlur ignores the scale, so this is the same 7 device pixels as before.
+    pen.shadowBlur = 7;
+    pen.fillStyle = 'rgb(' + color.join(',') + ')';
+    pen.fillText(plot.nodes[id].label, labelPad, labelPad + h / 2 + .5);
+    names.set(key, sprite);
+    if (names.size > labelSprites) {
+      const [oldest, old] = names.entries().next().value!;
+      old.width = old.height = 0;
+      names.delete(oldest);
+    }
+    return sprite;
+  }
+
   const overlaps = (boxes: LabelBox[], x: number, y: number, w: number, h: number) =>
     boxes.some(box => x < box.x + box.w + 6 && x + w + 6 > box.x && y < box.y + box.h + 3 && y + h + 3 > box.y);
 
   /** Keeps names clear of nearby stars with enough contrast to compete with the text. */
   function starGrid(xs: Float32Array, ys: Float32Array, minAlpha: number) {
-    const cells = new Map<number, number[]>();
+    // Only on-screen stars are filed, so the set of cells is bounded by the stage and can be reused.
+    for (const cell of cells.values()) cell.length = 0;
     for (let i = 0; i < plot.nodes.length; i++) {
       if (alphas[i] < minAlpha) continue;
       const key = Math.floor(xs[i] / 24) * 8192 + Math.floor(ys[i] / 24);
@@ -503,13 +628,13 @@ export function starLight(
     const overviewBudget = sparse ? Math.min(18, plot.nodes.length) : Math.round(mix(8, 4, density));
     const budget = system ? 28 : overview ? overviewBudget : Math.min(52, Math.round(8 + (zoom - 1) * 16));
     const covers = starGrid(xs, ys, overview ? mix(.3, .55, density) : .3);
-    const order = system ? [system.center, ...map.labels.filter(id => id !== system.center)] : map.labels;
+    if (system && orderSystem !== system) {
+      orderSystem = system;
+      systemOrder = [system.center, ...map.labels.filter(id => id !== system.center && system.levels.has(id))];
+    }
+    const order = system ? systemOrder : map.labels;
     ctx.textBaseline = 'middle';
     ctx.textAlign = 'left';
-    if (!paper) {
-      ctx.shadowColor = 'rgba(3,6,12,.95)';
-      ctx.shadowBlur = 7;
-    }
     ctx.lineJoin = 'round';
     ctx.lineWidth = 3.5;
     ctx.strokeStyle = ground;
@@ -526,7 +651,8 @@ export function starLight(
       const level = system?.levels.get(id);
       const labelAlpha = reveal * (level ? smooth((arrival - 395 - (level - 1) * 390) / 260) : 1);
       if (labelAlpha < .05) continue;
-      ctx.font = (focus ? '600 13px ' : sun ? '600 12px ' : '500 12px ') + typeface;
+      const font = (focus ? '600 13px ' : sun ? '600 12px ' : '500 12px ') + typeface;
+      ctx.font = font;
       let w = focus || sun ? -1 : widths[id];
       if (w < 0) {
         w = ctx.measureText(plot.nodes[id].label).width;
@@ -542,21 +668,24 @@ export function starLight(
       if (!spot) continue;
       placed.push({ id, x: spot[0], y: spot[1], w, h });
       const weight = focus ? 1 : level === 1 ? .9 : system ? .66 : [overview ? .64 : .72, .94, .81, .72][map.roles[id]];
-      ctx.fillStyle = focus ? rgba(paper ? [150, 82, 24] : [246, 220, 182], labelAlpha)
-        : rgba(starInk, weight * labelAlpha * Math.min(1, alphas[id] + .1) * (paper ? 1.05 : 1));
-      if (paper) {
-        ctx.globalAlpha = labelAlpha;
-        ctx.strokeText(plot.nodes[id].label, spot[0], spot[1] + h / 2 + .5);
+      if (!paper) {
+        // The sprite holds the colour; how strongly the name shows is the opacity it is drawn with.
+        ctx.globalAlpha = clamp(focus ? labelAlpha : weight * labelAlpha * Math.min(1, alphas[id] + .1));
+        ctx.drawImage(nameSprite(id, font, focus ? [246, 220, 182] : starInk, w, h), spot[0] - labelPad, spot[1] - labelPad, w + labelPad * 2, h + labelPad * 2);
         ctx.globalAlpha = 1;
+        continue;
       }
+      ctx.fillStyle = focus ? rgba([150, 82, 24], labelAlpha)
+        : rgba(starInk, weight * labelAlpha * Math.min(1, alphas[id] + .1) * 1.05);
+      ctx.globalAlpha = labelAlpha;
+      ctx.strokeText(plot.nodes[id].label, spot[0], spot[1] + h / 2 + .5);
+      ctx.globalAlpha = 1;
       ctx.fillText(plot.nodes[id].label, spot[0], spot[1] + h / 2 + .5);
     }
-    ctx.shadowBlur = 0;
-    ctx.shadowColor = 'transparent';
     return placed;
   }
 
-  return (frame: Frame): LabelBox[] => {
+  const paint = (frame: Frame): LabelBox[] => {
     sky(frame);
     const { width, height, screenX: xs, screenY: ys, system, scale, arrival, flight, preview, lock, hover, tagged,
       constellation, fresh, freshAge, intro, time } = frame;
@@ -614,15 +743,17 @@ export function starLight(
       const sprite = warm || i === focus || i === preview ? gold : map.colors[i];
       const emphasized = special || tagged.has(i) || (neighbors?.has(i) && (!system || level !== undefined));
       const distant = emphasized || warm || landmarks.has(i) || level !== undefined ? 0 : distance;
-      const dawn = smooth((intro - [760 + hash(i) * 380, 80, 330 + hash(i) * 220, 560 + hash(i) * 260][role]) / 460);
+      const seed = hashes[i];
+      const dawn = smooth((intro - (role === 1 ? 80 : role === 2 ? 330 + seed * 220 : role === 3 ? 560 + seed * 260 : 760 + seed * 380)) / 460);
       const intensity = (emphasized ? 1
         : system ? (level === undefined ? .25 : .23 + .72 * lit) : tagged.size ? .33 : role ? .94 : .85) * dawn;
       if (intensity < .01) continue;
       const power = map.brightness[i];
       const pixel = i === focus ? 4.35 : i === preview ? 3.0 : i === hover ? 2.6
-        : [1.45 + few * .45, 1.9 + few * .6 + power * 1.6, 1.2 + few * .5 + power * 1.4, 1 + few * .35 + power][role];
+        : role === 1 ? 1.9 + few * .6 + power * 1.6 : role === 2 ? 1.2 + few * .5 + power * 1.4
+        : role === 3 ? 1 + few * .35 + power : 1.45 + few * .45;
       const radius = pixel * clamp(.80 + scale / frame.fitted * .20, .82, 1.21) * (1 - .54 * distant);
-      const variation = mix(1, role === 1 ? .30 + hash(i) * .20 : .18 + hash(i) * .30, distant);
+      const variation = mix(1, role === 1 ? .30 + seed * .20 : .18 + seed * .30, distant);
       alphas[i] = intensity * variation;
       radii[i] = radius;
       if (paper) {
@@ -631,19 +762,23 @@ export function starLight(
       }
       const breath = warm || i === focus ? 1 + .045 * Math.sin(time * .0011 + i) : 1;
       const glowAlpha = alphas[i] * (.6 + power * .4) * (1 - .82 * distant);
-      if (glowAlpha >= .04) glow(x, y, radius * (i === focus ? 16 : warm ? 11.5 : [6.0, 10, 7.2, 5.6][role]) * breath, sprite, glowAlpha);
+      if (glowAlpha >= .04) glow(x, y, radius * (i === focus ? 16 : warm ? 11.5 : glowReach[role]) * breath, sprite, glowAlpha);
       const coreR = Math.max(mix(role ? 1.15 : 1.05, .55, distant), radius * .7);
-      ctx.fillStyle = rgba(ink, alphas[i] * (power > 0 ? .92 : .78));
+      // One opaque ink with the opacity on the context: the same pixels as an rgba() string per star, without the strings.
+      ctx.globalAlpha = clamp(alphas[i] * (power > 0 ? .92 : .78));
+      ctx.fillStyle = inkStyle;
       ctx.beginPath();
       ctx.arc(x, y, coreR, 0, 2 * Math.PI);
       ctx.fill();
       if (role === 0 && !special && distant < .7) {
-        ctx.strokeStyle = rgba(ink, alphas[i] * .26 * (1 - distant));
+        ctx.globalAlpha = clamp(alphas[i] * .26 * (1 - distant));
+        ctx.strokeStyle = inkStyle;
         ctx.lineWidth = .7;
         ctx.beginPath();
         ctx.arc(x, y, coreR + 2.4, 0, 2 * Math.PI);
         ctx.stroke();
       }
+      ctx.globalAlpha = 1;
       if ((warm || i === focus) && intensity > .7) {
         for (const [span, thick, vertical] of [[radius * 5.5, .7, false], [radius * 3.2, .6, true]] as const) {
           const flare = vertical ? ctx.createLinearGradient(x, y - span, x, y + span) : ctx.createLinearGradient(x - span, y, x + span, y);
@@ -689,4 +824,13 @@ export function starLight(
     }
     return placed.filter(box => box.id >= 0);
   };
+  return Object.assign(paint, {
+    release() {
+      window.clearTimeout(rebuild);
+      wanted = null;
+      galaxy = undefined;
+      for (const sprite of names.values()) sprite.width = sprite.height = 0;
+      names.clear();
+    },
+  });
 }

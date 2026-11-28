@@ -4,6 +4,7 @@ mod backup;
 mod commands;
 mod documents;
 mod files;
+mod history;
 mod library;
 mod markdown;
 mod relations;

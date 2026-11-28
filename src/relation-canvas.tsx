@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 import { Maximize, Minus, Plus } from 'lucide-react';
 import { IconButton } from './ui';
-import { relationDefaults, type RelationPlot } from './relation-model';
+import { relationDefaults, wheelReader, type RelationPlot } from './relation-model';
 import { startRelationMotion } from './relation-motion';
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
@@ -21,6 +21,9 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const zoomReadout = useRef<HTMLOutputElement>(null);
   const controls = useRef<CanvasControls>(null);
+  // Where the view was, anchored to a note so it survives a fresh layout of the same scope.
+  const kept = useRef<{ center: string | null; anchor: string; x: number; y: number; scale: number } | null>(null);
+  const seenLocate = useRef<{ path: string } | null>(null);
   const live = useRef({ selected, arrows, onSelect, onOpen });
   live.current = { selected, arrows, onSelect, onOpen };
 
@@ -29,6 +32,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
     const context = canvas.getContext('2d');
     if (!context) return;
     const { nodes, edges, labels, connected, layout } = plot;
+    const centerPath = layout.center >= 0 ? nodes[layout.center].path : null;
     const coordinates = positions.slice();
     const xs = new Float32Array(nodes.length);
     const ys = new Float32Array(nodes.length);
@@ -48,6 +52,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
     let lastBlendTime: number | undefined;
     const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
     let lastClickNode = -1, doubleClickNode = -1;
+    let density: MediaQueryList | null = null;
     let palette = nodeColors.map(() => '#466957');
     let ink = '#29342e', line = '#60746c', accent = '#466957', paper = '#fbfcfa';
 
@@ -84,8 +89,13 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       if (!frame) frame = requestAnimationFrame(draw);
     }
 
-    function fit(animate = false) {
-      if (!width || !height) return;
+    function drawNow() {
+      cancelAnimationFrame(frame);
+      draw(performance.now());
+    }
+
+    /** Measures the graph against the stage and returns the camera that shows all of it. */
+    function extent() {
       let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
       for (let i = 0; i < nodes.length; i++) {
         minX = Math.min(minX, coordinates[i * 2]);
@@ -97,9 +107,12 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       const spaceY = Math.max(120, height - (nodes.length < 35 ? 218 : 110));
       fitted = Math.min(1.7, spaceX / Math.max(62, maxX - minX), spaceY / Math.max(62, maxY - minY));
       minScale = Math.min(0.12, fitted * 0.35);
-      const toScale = fitted;
-      const toX = width / 2 - (minX + maxX) * toScale / 2;
-      const toY = height / 2 - (minY + maxY) * toScale / 2;
+      return { toScale: fitted, toX: width / 2 - (minX + maxX) * fitted / 2, toY: height / 2 - (minY + maxY) * fitted / 2 };
+    }
+
+    function fit(animate = false) {
+      if (!width || !height) return;
+      const { toX, toY, toScale } = extent();
       zoomTarget = null;
       tweenTo(toX, toY, toScale, animate ? 240 : 0);
     }
@@ -123,6 +136,11 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       x = px - (px - x) * next / scale;
       y = py - (py - y) * next / scale;
       scale = next;
+      // A pan remembers where the pointer grabbed the view: keep that in step, or the next move jumps.
+      if (drag && drag.node < 0 && drag.moved && point) {
+        drag.offsetX = point.x - x;
+        drag.offsetY = point.y - y;
+      }
       schedule();
     }
 
@@ -288,19 +306,47 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
 
     function onResize() {
       const first = !width || !height;
-      const nextWidth = canvas!.clientWidth, nextHeight = canvas!.clientHeight;
+      const nextWidth = canvas!.clientWidth, nextHeight = canvas!.clientHeight, nextDpr = Math.min(2, devicePixelRatio);
       if (!nextWidth || !nextHeight) return;
+      if (!first && nextWidth === width && nextHeight === height && nextDpr === dpr) return;
       if (!first) {
         x += (nextWidth - width) / 2;
         y += (nextHeight - height) / 2;
       }
       width = nextWidth;
       height = nextHeight;
-      dpr = Math.min(2, devicePixelRatio);
-      canvas!.width = Math.round(width * dpr);
-      canvas!.height = Math.round(height * dpr);
-      if (first) fit();
-      else schedule();
+      dpr = nextDpr;
+      // Assigning a size clears the bitmap even when the value is the same.
+      const backingWidth = Math.round(width * dpr), backingHeight = Math.round(height * dpr);
+      if (canvas!.width !== backingWidth) canvas!.width = backingWidth;
+      if (canvas!.height !== backingHeight) canvas!.height = backingHeight;
+      if (first) {
+        const saved = kept.current;
+        kept.current = null;
+        const anchor = saved && saved.center === centerPath ? nodes.findIndex(node => node.path === saved.anchor) : -1;
+        if (saved && anchor >= 0) {
+          // The same scope was laid out again: keep the note that was in view where it was, at the same zoom.
+          extent();
+          scale = clamp(saved.scale, minScale, 6);
+          x = saved.x - coordinates[anchor * 2] * scale;
+          y = saved.y - coordinates[anchor * 2 + 1] * scale;
+        } else {
+          fit();
+        }
+      }
+      // The resize cleared the canvas; repaint before the browser presents the frame so it never shows blank.
+      drawNow();
+    }
+
+    function densityChanged() {
+      watchDensity();
+      onResize();
+    }
+    // Moving the window to a display with another pixel ratio changes no CSS size, so no resize is observed.
+    function watchDensity() {
+      density?.removeEventListener('change', densityChanged);
+      density = matchMedia('(resolution: ' + devicePixelRatio + 'dppx)');
+      density.addEventListener('change', densityChanged);
     }
 
     function pointerDown(event: PointerEvent) {
@@ -371,11 +417,20 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       const id = hit(event.offsetX, event.offsetY);
       if (id >= 0 && id === doubleClickNode) live.current.onOpen(id);
     }
+    const readWheel = wheelReader();
     function wheel(event: WheelEvent) {
       event.preventDefault();
-      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? height : 1;
-      const delta = clamp(event.deltaY * step, -160, 160);
-      zoomAt(Math.exp(-delta * (event.ctrlKey ? 0.009 : 0.0025)), event.offsetX, event.offsetY);
+      const move = readWheel(event, height);
+      if ('zoom' in move) { zoomAt(move.zoom, event.offsetX, event.offsetY); return; }
+      cancelTween();
+      x -= move.x;
+      y -= move.y;
+      // A drag in progress pans from where the pointer grabbed the view: keep that in step.
+      if (drag && drag.node < 0 && drag.moved && point) {
+        drag.offsetX = point.x - x;
+        drag.offsetY = point.y - y;
+      }
+      schedule();
     }
     let gestureScale = 1;
     function pinchStart(event: Event) { event.preventDefault(); gestureScale = 1; }
@@ -387,13 +442,28 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
       zoomAt(next / gestureScale, clientX - rect.left, clientY - rect.top);
       gestureScale = next;
     }
+    /** Steps the selection through the notes, most connected first, and brings each one into view. */
+    function hop(step: 1 | -1) {
+      if (!labels.length) return;
+      const at = labels.indexOf(live.current.selected);
+      const next = labels[at < 0 ? (step > 0 ? 0 : labels.length - 1) : (at + step + labels.length) % labels.length];
+      live.current.onSelect(next);
+      controls.current?.locate(next);
+    }
     function keyboard(event: KeyboardEvent) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (event.code === 'BracketLeft' || event.code === 'BracketRight') {
+        event.preventDefault();
+        hop(event.code === 'BracketRight' ? 1 : -1);
+        return;
+      }
+      // A held key repeats faster than one step eases in: add to where the view is heading, not to where it is.
+      const toX = tween?.toX ?? x, toY = tween?.toY ?? y, toScale = tween?.toScale ?? scale;
       switch (event.key) {
-        case 'ArrowLeft': tweenTo(x + 44, y, scale, 120); break;
-        case 'ArrowRight': tweenTo(x - 44, y, scale, 120); break;
-        case 'ArrowUp': tweenTo(x, y + 44, scale, 120); break;
-        case 'ArrowDown': tweenTo(x, y - 44, scale, 120); break;
+        case 'ArrowLeft': tweenTo(toX + 44, toY, toScale, 120); break;
+        case 'ArrowRight': tweenTo(toX - 44, toY, toScale, 120); break;
+        case 'ArrowUp': tweenTo(toX, toY + 44, toScale, 120); break;
+        case 'ArrowDown': tweenTo(toX, toY - 44, toScale, 120); break;
         case '+': case '=': zoomAt(1.22, width / 2, height / 2, 150); break;
         case '-': zoomAt(1 / 1.22, width / 2, height / 2, 150); break;
         case '0': fit(true); break;
@@ -430,27 +500,42 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
     size.observe(canvas);
     const theme = new MutationObserver(readColors);
     theme.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    watchDensity();
     readColors();
     onResize();
     return () => {
+      if (width && height && nodes.length) {
+        let anchor = 0, nearest = Infinity;
+        for (let i = 0; i < nodes.length; i++) {
+          const dx = coordinates[i * 2] * scale + x - width / 2, dy = coordinates[i * 2 + 1] * scale + y - height / 2;
+          if (dx * dx + dy * dy < nearest) { nearest = dx * dx + dy * dy; anchor = i; }
+        }
+        kept.current = { center: centerPath, anchor: nodes[anchor].path, scale,
+          x: coordinates[anchor * 2] * scale + x, y: coordinates[anchor * 2 + 1] * scale + y };
+      }
       cancelAnimationFrame(frame);
       listeners.abort();
       size.disconnect();
       theme.disconnect();
+      density?.removeEventListener('change', densityChanged);
       controls.current = null;
     };
   }, [plot, positions]);
 
+  // Each request is followed once: a refreshed layout must not pull the view back to an old search.
   useEffect(() => {
-    if (!locate) return;
+    if (!locate || locate === seenLocate.current) return;
     const id = plot.nodes.findIndex(node => node.path === locate.path);
-    if (id !== -1) controls.current?.locate(id);
+    if (id === -1 || !controls.current) return;
+    seenLocate.current = locate;
+    controls.current.locate(id);
   }, [locate, plot, positions]);
 
   useEffect(() => { controls.current?.paint(); }, [selected, arrows]);
 
   return <>
-    <canvas ref={canvasRef} className="relation-canvas" tabIndex={0} aria-label="图谱画布" />
+    <canvas ref={canvasRef} className="relation-canvas" tabIndex={0}
+      aria-label="图谱画布：方向键平移，加减号缩放，方括号键切换选中的笔记，回车打开笔记" />
     <div className="relation-zoom" role="group" aria-label="图谱缩放">
       <IconButton label="缩小图谱" onClick={() => controls.current?.zoom(1 / 1.22)}><Minus /></IconButton>
       <output ref={zoomReadout} aria-label="图谱缩放比例">100%</output>

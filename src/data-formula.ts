@@ -1,7 +1,8 @@
 /**
  * Formula fields for the multi-dimensional table. The syntax follows Feishu/Excel:
  *   [字段名] or {字段名} references, numbers, "text", TRUE/FALSE,
- *   + - * / %, & (join text), = != <> > < >= <=, and functions such as IF, SUM, ROUND, DAYS, TODAY.
+ *   + - * / % (remainder, or percent when it follows a value: 10%), & (join text), = != <> > < >= <=,
+ *   and functions such as IF, SUM, ROUND, DAYS, TODAY.
  * Dates are ISO strings (YYYY-MM-DD); subtracting two dates gives the number of days between them.
  */
 
@@ -10,7 +11,7 @@ type Node =
   | { kind: 'number'; value: number } | { kind: 'text'; value: string } | { kind: 'bool'; value: boolean }
   | { kind: 'ref'; name: string } | { kind: 'unary'; op: string; arg: Node }
   | { kind: 'binary'; op: string; left: Node; right: Node } | { kind: 'call'; name: string; args: Node[] };
-type Token = { type: 'num' | 'str' | 'ref' | 'name' | 'op' | '(' | ')' | ','; text: string; at: number };
+type Token = { type: 'num' | 'str' | 'ref' | 'name' | 'op' | '(' | ')' | ','; text: string; at: number; end: number };
 
 export class FormulaError extends Error {}
 
@@ -24,8 +25,8 @@ function tokenize(source: string): Token[] {
     if (/[0-9.]/.test(char)) {
       const match = source.slice(i).match(/^\d*\.?\d+(?:e[+-]?\d+)?/i);
       if (!match) throw new FormulaError('无法识别的数字');
-      tokens.push({ type: 'num', text: match[0], at });
       i += match[0].length;
+      tokens.push({ type: 'num', text: match[0], at, end: i });
     } else if (char === '"' || char === '“' || char === '\'') {
       const close = char === '“' ? '”' : char;
       let end = i + 1, text = '';
@@ -33,26 +34,28 @@ function tokenize(source: string): Token[] {
         if (source[end] === '\\' && end + 1 < source.length) { text += source[end + 1]; end += 2; } else text += source[end++];
       }
       if (end >= source.length) throw new FormulaError('文字缺少结束引号');
-      tokens.push({ type: 'str', text, at });
       i = end + 1;
+      tokens.push({ type: 'str', text, at, end: i });
     } else if (char === '[' || char === '{') {
       const end = source.indexOf(char === '[' ? ']' : '}', i + 1);
       if (end < 0) throw new FormulaError('字段引用缺少 ' + (char === '[' ? ']' : '}'));
-      tokens.push({ type: 'ref', text: source.slice(i + 1, end).trim(), at });
+      tokens.push({ type: 'ref', text: source.slice(i + 1, end).trim(), at, end: end + 1 });
       i = end + 1;
     } else if (/[A-Za-z_一-龥]/.test(char)) {
       const match = source.slice(i).match(/^[A-Za-z_一-龥][\w一-龥]*/)!;
-      tokens.push({ type: 'name', text: match[0], at });
       i += match[0].length;
-    } else if (char === '(' || char === ')' || char === ',' || char === '，') {
-      tokens.push({ type: char === '，' ? ',' : char as '(' | ')' | ',', text: char, at });
-      i++;
+      tokens.push({ type: 'name', text: match[0], at, end: i });
+    } else if ('()（）,，'.includes(char)) {
+      // Chinese input sources type full-width brackets and commas.
+      const type = char === '（' ? '(' : char === '）' ? ')' : char === '，' ? ',' : char as '(' | ')' | ',';
+      tokens.push({ type, text: char, at, end: ++i });
     } else {
       const two = source.slice(i, i + 2);
-      if (['>=', '<=', '!=', '<>', '=='].includes(two)) { tokens.push({ type: 'op', text: two === '==' ? '=' : two === '<>' ? '!=' : two, at }); i += 2; }
-      else if ('+-*/%&=<>'.includes(char)) { tokens.push({ type: 'op', text: char, at }); i++; }
-      else if (char === '×') { tokens.push({ type: 'op', text: '*', at }); i++; }
-      else if (char === '÷') { tokens.push({ type: 'op', text: '/', at }); i++; }
+      if (['>=', '<=', '!=', '<>', '=='].includes(two)) { i += 2; tokens.push({ type: 'op', text: two === '==' ? '=' : two === '<>' ? '!=' : two, at, end: i }); }
+      else if ('+-*/%&=<>'.includes(char)) tokens.push({ type: 'op', text: char, at, end: ++i });
+      else if (char === '％') tokens.push({ type: 'op', text: '%', at, end: ++i });
+      else if (char === '×') tokens.push({ type: 'op', text: '*', at, end: ++i });
+      else if (char === '÷') tokens.push({ type: 'op', text: '/', at, end: ++i });
       else throw new FormulaError('无法识别的符号「' + char + '」');
     }
   }
@@ -86,7 +89,17 @@ export function parseFormula(source: string): Node {
       position++;
       return { kind: 'unary', op: token.text, arg: unary() };
     }
-    return primary();
+    return percent(primary());
+  }
+  // "10%" and "[折扣]%": a % with nothing to divide by after it means percent, as in spreadsheets.
+  function percent(node: Node): Node {
+    while (peek()?.type === 'op' && peek().text === '%') {
+      const after = tokens[position + 1];
+      if (after && after.type !== ')' && after.type !== ',' && after.type !== 'op') break;
+      position++;
+      node = { kind: 'binary', op: '/', left: node, right: { kind: 'number', value: 100 } };
+    }
+    return node;
   }
   function primary(): Node {
     const token = tokens[position++];
@@ -120,6 +133,22 @@ export function parseFormula(source: string): Node {
   const tree = binary(0);
   if (position < tokens.length) throw new FormulaError('「' + tokens[position].text + '」的位置不对');
   return tree;
+}
+
+/** How a formula should refer to a field: [名称], or {名称} when the name itself contains a bracket. */
+export const fieldReference = (name: string) => name.includes(']') ? '{' + name + '}' : '[' + name + ']';
+
+/** Rewrites references after a field is renamed. A formula that does not tokenize is left alone. */
+export function renameReferences(source: string, from: string, to: string): string {
+  let tokens: Token[];
+  try { tokens = tokenize(source); } catch { return source; }
+  let result = '', last = 0;
+  for (const token of tokens) {
+    if (token.type !== 'ref' || token.text !== from) continue;
+    result += source.slice(last, token.at) + fieldReference(to);
+    last = token.end;
+  }
+  return last ? result + source.slice(last) : source;
 }
 
 /** Field names referenced by a formula, used for dependency ordering and cycle detection. */
@@ -245,8 +274,11 @@ export function evaluate(node: Node, read: (name: string) => FormulaValue): Form
         case '/': { const divisor = number(right); if (!divisor) throw new FormulaError('除数不能为 0'); return number(left) / divisor; }
         case '%': { const divisor = number(right); if (!divisor) throw new FormulaError('除数不能为 0'); return number(left) % divisor; }
         default: {
-          const numeric = typeof left === 'number' || typeof right === 'number';
-          const a = numeric ? number(left) : text(left), b = numeric ? number(right) : text(right);
+          // A number compared with text that is not a number is simply unequal, not an error.
+          let a: number | string = text(left), b: number | string = text(right);
+          if (typeof left === 'number' || typeof right === 'number') {
+            try { [a, b] = [number(left), number(right)]; } catch { /* compare as text */ }
+          }
           switch (node.op) {
             case '=': return a === b;
             case '!=': return a !== b;

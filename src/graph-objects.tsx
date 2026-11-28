@@ -1,11 +1,14 @@
-import { createContext, memo, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
+  type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   BaseEdge, EdgeLabelRenderer, Handle, Position, useStore, useStoreApi, useUpdateNodeInternals,
   type Edge, type EdgeProps, type InternalNode, type Node, type NodeHandle, type NodeProps,
 } from '@xyflow/react';
 import {
   BetweenHorizontalEnd, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Download, Ellipsis,
-  ExternalLink, FileText, GitBranchPlus, Link2, Plus, RotateCw, Trash2, Type,
+  ExternalLink, FileText, GitBranchPlus, Link2, LockOpen, Plus, RotateCw, Trash2, Type,
 } from 'lucide-react';
 import * as Popover from '@radix-ui/react-popover';
 import { BlockImage } from './block-image';
@@ -14,24 +17,28 @@ import { desktop } from './desktop';
 import {
   edgeGeometry, labelLayout, nodePort, nodeRect, rotate, shapeTextColor, type Rect,
 } from './graph-geometry';
+import { isFreeLine } from './graph-selection';
 import { ShapeArt } from './graph-shape-picker';
 import { isGraphShape } from './graph-shapes';
 import { layoutDecorations, layoutGraph, topicLayout, topicLines, topicTextWidth, type LayoutNode, type TopicAction } from './mind-map';
-import { topicKeys } from './graph-shortcuts';
+import { canvasKeys, topicKeys } from './graph-shortcuts';
 import { CanvasToolbar, EdgeActions, MindStructurePicker, NodeActions, TopicMarkerGlyph, TopicMetaPanel, type Obstacles } from './graph-tools';
 import {
   nodeSize, ports, stickyNoteColor,
-  type GraphBlock, type GraphEdge, type GraphKind, type GraphNode, type MindLayout, type MindTopic, type Point, type Port,
+  type GraphBlock, type GraphEdge, type GraphKind, type GraphNode, type LineStyle, type MindLayout, type MindTopic, type Point,
+  type Port,
 } from './note-blocks';
 import { IconButton, Menu, MenuContent, MenuItem } from './ui';
 
 /**
  * `primed` actions belong to an invisible, focused field on the single selected item: the first typed character
  * (or IME composition) calls `begin` and turns that same field into the editor, so composition never changes element.
+ * `finish(null)` abandons the edit. `size` reports text that is still being composed, so the item can make room for
+ * it without that text becoming the label.
  */
 export type LabelActions = {
   change(label: string): void; finish(label: string | null): void; insert?(action: TopicAction): void;
-  primed?: boolean; begin?(label: string): void;
+  primed?: boolean; begin?(label: string): void; size?(label: string): void;
 };
 type PointerStart = ReactPointerEvent<HTMLButtonElement>;
 
@@ -43,6 +50,9 @@ export type CanvasNode = Node<{
   editable: boolean;
   controls?: boolean;
   fresh?: boolean;
+  locked?: boolean;
+  /** Locks the item, or unlocks it when it is locked. */
+  lock?(): void;
   /** Ports already used by connectors, space separated. */
   linked?: string;
   quickAdd?(port: Port): void;
@@ -68,32 +78,73 @@ export type CanvasEdge = Edge<{
   draft: boolean;
   label?: LabelActions;
   prime?: LabelActions;
+  locked?: boolean;
+  /** Locks the connector, or unlocks it when it is locked. */
+  lock(): void;
   change(change: Partial<GraphEdge>): void;
+  /** Changes single style properties: unlike `change`, what is given is merged into the stored style. */
+  restyle(change: LineStyle): void;
   edit(): void;
   remove(): void;
   bend(event: ReactPointerEvent<Element>, at: Point, direct?: boolean): void;
+  /** Drags a free-standing line, and the selection it is part of, across the canvas. */
+  move(event: ReactPointerEvent<Element>): void;
 }, 'connector'>;
 
 /** The one selected item (if exactly one) and whether the select tool is active; drives the type-to-edit field. */
-export const CanvasState = createContext<{
+export type CanvasFacts = {
   sole: string | null;
   active: boolean;
-  outline?: boolean;
   searchMatches?: ReadonlySet<string> | null;
   relatingFrom?: string | null;
   onExport?(mode: 'download' | 'copy', scope: 'all' | 'selection'): void;
-}>({ sole: null, active: false });
+};
+export type CanvasFactStore = { get(): CanvasFacts; set(next: CanvasFacts): void; subscribe(listener: () => void): () => void };
 
-function DiagramLabel({ value, actions, name, className, placeholder, area, note }: {
+/**
+ * Nodes and edges subscribe to the single fact they render from. A plain context value would re-render every
+ * item on each selection change, Space press or right-click.
+ */
+export function createCanvasStore(initial: CanvasFacts): CanvasFactStore {
+  let facts = initial;
+  const listeners = new Set<() => void>();
+  return {
+    get: () => facts,
+    set(next) {
+      if (next === facts) return;
+      facts = next;
+      for (const listener of [...listeners]) listener();
+    },
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+}
+
+export const CanvasState = createContext<CanvasFactStore>(createCanvasStore({ sole: null, active: false }));
+
+/** `select` must return a primitive so an unchanged fact keeps the item from re-rendering. */
+function useCanvasFact<T extends string | boolean | undefined>(select: (facts: CanvasFacts) => T): T {
+  const store = useContext(CanvasState);
+  return useSyncExternalStore(store.subscribe, () => select(store.get()));
+}
+
+const composingKey = (event: ReactKeyboardEvent) => event.nativeEvent.isComposing || event.keyCode === 229;
+
+function DiagramLabel({ value, actions, name, className, placeholder, area, note, limit = 160 }: {
   value: string; actions: LabelActions; name: string; className: string; placeholder?: string; area?: boolean; note?: boolean;
+  limit?: number;
 }) {
   const input = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
   const latest = useRef(actions);
   latest.current = actions;
-  const cancel = useRef(false);
   const composing = useRef(false);
   const typed = useRef(false);
   const finished = useRef(false);
+  // True while the editor is open only because a composition began in the primed field and nothing was entered yet.
+  const composed = useRef(false);
+  const beforeComposition = useRef('');
   const primed = !!actions.primed;
   const fit = () => {
     const element = input.current;
@@ -107,15 +158,19 @@ function DiagramLabel({ value, actions, name, className, placeholder, area, note
     if (primed) {
       element.value = '';
       element.style.height = '';
-      cancel.current = false;
       typed.current = false;
       finished.current = false;
+      composed.current = false;
       // Defer focusing the primed field by a frame so Enter/blur completion doesn't immediately steal focus mid-keystroke.
       const raf = requestAnimationFrame(() => {
         if (!latest.current.primed || !input.current) return;
-        const active = document.activeElement;
-        if (!active || active === document.body || (active.closest('.block-canvas') && !active.closest('.canvas-outline')
-          && !active.matches('input,textarea,select,[contenteditable=true]'))) input.current.focus({ preventScroll: true });
+        const active = document.activeElement, surface = input.current.closest('.block-canvas');
+        // Focus resting nowhere, on the canvas or on a container around it (the workspace dialog right after opening)
+        // is the canvas's own keyboard focus. The field must hold it before the first key: otherwise no IME is
+        // engaged and the first key of a Chinese word arrives as a bare letter.
+        if (!active || active === document.body || (surface && active.contains(surface))
+          || (active.closest('.block-canvas') && !active.closest('.canvas-outline')
+            && !active.matches('input,textarea,select,[contenteditable=true]'))) input.current.focus({ preventScroll: true });
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -129,6 +184,16 @@ function DiagramLabel({ value, actions, name, className, placeholder, area, note
     // Only the primed → editing transition matters here; `value` is read once when editing starts.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [primed]);
+  useEffect(() => {
+    const element = input.current;
+    // A field removed while editing (the node scrolled out of a culled canvas) gets no blur; keep what was typed.
+    // Still being in the document means this is not a removal (a development-mode effect replay, for one).
+    return () => {
+      if (!element || element.isConnected || latest.current.primed || finished.current) return;
+      finished.current = true;
+      latest.current.finish(element.value);
+    };
+  }, []);
   function begin(text: string) {
     typed.current = true;
     latest.current.begin?.(text);
@@ -137,7 +202,7 @@ function DiagramLabel({ value, actions, name, className, placeholder, area, note
   return <Field ref={(element: HTMLInputElement | HTMLTextAreaElement | null) => { input.current = element; }}
     className={className + ' nodrag nopan' + (area ? ' nowheel' : '') + (primed ? ' is-primed' : '')}
     data-primed={primed ? '' : undefined} rows={area && !note ? 1 : undefined}
-    aria-label={primed ? '输入以编辑' + name : name} placeholder={primed ? undefined : placeholder} maxLength={160} defaultValue={primed ? '' : value}
+    aria-label={primed ? '输入以编辑' + name : name} placeholder={primed ? undefined : placeholder} maxLength={limit} defaultValue={primed ? '' : value}
     onChange={event => {
       if (latest.current.primed) {
         const text = event.currentTarget.value;
@@ -148,22 +213,39 @@ function DiagramLabel({ value, actions, name, className, placeholder, area, note
         if (!composing.current) begin(text);
         return;
       }
-      if (!composing.current) latest.current.change(event.currentTarget.value);
+      // Text still being composed is not the label yet, but the item already makes room for it.
+      if (composing.current) latest.current.size?.(event.currentTarget.value);
+      else latest.current.change(event.currentTarget.value);
       fit();
     }}
-    onCompositionStart={() => {
+    onCompositionStart={event => {
       composing.current = true;
-      if (latest.current.primed) begin('');
+      beforeComposition.current = event.currentTarget.value;
+      if (latest.current.primed) {
+        composed.current = true;
+        begin('');
+      }
     }}
     onCompositionEnd={event => {
       composing.current = false;
-      latest.current.change(event.currentTarget.value);
+      const opened = composed.current, element = event.currentTarget;
+      composed.current = false;
+      if (latest.current.primed) return;
+      // The IME was dismissed before anything was entered. An editor it opened closes and the label stays as it was,
+      // instead of being emptied; in an editor already open, text the composition replaced comes back.
+      if (opened && !element.value && !finished.current) {
+        finished.current = true;
+        latest.current.finish(null);
+        return;
+      }
+      if (!event.data && element.value !== beforeComposition.current) element.value = beforeComposition.current;
+      latest.current.change(element.value);
       fit();
     }}
     onBlur={event => {
       if (!latest.current.primed && !finished.current) {
         finished.current = true;
-        latest.current.finish(cancel.current ? null : event.currentTarget.value);
+        latest.current.finish(event.currentTarget.value);
       }
     }}
     onKeyDown={event => {
@@ -180,11 +262,12 @@ function DiagramLabel({ value, actions, name, className, placeholder, area, note
         return;
       }
       const commit = event.key === 'Enter' && (note ? event.metaKey || event.ctrlKey : !event.shiftKey);
+      // Enter (and blur) keep what was typed. Esc abandons it: the label goes back to what it was when editing began,
+      // so a stray key on a selected item never costs its label.
       if (commit || event.key === 'Escape') {
         event.preventDefault();
-        cancel.current = event.key === 'Escape';
         finished.current = true;
-        latest.current.finish(cancel.current ? null : event.currentTarget.value);
+        latest.current.finish(commit ? event.currentTarget.value : null);
         event.currentTarget.blur();
       }
     }} />;
@@ -298,11 +381,35 @@ function TopicProgressRing({ done, total }: { done: number; total: number }) {
   </span>;
 }
 
-/** Renders animated mind-map subtree boundaries, interactive curly-brace summaries, and fishbone spines in flow space. */
-export function MindDecorations({ block, onSelectTopic, onPatchTopic }: {
+type DecorationProps = {
   block: GraphBlock; onSelectTopic(id: string): void; onPatchTopic(id: string, change: Partial<MindTopic>): void;
-}) {
-  const flowNodes = useStore(state => state.nodes);
+};
+
+/** Renders animated mind-map subtree boundaries, interactive curly-brace summaries, and fishbone spines in flow space. */
+export const MindDecorations = memo(function MindDecorations(props: DecorationProps) {
+  const { block } = props;
+  // Most maps have none of these; then nothing here follows node positions frame by frame.
+  const decorated = useMemo(() => block.nodes.some(node => node.topic
+    && (node.topic.boundary || node.topic.summary || node.topic.layout === 'fishbone')), [block]);
+  return decorated ? <MindDecorationLayer {...props} /> : null;
+});
+
+/** Decorations only follow where topics are: a selection change or a shape moving elsewhere on the board is no news. */
+function sameTopicPlaces(before: CanvasNode[], after: CanvasNode[]) {
+  if (before === after) return true;
+  if (before.length !== after.length) return false;
+  for (let i = 0; i < before.length; i++) {
+    const a = before[i], b = after[i];
+    if (a === b) continue;
+    if (a.id !== b.id) return false;
+    if (!a.data.node.topicView && !b.data.node.topicView) continue;
+    if (a.position.x !== b.position.x || a.position.y !== b.position.y) return false;
+  }
+  return true;
+}
+
+function MindDecorationLayer({ block, onSelectTopic, onPatchTopic }: DecorationProps) {
+  const flowNodes = useStore(state => state.nodes as CanvasNode[], sameTopicPlaces);
   const [editing, setEditing] = useState<{ kind: 'boundary' | 'summary'; id: string; value: string; rect: Rect } | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -312,13 +419,14 @@ export function MindDecorations({ block, onSelectTopic, onPatchTopic }: {
     inputRef.current.select();
   }, [editing?.id, editing?.kind]);
 
-  const projected = layoutGraph(block);
-  const livePos = new Map(flowNodes.map(entry => [entry.id, entry.position]));
-  const animatedNodes = projected.nodes.map(node => {
-    const pos = livePos.get(node.id);
-    return pos ? { ...node, x: pos.x, y: pos.y } : node;
-  });
-  const { boundaries, summaries, spines } = layoutDecorations(block, animatedNodes);
+  const { boundaries, summaries, spines } = useMemo(() => {
+    // Live positions, so the decorations travel with a drag or a layout animation.
+    const livePos = new Map(flowNodes.map(entry => [entry.id, entry.position]));
+    return layoutDecorations(block, layoutGraph(block).nodes.map(node => {
+      const pos = livePos.get(node.id);
+      return pos && (pos.x !== node.x || pos.y !== node.y) ? { ...node, x: pos.x, y: pos.y } : node;
+    }));
+  }, [block, flowNodes]);
   if (!boundaries.length && !summaries.length && !spines.length && !editing) return null;
 
   const startEdit = (kind: 'boundary' | 'summary', id: string, value: string, rect: Rect) => {
@@ -383,6 +491,7 @@ export function MindDecorations({ block, onSelectTopic, onPatchTopic }: {
       onBlur={() => commitEdit(true)}
       onKeyDown={event => {
         event.stopPropagation();
+        if (composingKey(event)) return;
         if (event.key === 'Enter') { event.preventDefault(); commitEdit(true); }
         else if (event.key === 'Escape') { event.preventDefault(); commitEdit(false); }
       }} />}
@@ -435,7 +544,27 @@ export function sceneObstacles(state: { nodeLookup: Map<string, InternalNode<Can
 const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, positionAbsoluteX, positionAbsoluteY }: NodeProps<CanvasNode>) {
   const { node, label, editable, loadImage } = data;
   const canvas = useContext(CanvasState);
+  const soleActive = useCanvasFact(facts => facts.active && facts.sole === id);
+  const searched = useCanvasFact(facts => !facts.searchMatches ? undefined : facts.searchMatches.has(id) ? 'match' : 'dim');
+  const relatingSource = useCanvasFact(facts => facts.relatingFrom === id);
+  const exportable = useCanvasFact(facts => !!facts.onExport);
+  const exportSelection = (mode: 'download' | 'copy') => canvas.get().onExport?.(mode, 'selection');
   const store = useStoreApi<CanvasNode, CanvasEdge>();
+  const shell = useRef<HTMLDivElement>(null);
+  const [hovered, setHovered] = useState(false);
+  const quickAddable = !!data.quickAdd;
+  useEffect(() => {
+    // The side arrows only exist while the pointer is on the shape (or it is selected), not on every shape of the board.
+    const host = quickAddable ? shell.current?.closest('.react-flow__node') : null;
+    if (!host) return;
+    const enter = () => setHovered(true), leave = () => setHovered(false);
+    host.addEventListener('pointerenter', enter);
+    host.addEventListener('pointerleave', leave);
+    return () => {
+      host.removeEventListener('pointerenter', enter);
+      host.removeEventListener('pointerleave', leave);
+    };
+  }, [quickAddable]);
   const avoid = (near: Rect) => sceneObstacles(store.getState(), new Set([id]), near);
   const updateInternals = useUpdateNodeInternals();
   const { width, height } = nodeSize(node);
@@ -457,29 +586,37 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
     '--topic-tone': topic?.color,
     transform: node.rotation ? 'rotate(' + node.rotation + 'deg)' : undefined,
   } as CSSProperties;
-  const primed = !label && textual && canvas.active && canvas.sole === id && !dragging ? data.prime : undefined;
+  const locked = !!data.locked;
+  const primed = !label && textual && soleActive && !dragging && !locked ? data.prime : undefined;
   const actions = label ?? primed;
   const layout = labelLayout(node);
   const lines = Math.max(1, Math.floor((layout.box.height - layout.padY * 2 + 2) / layout.line));
   const name = topic ? '主题名称' : note ? '便签内容' : node.shape === 'text' ? '文字' : '节点名称';
   const located = { ...node, x: positionAbsoluteX, y: positionAbsoluteY };
   const frame = nodeRect(located);
-  const shapeTools = editable && data.controls && selected && !dragging && !label;
-  const quick = data.quickAdd && isGraphShape(node.shape) && !node.rotation && !dragging && !label;
-  const searchState = topic && canvas.searchMatches ? (canvas.searchMatches.has(id) ? 'match' : 'dim') : undefined;
+  const shapeTools = editable && data.controls && selected && !dragging && !label && !locked;
+  const quick = data.quickAdd && (hovered || selected) && isGraphShape(node.shape) && !node.rotation && !dragging && !label && !locked;
+  const searchState = topic ? searched : undefined;
+  // Long text belongs in notes and text boxes; shape and topic labels stay short.
+  const labelLimit = note || node.shape === 'text' ? 4000 : 400;
   return <>
-    <div className={'diagram-node is-' + node.shape + (topic ? ' diagram-topic' + (root ? ' is-root' : '') : '')}
+    <div ref={shell} className={'diagram-node is-' + node.shape + (topic ? ' diagram-topic' + (root ? ' is-root' : '') : '')}
       data-depth={topic ? Math.min(topic.depth, 3) : undefined}
       data-search={searchState}
-      data-relating-source={topic && canvas.relatingFrom === id ? 'true' : undefined}
+      data-relating-source={topic && relatingSource ? 'true' : undefined}
+      data-locked={locked || undefined}
       data-fresh={data.fresh || undefined} style={style}>
       {node.shape === 'ink' && node.ink
-        ? <svg className="diagram-ink" viewBox={'0 0 ' + node.ink.width + ' ' + node.ink.height} aria-hidden="true"><path d={node.ink.path} /></svg>
+        ? <svg className="diagram-ink" viewBox={'0 0 ' + node.ink.width + ' ' + node.ink.height} aria-hidden="true">
+          <path className="diagram-ink-hit" d={node.ink.path} />
+          <path d={node.ink.path} style={{ stroke: node.style?.stroke, strokeWidth: node.style?.weight,
+            strokeDasharray: node.style?.dashed ? '7 6' : undefined }} />
+        </svg>
         : <>
           {topic ? <span className="diagram-topic-paper" /> : isGraphShape(node.shape)
             ? <ShapeArt shape={node.shape} className="diagram-shape-art" /> : <span className="diagram-shape" />}
           {node.shape === 'image' && node.image ? <BlockImage target={node.image} alt={node.label} load={loadImage} />
-            : topic ? <div className="diagram-topic-content">
+            : topic ? <div className="diagram-topic-content" data-editing={label ? 'true' : undefined}>
               <div className="diagram-topic-row">
                 {node.topic?.todo && <button type="button" className="topic-todo nodrag nopan"
                   data-done={node.topic.todo === 'done' || undefined}
@@ -531,11 +668,11 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
             </div> : <span className="diagram-label-box" style={{ left: layout.box.x, top: layout.box.y, width: layout.box.width,
               height: layout.box.height, padding: layout.padY + 'px ' + layout.padX + 'px' }}>
               {!label && node.label && <span className="diagram-label" style={{ WebkitLineClamp: lines }}>{node.label}</span>}
-              {actions && <DiagramLabel value={node.label} actions={actions} name={name} area note={note}
+              {actions && <DiagramLabel value={node.label} actions={actions} name={name} area note={note} limit={labelLimit}
                 placeholder={note ? '写点什么…' : node.shape === 'text' ? '输入文字' : undefined} className="diagram-label-input" />}
             </span>}
         </>}
-      {data.controls && selected && !label && (isGraphShape(node.shape) || note) && <TransformControls node={node} adjust={data.adjust} />}
+      {data.controls && selected && !label && !locked && (isGraphShape(node.shape) || note) && <TransformControls node={node} adjust={data.adjust} />}
       {topic && data.topic && !dragging && !label && (selected || node.topic?.collapsed) &&
         <TopicControls actions={data.topic} node={node} selected={!!selected} />}
     </div>
@@ -549,7 +686,10 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
     {shapeTools && <CanvasToolbar rect={frame} avoid={avoid} label={note ? '便签工具' : '图形工具'}
       reserve={{ top: isGraphShape(node.shape) || note ? 30 : 6, side: data.quickAdd ? 30 : 6, bottom: data.quickAdd ? 30 : 6 }}>
       <NodeActions node={node} change={data.change} edit={data.edit} duplicate={data.duplicate} stack={data.stack} remove={data.remove}
-        onExport={canvas.onExport ? mode => canvas.onExport!(mode, 'selection') : undefined} />
+        lock={data.lock} onExport={exportable ? exportSelection : undefined} />
+    </CanvasToolbar>}
+    {locked && data.lock && selected && !dragging && <CanvasToolbar rect={frame} avoid={avoid} label="已锁定">
+      <IconButton label="解锁" shortcut={canvasKeys.lock} onClick={data.lock}><LockOpen size={16} /></IconButton>
     </CanvasToolbar>}
     {topic && data.topic && selected && !dragging && !label && <CanvasToolbar rect={frame} avoid={avoid} label="主题工具"
       reserve={{ side: 34, top: 6, bottom: topic.side === 'down' ? 34 : 6 }}>
@@ -573,10 +713,10 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
           {topic.children > 0 && <MenuItem onSelect={() => data.topic?.patch({ summary: node.topic?.summary ? undefined : '阶段小结' })}>
             {node.topic?.summary ? '移除概要' : '添加概要'}
           </MenuItem>}
-          {canvas.onExport && <>
+          {exportable && <>
             <Menu.Separator className="menu-separator" />
-            <MenuItem icon={<Download size={15} />} onSelect={() => canvas.onExport!('download', 'selection')}>下载为图片</MenuItem>
-            <MenuItem icon={<Copy size={15} />} onSelect={() => canvas.onExport!('copy', 'selection')}>复制图片到粘贴板</MenuItem>
+            <MenuItem icon={<Download size={15} />} onSelect={() => exportSelection('download')}>下载为图片</MenuItem>
+            <MenuItem icon={<Copy size={15} />} onSelect={() => exportSelection('copy')}>复制图片到粘贴板</MenuItem>
           </>}
           <Menu.Separator className="menu-separator" />
           <MenuItem icon={<Trash2 size={15} />} danger onSelect={data.remove}>删除主题</MenuItem>
@@ -594,6 +734,7 @@ export const nodeTypes = { diagram: DiagramNode, 'edge-anchor': FreeAnchor };
 
 function DiagramEdge({ data, id, selected, sourceX, sourceY, targetX, targetY, sourcePosition, targetPosition }: EdgeProps<CanvasEdge>) {
   const canvas = useContext(CanvasState);
+  const soleActive = useCanvasFact(facts => facts.active && facts.sole === id);
   const store = useStoreApi<CanvasNode, CanvasEdge>();
   if (!data) return null;
   const { edge, kind, draft, controls, label } = data;
@@ -603,23 +744,27 @@ function DiagramEdge({ data, id, selected, sourceX, sourceY, targetX, targetY, s
   if (geometry.weight <= 0) return null;
   const color = edge.style?.stroke ?? 'var(--canvas-line)';
   const center = geometry.center;
-  const primed = !label && controls && !draft && canvas.active && canvas.sole === id ? data.prime : undefined;
+  const locked = !!data.locked;
+  const primed = !label && controls && !draft && soleActive && !locked ? data.prime : undefined;
   const actions = label ?? primed;
+  const grabbable = !edge.branch && controls && !draft && !locked && !!geometry.bendAxis;
+  // Dragging a connector bends it. A free-standing line has no shape holding it in place, so dragging moves it.
+  const grab = (event: ReactPointerEvent<Element>) => isFreeLine(edge) ? data.move(event) : data.bend(event, center, true);
   return <>
     {selected && <path className="diagram-edge-halo" d={geometry.path} fill="none" strokeWidth={geometry.weight + 4.5} />}
-    <BaseEdge id={id} path={geometry.path} interactionWidth={edge.branch || (controls && !draft && geometry.bendAxis) ? 0 : 18}
+    <BaseEdge id={id} path={geometry.path} interactionWidth={edge.branch || grabbable ? 0 : 18}
       style={{ stroke: color, strokeWidth: geometry.weight, strokeDasharray: draft || edge.style?.dashed ? '6 4' : undefined }} />
-    {!edge.branch && controls && !draft && geometry.bendAxis && (
-      <path d={geometry.path} className="diagram-edge-drag nodrag nopan"
+    {grabbable && (
+      <path d={geometry.path} className="diagram-edge-drag nodrag nopan" data-free={isFreeLine(edge) || undefined}
         onPointerDown={event => {
-          if (event.button !== 0 || !canvas.active) return;
-          data.bend(event, center, true);
+          if (event.button !== 0 || !canvas.get().active) return;
+          grab(event);
         }}
         onDoubleClick={event => { event.stopPropagation(); data.edit(); }} />
     )}
     {geometry.startArrow && <polygon points={geometry.startArrow} fill={color} className="diagram-arrow" />}
     {geometry.endArrow && <polygon points={geometry.endArrow} fill={color} className="diagram-arrow" />}
-    {selected && controls && !label && geometry.bendAxis && <EdgeLabelRenderer>
+    {selected && controls && !label && !locked && geometry.bendAxis && <EdgeLabelRenderer>
       <button type="button" tabIndex={-1} aria-label="拖动连线拐点" className="diagram-bend nodrag nopan"
         style={{
           left: center.x, top: center.y,
@@ -634,11 +779,11 @@ function DiagramEdge({ data, id, selected, sourceX, sourceY, targetX, targetY, s
     {(edge.label || actions) && <EdgeLabelRenderer>
       <div className={'diagram-edge-label nodrag nopan' + (selected && !label ? ' is-selected' : '')
         + (!edge.label && !label ? ' is-empty' : '')
-        + (controls && !draft && !label && geometry.bendAxis ? ' is-draggable' : '')}
+        + (grabbable && !label ? ' is-draggable' : '')}
         style={{ left: center.x, top: center.y }}
         onPointerDown={event => {
-          if (event.button !== 0 || !canvas.active || label || !controls || draft || !geometry.bendAxis) return;
-          data.bend(event, center, true);
+          if (event.button !== 0 || !canvas.get().active || label || !grabbable) return;
+          grab(event);
         }}
         onDoubleClick={event => { event.stopPropagation(); data.edit(); }}>
         {!label && edge.label}
@@ -646,8 +791,9 @@ function DiagramEdge({ data, id, selected, sourceX, sourceY, targetX, targetY, s
       </div>
     </EdgeLabelRenderer>}
     {selected && controls && !label && <CanvasToolbar rect={{ x: center.x - 14, y: center.y - 14, width: 28, height: 28 }}
-      avoid={near => sceneObstacles(store.getState(), new Set(), near)} label="连线工具">
-      <EdgeActions edge={edge} change={data.change} edit={data.edit} remove={data.remove} />
+      avoid={near => sceneObstacles(store.getState(), new Set(), near)} label={locked ? '已锁定' : '连线工具'}>
+      {locked ? <IconButton label="解锁" shortcut={canvasKeys.lock} onClick={data.lock}><LockOpen size={16} /></IconButton>
+        : <EdgeActions edge={edge} change={data.change} restyle={data.restyle} edit={data.edit} remove={data.remove} />}
     </CanvasToolbar>}
   </>;
 }

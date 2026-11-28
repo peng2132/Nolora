@@ -1,16 +1,17 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   ArrowUpDown, CalendarDays, ChevronDown, Columns3, Copy, Eye, EyeOff, Filter, Image as ImageIcon, LayoutGrid, ListTree, Pencil, Plus, Rows3, Search, Table2,
   Trash2, X,
 } from 'lucide-react';
-import type { BlockImages } from './block-workspace';
-import { FieldIcon } from './data-cells';
+import { useCommitOnSave, type BlockImages } from './block-workspace';
+import { composing, FieldIcon } from './data-cells';
+import { today } from './data-formula';
 import { usePresence, useSlidingIndicator } from './motion';
-import { DataGrid, type Update, type ViewUpdate } from './data-grid';
+import { DataGrid, type Notify, type Update, type ViewUpdate } from './data-grid';
 import {
-  filterOperators, hasOptions, materialize, needsValue, newView, operatorsFor, rowHeights, uid, viewRecords, viewTypes,
-  type DataBlock, type DataField, type DataViewConfig, type FilterRule, type RowHeight, type ViewType,
+  filterOperators, hasOptions, materialize, needsValue, newView, operatorsFor, passesFilters, prefillValues, rowHeights, uid, viewRecords, viewTypes,
+  type DataBlock, type DataField, type DataRecord, type DataViewConfig, type FilterRule, type RowHeight, type ViewType,
 } from './data-model';
 import { DataCalendar, DataGallery, DataKanban, RecordDrawer } from './data-views';
 import { ContextMenu, ContextMenuContent, Menu, MenuContent, MenuItem } from './ui';
@@ -36,9 +37,9 @@ function FieldSelect({ fields, value, onChange, label }: { fields: DataField[]; 
 }
 
 function FilterPanel({ block, view, updateView }: { block: DataBlock; view: DataViewConfig; updateView: ViewUpdate }) {
-  const set = (index: number, rule: Partial<FilterRule>) => updateView(current => ({
+  const set = (index: number, rule: Partial<FilterRule>, group?: string) => updateView(current => ({
     ...current, filters: current.filters.map((item, i) => i === index ? { ...item, ...rule } : item),
-  }));
+  }), group);
   return <div className="rule-panel">
     <p className="rule-title">{view.filters.length ? '设置筛选条件' : '还没有筛选条件'}</p>
     {view.filters.map((rule, index) => {
@@ -61,7 +62,7 @@ function FilterPanel({ block, view, updateView }: { block: DataBlock; view: Data
             {field.options?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
           : <input className="block-control" aria-label="值" type={field.type === 'date' ? 'date' : 'text'} placeholder="输入值"
-            value={rule.value ?? ''} onChange={event => set(index, { value: event.target.value })} />)}
+            value={rule.value ?? ''} onChange={event => set(index, { value: event.target.value }, 'filter-value:' + index)} />)}
         <button type="button" className="rule-remove" aria-label="删除条件"
           onClick={() => updateView(current => ({ ...current, filters: current.filters.filter((_, i) => i !== index) }))}><X size={14} /></button>
       </div>;
@@ -112,18 +113,32 @@ function ViewTab({ view, active, onSelect, onRename, onCopy, onDelete, removable
   view: DataViewConfig; active: boolean; onSelect(): void; onRename(name: string): void; onCopy(): void; onDelete(): void; removable: boolean;
 }) {
   const [renaming, setRenaming] = useState(false);
+  const rename = useRef<HTMLInputElement>(null);
+  useCommitOnSave(() => { const name = rename.current?.value.trim(); if (name) onRename(name); });
   const Icon = viewIcons[view.type];
-  if (renaming) return <input className="view-tab-rename" autoFocus defaultValue={view.name} maxLength={30} aria-label="视图名称"
+  if (renaming) return <input ref={rename} className="view-tab-rename" autoFocus defaultValue={view.name} maxLength={30} aria-label="视图名称"
     onFocus={event => event.target.select()}
     onBlur={event => { if (event.target.value.trim()) onRename(event.target.value.trim()); setRenaming(false); }}
     onKeyDown={event => {
-      if (event.nativeEvent.isComposing) return;
+      // The Enter or Escape that ends an input-method composition belongs to the candidate list, not to the rename.
+      if (composing(event)) return;
       if (event.key === 'Enter') (event.target as HTMLInputElement).blur();
       if (event.key === 'Escape') setRenaming(false);
     }} />;
   return <ContextMenu.Root>
     <ContextMenu.Trigger asChild>
-      <button type="button" role="tab" aria-selected={active} className="view-tab" onClick={onSelect} onDoubleClick={() => setRenaming(true)}>
+      <button type="button" role="tab" aria-selected={active} tabIndex={active ? 0 : -1} className="view-tab" onClick={onSelect}
+        onDoubleClick={() => setRenaming(true)}
+        onKeyDown={event => {
+          if (event.key === 'F2') { event.preventDefault(); setRenaming(true); return; }
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          const tabs = [...(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('.view-tab') ?? [])];
+          const next = tabs[(tabs.indexOf(event.currentTarget) + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length];
+          if (!next || next === event.currentTarget) return;
+          event.preventDefault();
+          next.focus();
+          next.click();
+        }}>
         <Icon size={15} />{view.name}
       </button>
     </ContextMenu.Trigger>
@@ -135,20 +150,29 @@ function ViewTab({ view, active, onSelect, onRename, onCopy, onDelete, removable
   </ContextMenu.Root>;
 }
 
-/** Undo history for the table; consecutive edits within a short pause collapse into one step. */
+/**
+ * Undo history for the table. Each edit is one step, so undo takes back one cell entry and not a burst of them.
+ * Updates made in the same instant (a new option plus the cell using it) share a step, as do updates carrying the
+ * same group name within a short pause (a slider drag, typing a filter value).
+ */
 function useHistory(setDraft: (update: (block: DataBlock) => DataBlock) => void) {
   const past = useRef<DataBlock[]>([]);
   const future = useRef<DataBlock[]>([]);
-  const last = useRef(0);
-  const update: Update = useCallback(change => setDraft(current => {
+  const last = useRef<{ group?: string; at: number }>({ at: 0 });
+  /** Counts history changes, so an "undo" offered for one step is withdrawn once another step exists. */
+  const version = useRef(0);
+  const update: Update = useCallback((change, group) => setDraft(current => {
     const next = change(current);
-    if (next === current) return current;
+    if (next === current || group === false) return next;
     const now = performance.now();
-    if (now - last.current > 700) {
+    const joins = group === undefined ? last.current.group === undefined && now - last.current.at < 40
+      : last.current.group === group && now - last.current.at < 1200;
+    if (!joins) {
       past.current.push(current);
       if (past.current.length > 100) past.current.shift();
+      version.current++;
     }
-    last.current = now;
+    last.current = { group, at: now };
     future.current = [];
     return next;
   }), [setDraft]);
@@ -157,31 +181,76 @@ function useHistory(setDraft: (update: (block: DataBlock) => DataBlock) => void)
     const target = from.pop();
     if (!target) return current;
     to.push(current);
-    last.current = 0;
+    last.current = { at: 0 };
+    version.current++;
     return target;
   }), [setDraft]);
-  return { update, undo: () => step(true), redo: () => step(false) };
+  const undo = useCallback(() => step(true), [step]);
+  const redo = useCallback(() => step(false), [step]);
+  return { update, undo, redo, version };
+}
+
+/** The local date, re-rendering when it changes: TODAY() and the calendar's marker must not stop at midnight. */
+function useToday() {
+  const [day, setDay] = useState(today);
+  useEffect(() => {
+    let timer = 0;
+    const check = () => {
+      window.clearTimeout(timer);
+      setDay(today());
+      const now = new Date();
+      timer = window.setTimeout(check, new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime() + 500);
+    };
+    check();
+    // Timers stand still while the computer sleeps, so the date is looked at again whenever the window comes back.
+    const shown = () => { if (!document.hidden) check(); };
+    document.addEventListener('visibilitychange', shown);
+    window.addEventListener('focus', check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', shown);
+      window.removeEventListener('focus', check);
+    };
+  }, []);
+  return day;
 }
 
 export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImages & {
   draft: DataBlock;
   setDraft(update: (block: DataBlock) => DataBlock): void;
 }) {
-  const { update, undo, redo } = useHistory(setDraft);
+  const { update, undo, redo, version } = useHistory(setDraft);
   // Views read formula results; edits always go through `update` on the stored block.
-  const shown = useMemo(() => materialize(draft), [draft]);
+  // Formulas depend on fields, records and the date: switching tabs or resizing a column does not recompute them.
+  const day = useToday();
+  const computed = useMemo(() => materialize(draft).records, [draft.fields, draft.records, day]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = useMemo(() => computed === draft.records ? draft : { ...draft, records: computed }, [draft, computed]);
   const images = useMemo(() => ({ loadImage, pickImage }), [loadImage, pickImage]);
   const view = draft.views.find(item => item.id === draft.active) ?? draft.views[0];
   const [query, setQuery] = useState('');
+  // The box follows every keystroke; filtering a large table follows when the browser has time.
+  // Clearing applies at once: "添加记录" clears the search and the new row has to be in the rows it then selects.
+  const deferred = useDeferredValue(query);
+  const term = query.trim() ? deferred : '';
+  const [notice, setNotice] = useState<{ text: string; step: number | null } | null>(null);
+  const noticeTimer = useRef<number | undefined>(undefined);
+  const notify: Notify = useCallback((text, undoable) => {
+    window.clearTimeout(noticeTimer.current);
+    setNotice({ text, step: undoable ? version.current : null });
+    noticeTimer.current = window.setTimeout(() => setNotice(null), undoable ? 8000 : 4500);
+  }, [version]);
+  useEffect(() => () => window.clearTimeout(noticeTimer.current), []);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [stepDir, setStepDir] = useState<'up' | 'down' | null>(null);
   const [fresh, setFresh] = useState<string | null>(null);
   const viewsRef = useRef<HTMLDivElement>(null);
   const viewIndicator = useSlidingIndicator(viewsRef, '.view-tab[aria-selected="true"]', [view.id, draft.views.length]);
-  const rows = useMemo(() => viewRecords(shown, view, query), [shown, view, query]);
-  const updateView: ViewUpdate = useCallback(change => update(current => ({
+  // Only what decides the rows is listed: a new column width makes a new view object but the same rows.
+  const rows = useMemo(() => viewRecords(shown, view, term),
+    [shown.fields, shown.records, view.filters, view.match, view.sorts, term]); // eslint-disable-line react-hooks/exhaustive-deps
+  const updateView: ViewUpdate = useCallback((change, group) => update(current => ({
     ...current, views: current.views.map(item => item.id === (current.views.find(entry => entry.id === current.active) ?? current.views[0]).id ? change(item) : item),
-  })), [update]);
+  }), group), [update]);
   const record = expanded ? shown.records.find(item => item.id === expanded) : undefined;
   const position = record ? rows.findIndex(item => item.id === record.id) : -1;
   const drawerPresence = usePresence(!!record, 150);
@@ -190,10 +259,10 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
 
   useEffect(() => { if (expanded && !record) setExpanded(null); }, [expanded, record]);
 
-  function openRecord(id: string) {
+  const openRecord = useCallback((id: string) => {
     setStepDir(null);
     setExpanded(id);
-  }
+  }, []);
 
   function addView(type: ViewType) {
     const created = newView(type, draft.fields, viewTypes[type] + (draft.views.filter(item => item.type === type).length ? ' ' + (draft.views.filter(item => item.type === type).length + 1) : ''));
@@ -201,11 +270,13 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
   }
 
   function addRecord() {
-    const id = uid();
-    update(current => ({ ...current, records: [...current.records, { id, values: {} }] }));
+    // Filled in from the view's "等于" filters, the way a row added inside the grid is, so it shows up where it was added.
+    const record: DataRecord = { id: uid(), values: prefillValues(shown, view) };
+    update(current => ({ ...current, records: [...current.records, record] }));
     setQuery('');
-    if (view.type !== 'grid') openRecord(id);
-    else setFresh(id);
+    if (view.type !== 'grid') openRecord(record.id);
+    else setFresh(record.id);
+    if (!passesFilters(shown, view, record)) notify('新记录不符合当前筛选条件，已被隐藏。清除筛选后可以看到它');
   }
 
   const imageFields = draft.fields.filter(field => field.type === 'image');
@@ -217,7 +288,7 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
   const coverField = imageFields.find(field => field.id === view.cover);
 
   return <div className="block-data-workspace data-workspace" onKeyDownCapture={event => {
-    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || event.nativeEvent.isComposing) return;
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 'z' || composing(event)) return;
     const target = event.target as HTMLElement;
     const typing = target.matches('input, textarea') && !(target.classList.contains('grid-keys') && !target.classList.contains('editing'));
     if (typing) return;
@@ -231,16 +302,20 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
         data-ready={viewIndicator.ready || undefined} data-animated={viewIndicator.animated || undefined}
         style={viewIndicator.style} />
       {draft.views.map(item => <ViewTab key={item.id} view={item} active={item.id === view.id} removable={draft.views.length > 1}
-        onSelect={() => update(current => ({ ...current, active: item.id }))}
-        onRename={name => update(current => ({ ...current, views: current.views.map(entry => entry.id === item.id ? { ...entry, name } : entry) }))}
+        onSelect={() => update(current => current.active === item.id ? current : { ...current, active: item.id }, false)}
+        onRename={name => update(current => name === item.name ? current
+          : { ...current, views: current.views.map(entry => entry.id === item.id ? { ...entry, name } : entry) })}
         onCopy={() => {
           const copy = { ...structuredClone(item), id: uid(), name: item.name + ' 副本' };
           update(current => ({ ...current, views: [...current.views, copy], active: copy.id }));
         }}
-        onDelete={() => update(current => {
-          const views = current.views.filter(entry => entry.id !== item.id);
-          return { ...current, views, active: current.active === item.id ? views[0].id : current.active };
-        })} />)}
+        onDelete={() => {
+          update(current => {
+            const views = current.views.filter(entry => entry.id !== item.id);
+            return views.length ? { ...current, views, active: current.active === item.id ? views[0].id : current.active } : current;
+          });
+          notify('已删除视图「' + item.name + '」', true);
+        }} />)}
       <Menu.Root>
         <Menu.Trigger asChild><button type="button" className="view-add" aria-label="添加视图"><Plus size={15} /></button></Menu.Trigger>
         <MenuContent align="start">
@@ -332,27 +407,33 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
       <label className="data-search">
         <Search size={14} />
         <input aria-label="搜索记录" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)}
-          onKeyDown={event => { if (event.key === 'Escape') setQuery(''); }} />
+          onKeyDown={event => { if (event.key === 'Escape' && !composing(event)) setQuery(''); }} />
         {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}><X size={13} /></button>}
       </label>
     </div>
     <div className={'data-stage' + (record ? ' with-drawer' : '')}>
       <div className="data-stage-main">
         <div key={view.id + ':' + view.type} className="data-view-stage">
-          {view.type === 'grid' && <DataGrid block={shown} view={view} rows={rows} update={update} updateView={updateView} images={images} onExpand={openRecord}
-            focusRow={fresh} onFocused={() => setFresh(null)} />}
+          {view.type === 'grid' && <DataGrid block={shown} view={view} rows={rows} search={term} update={update} updateView={updateView} images={images} onExpand={openRecord}
+            focusRow={fresh} onFocused={() => setFresh(null)} notify={notify} />}
           {view.type === 'kanban' && <DataKanban block={shown} view={view} rows={rows} update={update} updateView={updateView} images={images} onExpand={openRecord} />}
           {view.type === 'gallery' && <DataGallery block={shown} view={view} rows={rows} update={update} images={images} onExpand={openRecord} />}
-          {view.type === 'calendar' && <DataCalendar block={shown} view={view} rows={rows} update={update} updateView={updateView} onExpand={openRecord} />}
+          {view.type === 'calendar' && <DataCalendar block={shown} view={view} rows={rows} day={day} update={update} updateView={updateView} onExpand={openRecord} />}
         </div>
         {!rows.length && view.type === 'grid' && (query || view.filters.length > 0) && draft.records.length > 0 &&
           <p className="data-no-match">没有符合条件的记录</p>}
+        {notice && <div className="data-notice" role="status">
+          <span>{notice.text}</span>
+          {notice.step === version.current && <button type="button" className="data-notice-undo" onClick={() => { undo(); setNotice(null); }}>撤销</button>}
+          <button type="button" className="data-notice-close" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={13} /></button>
+        </div>}
       </div>
       {drawerPresence.mounted && lastRecord.current && <RecordDrawer
         block={shown}
         record={record ?? lastRecord.current.record}
         update={update}
         images={images}
+        notify={notify}
         state={drawerPresence.state}
         stepDir={stepDir}
         position={{ index: record ? Math.max(0, position) : lastRecord.current.index, total: record ? rows.length : lastRecord.current.total }}

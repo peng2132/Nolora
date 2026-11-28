@@ -1,0 +1,67 @@
+import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { Pin, X } from 'lucide-react';
+import { modifier } from './desktop';
+import { ContextMenu, ContextMenuContent, MenuItem } from './ui';
+import type { Tab } from './use-tabs';
+
+const tabDrag = 'application/x-nolora-tab';
+
+/** The open notes as tabs above the editor. */
+export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, onMove }: {
+  tabs: Tab[]; activePath?: string; title: (path: string) => string;
+  onSelect: (index: number) => void; onClose: (index: number) => void; onPin: (index: number) => void; onMove: (from: number, to: number) => void;
+}) {
+  const strip = useRef<HTMLDivElement>(null);
+  const [over, setOver] = useState<number | null>(null);
+  useEffect(() => {
+    strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [activePath, tabs.length]);
+  if (!tabs.length) return null;
+
+  const dragOver = (event: DragEvent, index: number) => {
+    if (!Array.from(event.dataTransfer.types).includes(tabDrag)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    setOver(index);
+  };
+  return <div className="tab-strip" role="tablist" aria-label="打开的笔记" ref={strip}
+    onWheel={event => { if (event.deltaY && !event.deltaX && strip.current) strip.current.scrollLeft += event.deltaY; }}
+    onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null); }}>
+    {tabs.map((tab, index) => {
+      const active = tab.path === activePath;
+      const name = title(tab.path);
+      return <ContextMenu.Root key={tab.path}>
+        <ContextMenu.Trigger asChild>
+          <div className={'tab' + (active ? ' active' : '') + (tab.pinned ? ' pinned' : '') + (over === index ? ' drop' : '')}
+            role="tab" aria-selected={active} tabIndex={active ? 0 : -1} title={tab.path}
+            draggable onDragStart={event => { event.dataTransfer.setData(tabDrag, String(index)); event.dataTransfer.effectAllowed = 'move'; }}
+            onDragOver={event => dragOver(event, index)}
+            onDrop={event => {
+              const from = Number(event.dataTransfer.getData(tabDrag));
+              setOver(null);
+              if (Number.isInteger(from)) { event.preventDefault(); onMove(from, index); }
+            }}
+            onClick={() => { if (!active) onSelect(index); }}
+            onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(index); } }}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+                event.preventDefault();
+                const next = (index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
+                onSelect(next);
+              }
+            }}>
+            {tab.pinned && <Pin size={11} className="tab-pin" aria-label="已固定" />}
+            <span className="tab-name">{name}</span>
+            <button type="button" className="tab-close" aria-label={'关闭「' + name + '」'} tabIndex={-1}
+              onClick={event => { event.stopPropagation(); onClose(index); }}><X size={12} /></button>
+          </div>
+        </ContextMenu.Trigger>
+        <ContextMenuContent label={'「' + name + '」标签页'}>
+          <MenuItem context icon={<Pin />} onSelect={() => onPin(index)}>{tab.pinned ? '取消固定' : '固定标签页'}</MenuItem>
+          <MenuItem context icon={<X />} onSelect={() => onClose(index)}>关闭标签页<kbd className="menu-kbd">{modifier} W</kbd></MenuItem>
+        </ContextMenuContent>
+      </ContextMenu.Root>;
+    })}
+  </div>;
+}

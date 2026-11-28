@@ -14,6 +14,13 @@ export const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 /** Orbits are drawn on a tilted plane, matching the focused star-system view. */
 export const tilt = .74;
 
+/** The part of a plot the sky layout reads; small enough to post to a worker. */
+export type StarPlot = {
+  nodes: readonly { path: string }[];
+  connected: readonly ReadonlySet<number>[];
+  incoming: ArrayLike<number>;
+};
+
 function textHash(text: string) {
   let hash = 2166136261;
   for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
@@ -61,7 +68,7 @@ function discGrid(cell: number) {
  * become planets on an orbit, notes reached through a planet become its moons, linked systems drift
  * toward each other, and notes without any link are left as faint lone stars in the gaps.
  */
-export function starMap(plot: RelationPlot) {
+export function starMap(plot: StarPlot) {
   const count = plot.nodes.length;
   const density = Math.min(1, Math.max(0, (count - 140) / 1360));
   const mass = plot.connected.map((links, i) => links.size + plot.incoming[i] * .5);

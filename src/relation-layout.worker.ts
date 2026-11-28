@@ -1,12 +1,30 @@
 import { forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, type SimulationNodeDatum } from 'd3-force';
 import { initialPositions, relationDefaults, type RelationLayout } from './relation-model';
+import { starMap, type StarPlot } from './star-map';
+
+/** One long-lived worker answers both layouts; the id pairs each answer with its request. */
+export type RelationJob = { kind: 'layout'; layout: RelationLayout } | { kind: 'stars'; plot: StarPlot };
+export type RelationAnswer = { id: number; result?: unknown; error?: string };
 
 const worker = self as unknown as {
-  onmessage: (event: MessageEvent<RelationLayout>) => void;
-  postMessage: (value: Float32Array, transfer: Transferable[]) => void;
+  onmessage: (event: MessageEvent<RelationJob & { id: number }>) => void;
+  postMessage: (value: RelationAnswer, transfer?: Transferable[]) => void;
 };
 
-worker.onmessage = ({ data: { radii, groups, edges, center } }) => {
+worker.onmessage = ({ data }) => {
+  try {
+    if (data.kind === 'stars') {
+      worker.postMessage({ id: data.id, result: starMap(data.plot) });
+    } else {
+      const positions = forceLayout(data.layout);
+      worker.postMessage({ id: data.id, result: positions }, [positions.buffer]);
+    }
+  } catch (error) {
+    worker.postMessage({ id: data.id, error: String(error) });
+  }
+};
+
+function forceLayout({ radii, groups, edges, center }: RelationLayout) {
   const positions = initialPositions(radii.length);
   if (edges.length) {
     const folders = [...new Set(groups)];
@@ -48,5 +66,5 @@ worker.onmessage = ({ data: { radii, groups, edges, center } }) => {
       positions[i * 2 + 1] = node.y!;
     });
   }
-  worker.postMessage(positions, [positions.buffer]);
-};
+  return positions;
+}

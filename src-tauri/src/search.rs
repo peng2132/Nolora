@@ -29,6 +29,8 @@ pub enum Mode {
 pub struct Match {
     path: String,
     line: Option<u64>,
+    // The matching line, cut around the hit, so results can be told apart at a glance.
+    text: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -88,9 +90,12 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
     variants.dedup();
     let matcher = RegexMatcherBuilder::new()
         .fixed_strings(true)
+        .case_insensitive(true)
         .build_many(&variants)
         .map_err(|_| Error::new("query", "无法读取该搜索词"))?;
-    let overlap = variants.iter().map(String::len).max().unwrap_or(1);
+    // Case folding can change a character's byte length, so keep a generous tail between reads.
+    let overlap = variants.iter().map(String::len).max().unwrap_or(1) * 4;
+    let needle = nfc.to_lowercase();
     let (sender, receiver) = mpsc::sync_channel(2);
     let running = Arc::new(AtomicBool::new(true));
     {
@@ -119,15 +124,15 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
                     if entry.is_dir {
                         return;
                     }
-                    let result = files::open_file(dir, files::basename(&entry.path))
-                        .and_then(|file| scan(file, &matcher, overlap, 500 - output.total, live));
+                    let result = scan_note(dir, files::basename(&entry.path), &matcher, overlap, 500 - output.total, live);
                     match result {
                         Ok(matches) if live() => {
                             output.read += 1;
-                            for line in matches {
+                            for (line, text) in matches {
                                 if !output.push(Match {
                                     path: entry.path.clone(),
                                     line: Some(line),
+                                    text: Some(text),
                                 }) {
                                     done.set(true);
                                     break;
@@ -142,26 +147,66 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
                 "complete"
             }
             Mode::Name => {
-                let skipped = library::walk(&vault.root, live, |_, entry| {
-                    if entry.is_dir {
-                        return;
+                // A note is known by its title as much as by its file name. The catalog holds
+                // both for every note, so a query walks the disk only until the catalog is ready.
+                let (mut notes, indexing, skipped) = {
+                    let catalog = vault.catalog.lock().unwrap();
+                    let notes: Vec<(String, String)> = catalog
+                        .notes
+                        .iter()
+                        .map(|note| (note.path.clone(), note.structure.title.clone()))
+                        .collect();
+                    (notes, catalog.indexing, catalog.skipped)
+                };
+                let folded = |text: &str| text.nfc().collect::<String>().to_lowercase();
+                if indexing {
+                    let titles: std::collections::HashMap<String, String> = notes
+                        .into_iter()
+                        .filter(|(_, title)| !title.is_empty())
+                        .map(|(path, title)| (path, folded(&title)))
+                        .collect();
+                    let skipped = library::walk(&vault.root, live, |_, entry| {
+                        if entry.is_dir {
+                            return;
+                        }
+                        output.read += 1;
+                        let named = folded(files::basename(&entry.path)).contains(&needle);
+                        let titled = titles
+                            .get(&entry.path)
+                            .is_some_and(|title| title.contains(&needle));
+                        if (named || titled)
+                            && !output.push(Match {
+                                path: entry.path,
+                                line: None,
+                                text: None,
+                            })
+                        {
+                            done.set(true);
+                        }
+                    });
+                    output.skipped += skipped;
+                    "indexing"
+                } else {
+                    notes.sort_by(|a, b| walk_order(&a.0, &b.0));
+                    output.skipped = skipped;
+                    for (path, title) in notes {
+                        if !live() {
+                            break;
+                        }
+                        output.read += 1;
+                        if (folded(files::basename(&path)).contains(&needle)
+                            || folded(&title).contains(&needle))
+                            && !output.push(Match {
+                                path,
+                                line: None,
+                                text: None,
+                            })
+                        {
+                            done.set(true);
+                        }
                     }
-                    output.read += 1;
-                    if files::basename(&entry.path)
-                        .nfc()
-                        .collect::<String>()
-                        .to_lowercase()
-                        .contains(&nfc.to_lowercase())
-                        && !output.push(Match {
-                            path: entry.path,
-                            line: None,
-                        })
-                    {
-                        done.set(true);
-                    }
-                });
-                output.skipped += skipped;
-                "complete"
+                    "complete"
+                }
             }
             Mode::Tag => {
                 let catalog = vault.catalog.lock().unwrap().clone();
@@ -175,10 +220,11 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
                         .structure
                         .tags
                         .iter()
-                        .any(|tag| tag.nfc().eq(nfc.chars()))
+                        .any(|tag| tag.nfc().collect::<String>().to_lowercase().contains(&needle))
                         && !output.push(Match {
                             path: note.path,
                             line: None,
+                            text: None,
                         })
                     {
                         done.set(true);
@@ -201,6 +247,22 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
         output.send(status);
     });
     Ok(())
+}
+
+/// The order in which a walk of the library meets two notes: a folder's own notes by name,
+/// then its subfolders from the last name to the first.
+fn walk_order(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut left, mut right) = (a.split('/').peekable(), b.split('/').peekable());
+    loop {
+        let (x, y) = (left.next().unwrap_or(""), right.next().unwrap_or(""));
+        match (left.peek().is_some(), right.peek().is_some()) {
+            (false, false) => return x.cmp(y),
+            (false, true) => return std::cmp::Ordering::Less,
+            (true, false) => return std::cmp::Ordering::Greater,
+            (true, true) if x != y => return y.cmp(x),
+            (true, true) => (),
+        }
+    }
 }
 
 struct Output {
@@ -244,13 +306,58 @@ impl Output {
     }
 }
 
+/// The part of a line worth showing for a hit at `start..end`: a little before, more after.
+fn excerpt(line: &str, start: usize, end: usize) -> String {
+    let mut from = start.saturating_sub(48);
+    while !line.is_char_boundary(from) {
+        from -= 1;
+    }
+    let mut to = end.saturating_add(160).min(line.len());
+    while !line.is_char_boundary(to) {
+        to += 1;
+    }
+    let mut text = String::with_capacity(to - from + 6);
+    if from > 0 {
+        text.push('…');
+    }
+    text.extend(
+        line[from..to]
+            .trim()
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c }),
+    );
+    if to < line.len() {
+        text.push('…');
+    }
+    text
+}
+
+fn scan_note(
+    dir: &cap_std::fs::Dir,
+    name: &str,
+    matcher: &RegexMatcher,
+    overlap: usize,
+    limit: usize,
+    live: impl Fn() -> bool,
+) -> Result<Vec<(u64, String)>> {
+    let file = files::open_file(dir, name)?;
+    match scan(file, matcher, overlap, limit, &live) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidData && live() => {
+            let bytes = files::read_bytes(dir, name, crate::documents::DOCUMENT_LIMIT)?;
+            let (text, _) = crate::documents::decode_any(&bytes)?;
+            Ok(scan(text.as_bytes(), matcher, overlap, limit, live)?)
+        }
+        result => Ok(result?),
+    }
+}
+
 fn scan(
     mut file: impl Read,
     matcher: &RegexMatcher,
     overlap: usize,
     limit: usize,
     live: impl Fn() -> bool,
-) -> io::Result<Vec<u64>> {
+) -> io::Result<Vec<(u64, String)>> {
     let mut buffer = [0u8; 32 * 1024 + 4];
     let mut utf8_tail = 0;
     let mut matches = Vec::new();
@@ -280,11 +387,11 @@ fn scan(
                 let is_complete = fragment.ends_with('\n');
                 if !line_matched && matches.len() < limit {
                     carry.push_str(fragment.trim_end_matches('\n'));
-                    if matcher
-                        .is_match(carry.as_bytes())
+                    if let Some(hit) = matcher
+                        .find(carry.as_bytes())
                         .map_err(io::Error::other)?
                     {
-                        matches.push(line);
+                        matches.push((line, excerpt(&carry, hit.start(), hit.end())));
                         line_matched = true;
                     }
                     let mut keep = carry.len().saturating_sub(overlap);
@@ -319,19 +426,84 @@ mod tests {
         let mut text = "x".repeat(32 * 1024 + 3 - 1);
         text.push_str("周周\n周报\ncafe\u{301}\n空行");
         let found = scan(text.as_bytes(), &matcher, 6, 500, || true).unwrap();
-        assert_eq!(found, [1, 2, 3]);
+        let lines: Vec<u64> = found.iter().map(|(line, _)| *line).collect();
+        assert_eq!(lines, [1, 2, 3]);
+        assert_eq!(found[1].1, "周报");
+        assert!(found[0].1.ends_with("周周"));
         let result = Match {
             path: "周报.md".to_owned(),
-            line: Some(found[0]),
+            line: Some(found[0].0),
+            text: Some(found[1].1.clone()),
         };
         assert_eq!(
             serde_json::to_value(result).unwrap(),
             serde_json::json!({
                 "path": "周报.md",
-                "line": 1
+                "line": 1,
+                "text": "周报"
             })
         );
         let bad = ["周报".as_bytes(), &[0xff]].concat();
         assert!(scan(bad.as_slice(), &matcher, 6, 500, || true).is_err());
+    }
+
+    #[test]
+    fn catalog_order_matches_a_walk_of_the_disk() {
+        let run = tempfile::tempdir().unwrap();
+        let root = files::root_handle(run.path()).unwrap();
+        let mut paths = vec![
+            "b.md", "a.md", "乙/甲.md", "乙/丙/x.md", "乙/丙/a.md", "A/z.md", "a-1/y.md", "a-1/b/c.md",
+        ];
+        for path in &paths {
+            let file = run.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "").unwrap();
+        }
+        let mut walked = Vec::new();
+        library::walk(&root, || true, |_, entry| {
+            if !entry.is_dir {
+                walked.push(entry.path);
+            }
+        });
+        paths.sort_by(|a, b| walk_order(a, b));
+        assert_eq!(paths, walked);
+    }
+
+    #[test]
+    fn matches_gbk_and_utf8_on_the_same_line() {
+        let run = tempfile::tempdir().unwrap();
+        let root = files::root_handle(run.path()).unwrap();
+        let text = "旧笔记\n这里有银杏对照词\n";
+        let (gbk, _, errors) = encoding_rs::GBK.encode(text);
+        assert!(!errors);
+        std::fs::write(run.path().join("old.md"), gbk).unwrap();
+        std::fs::write(run.path().join("new.md"), text).unwrap();
+        let matcher = RegexMatcherBuilder::new()
+            .fixed_strings(true)
+            .build("银杏对照词")
+            .unwrap();
+        for name in ["old.md", "new.md"] {
+            assert_eq!(
+                scan_note(&root, name, &matcher, 24, 10, || true).unwrap(),
+                [(2, "这里有银杏对照词".into())]
+            );
+        }
+    }
+
+    #[test]
+    fn body_search_ignores_case_and_trims_long_lines() {
+        let matcher = RegexMatcherBuilder::new()
+            .fixed_strings(true)
+            .case_insensitive(true)
+            .build_many(&["react"])
+            .unwrap();
+        let text = format!("{}React Hooks{}\nnothing here\nuse REACT\n", "前".repeat(40), "后".repeat(200));
+        let found = scan(text.as_bytes(), &matcher, 20, 500, || true).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].0, found[1].0), (1, 3));
+        assert!(found[0].1.contains("React Hooks"));
+        assert!(found[0].1.starts_with('…') && found[0].1.ends_with('…'));
+        assert!(found[0].1.chars().count() < 120);
+        assert_eq!(found[1].1, "use REACT");
     }
 }

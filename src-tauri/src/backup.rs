@@ -1,20 +1,26 @@
 use crate::{
-    documents::DOCUMENT_LIMIT,
+    documents::{self, DOCUMENT_LIMIT},
     files::{self, Error, Result},
     library::Vault,
 };
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use std::{
+    collections::HashSet,
     fs,
-    io::Write,
+    io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
+    time::UNIX_EPOCH,
 };
+use unicode_normalization::UnicodeNormalization;
 
-const MAX_ARCHIVE_FILE_BYTES: u64 = 100 * 1024 * 1024;
-const ENCODE_SEGMENT: &AsciiSet = &NON_ALPHANUMERIC.remove(b'.').remove(b'-').remove(b'_');
+/// ZIP without the ZIP64 extension: sizes and offsets are 32-bit, the entry count 16-bit.
+const ZIP_BYTE_LIMIT: u64 = u32::MAX as u64;
+const ZIP_ENTRY_LIMIT: usize = u16::MAX as usize;
+const SKIPPED_SAMPLE: usize = 20;
+const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "avif"];
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,6 +32,8 @@ pub struct VaultStats {
     pub images: u32,
     pub total_bytes: u64,
     pub orphan_images: u32,
+    /// Hidden files left by interrupted operations that were kept because they may hold text.
+    pub leftovers: u32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -34,119 +42,289 @@ pub struct BackupResult {
     pub path: String,
     pub files: u32,
     pub bytes: u64,
+    /// Entries left out of the archive (hidden items, symlinks, unreadable folders).
+    pub skipped: u32,
+    /// Up to 20 vault-relative examples of what was left out.
+    pub skipped_paths: Vec<String>,
 }
 
-fn is_image_name(name: &str) -> bool {
+pub(crate) fn is_image_name(name: &str) -> bool {
     let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) else {
         return false;
     };
-    matches!(
-        ext.to_ascii_lowercase().as_str(),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "avif"
-    )
+    IMAGE_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str())
 }
 
+/// One regular file found by the walk. Directories are reopened by path when the
+/// file is read, so a large vault never holds one descriptor per file.
 struct ScannedFile {
-    dir: Dir,
+    parent: String,
     name: String,
     rel: String,
     size: u64,
+    modified: i64,
 }
 
-fn scan_vault(root: &Dir) -> Result<(u32, u32, u64, Vec<ScannedFile>, Vec<String>)> {
-    let mut stack = vec![(root.try_clone()?, String::new())];
-    let mut folders: u32 = 0;
-    let mut notes: u32 = 0;
-    let mut total_bytes: u64 = 0;
-    let mut files_list = Vec::new();
-    let mut note_bodies = Vec::new();
+#[derive(Default)]
+struct Scan {
+    folders: u32,
+    total_bytes: u64,
+    files: Vec<ScannedFile>,
+    /// Every folder with its modification time.
+    dirs: Vec<(String, i64)>,
+    skipped: u32,
+    skipped_paths: Vec<String>,
+}
 
-    while let Some((dir, parent)) = stack.pop() {
-        let Ok(entries) = dir.entries() else {
-            continue;
-        };
-        let mut children = Vec::new();
-        for entry in entries.flatten() {
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
-            };
-            if !files::eligible_name(&name) {
+impl Scan {
+    fn skip(&mut self, path: String) {
+        self.skipped = self.skipped.saturating_add(1);
+        if self.skipped_paths.len() < SKIPPED_SAMPLE {
+            self.skipped_paths.push(path);
+        }
+    }
+}
+
+/// Housekeeping files that no one expects in a backup; leaving them out is not worth reporting.
+fn unremarkable(name: &str) -> bool {
+    name == ".DS_Store" || name == "Thumbs.db" || name == "desktop.ini" || name.starts_with(".nolora-")
+}
+
+fn modified_seconds(meta: &cap_std::fs::Metadata) -> i64 {
+    meta.modified()
+        .ok()
+        .and_then(|time| time.into_std().duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+
+/// Walks the vault without following symlinks. Everything that is left out is recorded.
+fn scan_vault(root: &Dir) -> Result<Scan> {
+    let mut scan = Scan::default();
+    let mut stack = vec![String::new()];
+
+    while let Some(parent) = stack.pop() {
+        let dir = match files::dir_at(root, &parent) {
+            Ok(dir) => dir,
+            Err(error) if parent.is_empty() => return Err(error),
+            Err(_) => {
+                scan.skip(format!("{parent}/"));
                 continue;
             }
-            let Ok(kind) = entry.file_type() else {
+        };
+        let entries = match dir.entries() {
+            Ok(entries) => entries,
+            Err(error) if parent.is_empty() => return Err(error.into()),
+            Err(_) => {
+                scan.skip(format!("{parent}/"));
+                continue;
+            }
+        };
+        let mut children = Vec::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                scan.skip(files::join(&parent, "（无法读取的项目）"));
                 continue;
             };
-            children.push((name, kind));
+            let Ok(name) = entry.file_name().into_string() else {
+                scan.skip(files::join(&parent, "（文件名不是有效的 UTF-8）"));
+                continue;
+            };
+            let kind = entry.file_type().ok();
+            if !files::eligible_name(&name) {
+                if !unremarkable(&name) {
+                    let suffix = if kind.is_some_and(|kind| kind.is_dir()) { "/" } else { "" };
+                    scan.skip(format!("{}{suffix}", files::join(&parent, &name)));
+                }
+                continue;
+            }
+            match kind {
+                Some(kind) if kind.is_dir() || kind.is_file() => children.push((name, kind.is_dir())),
+                // Symlinks and special files are never followed out of the vault.
+                _ => scan.skip(files::join(&parent, &name)),
+            }
         }
         children.sort_by(|a, b| a.0.cmp(&b.0));
 
-        for (name, kind) in children {
+        for (name, is_dir) in children {
             let rel = files::join(&parent, &name);
-            if kind.is_dir() {
-                folders = folders.saturating_add(1);
-                if let Ok(sub) = dir.open_dir_nofollow(&name) {
-                    stack.push((sub, rel));
+            if is_dir {
+                // A directory swapped for a link after listing is refused here.
+                if let Ok(child) = dir.open_dir_nofollow(&name) {
+                    scan.folders = scan.folders.saturating_add(1);
+                    let modified = child.dir_metadata().map_or(0, |meta| modified_seconds(&meta));
+                    scan.dirs.push((rel.clone(), modified));
+                    stack.push(rel);
+                } else {
+                    scan.skip(format!("{rel}/"));
                 }
-            } else if kind.is_file() {
-                let Ok(meta) = files::normal_metadata(&dir, &name) else {
-                    continue;
-                };
-                let size = meta.len();
-                total_bytes = total_bytes.saturating_add(size);
-                if files::markdown_name(&name) {
-                    notes = notes.saturating_add(1);
-                    if let Ok(bytes) = files::read_bytes(&dir, &name, DOCUMENT_LIMIT) {
-                        note_bodies.push(String::from_utf8_lossy(&bytes).into_owned());
-                    }
-                }
-                files_list.push(ScannedFile {
-                    dir: dir.try_clone()?,
-                    name,
-                    rel,
-                    size,
-                });
+                continue;
+            }
+            let Ok(meta) = files::normal_metadata(&dir, &name) else {
+                scan.skip(rel);
+                continue;
+            };
+            let modified = modified_seconds(&meta);
+            let size = meta.len();
+            scan.total_bytes = scan.total_bytes.saturating_add(size);
+            scan.files.push(ScannedFile {
+                parent: parent.clone(),
+                name,
+                rel,
+                size,
+                modified,
+            });
+        }
+    }
+    Ok(scan)
+}
+
+/// Reopens parent directories by path and keeps the last one, since files arrive grouped by folder.
+struct DirCache<'a> {
+    root: &'a Dir,
+    current: Option<(String, Dir)>,
+}
+
+impl<'a> DirCache<'a> {
+    fn new(root: &'a Dir) -> Self {
+        Self { root, current: None }
+    }
+
+    fn get(&mut self, parent: &str) -> Result<&Dir> {
+        if self.current.as_ref().is_none_or(|(path, _)| path != parent) {
+            self.current = Some((parent.to_owned(), files::dir_at(self.root, parent)?));
+        }
+        Ok(&self.current.as_ref().unwrap().1)
+    }
+}
+
+/// The form in which image names are compared: NFC and lower case, so links written
+/// on another system or by another editor still count.
+fn image_key(name: &str) -> String {
+    name.nfc().collect::<String>().to_lowercase()
+}
+
+/// Marks every asset name that `text` mentions as a file name ending in an image extension.
+/// `text` must already be in `image_key` form. A mention is any run of characters that ends
+/// at the extension and starts at a path separator or after punctuation or white space, so
+/// `assets/截图 1.png`, `<img src="a.png">` and a path inside a block's JSON are all found.
+fn mark_references(text: &str, names: &HashSet<String>, found: &mut HashSet<String>) {
+    for (dot, _) in text.match_indices('.') {
+        let rest = &text[dot + 1..];
+        let Some(extension) = IMAGE_EXTENSIONS.iter().find(|extension| rest.starts_with(**extension)) else {
+            continue;
+        };
+        let end = dot + 1 + extension.len();
+        if text[end..].chars().next().is_some_and(char::is_alphanumeric) {
+            continue;
+        }
+        let mut start = dot;
+        let mut boundaries = Vec::new();
+        for (index, ch) in text[..dot].char_indices().rev() {
+            if dot - index > 255 || matches!(ch, '/' | '\\' | ':' | '\n' | '\r' | '\0') {
+                break;
+            }
+            start = index;
+            if !ch.is_alphanumeric() {
+                boundaries.push(index + ch.len_utf8());
+            }
+        }
+        boundaries.push(start);
+        for from in boundaries {
+            let candidate = &text[from..end];
+            if from < dot && !found.contains(candidate) && names.contains(candidate) {
+                found.insert(candidate.to_owned());
             }
         }
     }
-
-    Ok((notes, folders, total_bytes, files_list, note_bodies))
 }
 
-fn encode_rel(rel: &str) -> String {
-    rel.split('/')
-        .map(|part| utf8_percent_encode(part, ENCODE_SEGMENT).to_string())
-        .collect::<Vec<_>>()
-        .join("/")
+struct Assets {
+    /// Vault-relative paths of images under `assets/` that no readable note mentions.
+    orphans: Vec<String>,
+    /// Notes whose text could not be read, so their references are unknown.
+    unreadable: Vec<String>,
 }
 
-fn find_orphan_assets<'a>(files_list: &'a [ScannedFile], note_bodies: &[String]) -> Vec<&'a ScannedFile> {
-    let mut orphans = Vec::new();
-    for item in files_list {
-        if !item.rel.starts_with("assets/") || !is_image_name(&item.name) {
-            continue;
-        }
-        let encoded_rel = encode_rel(&item.rel);
-        let encoded_name = encode_rel(&item.name);
-        let referenced = note_bodies.iter().any(|body| {
-            body.contains(&item.rel)
-                || body.contains(&encoded_rel)
-                || body.contains(&item.name)
-                || body.contains(&encoded_name)
-        });
-        if !referenced {
-            orphans.push(item);
+fn mark_image_links(text: &str, names: &HashSet<String>, found: &mut HashSet<String>) {
+    mark_references(&image_key(text), names, found);
+    if text.contains('%') {
+        mark_references(
+            &image_key(&percent_decode_str(text).decode_utf8_lossy()),
+            names,
+            found,
+        );
+    }
+}
+
+fn protect_drafts(mut orphans: Vec<String>, docs: &documents::Documents) -> Result<Vec<String>> {
+    if orphans.is_empty() {
+        return Ok(orphans);
+    }
+    let names = orphans
+        .iter()
+        .map(|path| image_key(files::basename(path)))
+        .collect();
+    let mut found = HashSet::new();
+    docs.visit_drafts(|draft| mark_image_links(&draft.text, &names, &mut found))?;
+    // A draft record that could not be parsed still protects whatever its raw text mentions.
+    for text in docs.quarantined() {
+        mark_image_links(&text, &names, &mut found);
+    }
+    orphans.retain(|path| !found.contains(&image_key(files::basename(path))));
+    Ok(orphans)
+}
+
+fn find_orphan_assets(root: &Dir, scan: &Scan) -> Assets {
+    let images: Vec<(&ScannedFile, String)> = scan
+        .files
+        .iter()
+        .filter(|item| item.rel.starts_with("assets/") && is_image_name(&item.name))
+        .map(|item| (item, image_key(&item.name)))
+        .collect();
+    let names: HashSet<String> = images.iter().map(|(_, key)| key.clone()).collect();
+    let mut found = HashSet::new();
+    let mut unreadable = Vec::new();
+    if !names.is_empty() {
+        let mut dirs = DirCache::new(root);
+        for item in scan.files.iter().filter(|item| files::markdown_name(&item.name)) {
+            let text = dirs
+                .get(&item.parent)
+                .and_then(|dir| files::read_bytes(dir, &item.name, DOCUMENT_LIMIT))
+                .and_then(|bytes| documents::decode_any(&bytes).map(|(text, _)| text));
+            let Ok(text) = text else {
+                unreadable.push(item.rel.clone());
+                continue;
+            };
+            mark_image_links(&text, &names, &mut found);
+            if found.len() == names.len() {
+                break;
+            }
         }
     }
-    orphans
+    Assets {
+        orphans: images
+            .into_iter()
+            .filter(|(_, key)| !found.contains(key))
+            .map(|(item, _)| item.rel.clone())
+            .collect(),
+        unreadable,
+    }
 }
 
 pub fn collect_stats(vault: &Vault) -> Result<VaultStats> {
-    let (notes, folders, total_bytes, files_list, note_bodies) = scan_vault(&vault.root)?;
-    let images = files_list
+    let scan = scan_vault(&vault.root)?;
+    let notes = scan
+        .files
+        .iter()
+        .filter(|item| files::markdown_name(&item.name))
+        .count() as u32;
+    let images = scan
+        .files
         .iter()
         .filter(|item| is_image_name(&item.name))
         .count() as u32;
-    let orphan_images = find_orphan_assets(&files_list, &note_bodies).len() as u32;
+    let disk_candidates = find_orphan_assets(&vault.root, &scan).orphans;
+    let orphan_images = protect_drafts(disk_candidates, &vault.documents.lock().unwrap())?.len() as u32;
     let path = vault.root_path.to_string_lossy().into_owned();
     let assets_dir = PathBuf::from(&vault.root_path)
         .join("assets")
@@ -156,45 +334,139 @@ pub fn collect_stats(vault: &Vault) -> Result<VaultStats> {
         path,
         assets_dir,
         notes,
-        folders,
+        folders: scan.folders,
         images,
-        total_bytes,
+        total_bytes: scan.total_bytes,
         orphan_images,
+        leftovers: vault.leftovers.load(std::sync::atomic::Ordering::Acquire),
     })
 }
 
-pub fn clean_orphan_images(vault: &Vault) -> Result<u32> {
+/// Unreferenced images under `assets/`. Refuses to answer while any note is unreadable:
+/// an image that only such a note uses would otherwise look unused.
+fn disk_orphans(vault: &Vault) -> Result<Vec<String>> {
+    vault.require_live()?;
+    let scan = scan_vault(&vault.root)?;
+    let assets = find_orphan_assets(&vault.root, &scan);
+    if let Some(first) = assets.unreadable.first() {
+        return Err(Error::new(
+            "unreadable",
+            format!(
+                "有 {} 篇笔记无法读取（如「{first}」），无法判断图片是否仍被引用，已取消清理",
+                assets.unreadable.len()
+            ),
+        ));
+    }
+    Ok(assets.orphans)
+}
+
+pub fn list_orphan_images(vault: &Vault) -> Result<Vec<String>> {
+    let candidates = disk_orphans(vault)?;
+    protect_drafts(candidates, &vault.documents.lock().unwrap())
+}
+
+/// Moves to the trash the images in `only` that are still unreferenced right now.
+pub fn clean_orphan_images(vault: &Vault, only: &[String]) -> Result<u32> {
+    // Neither a draft checkpoint nor a save may add a reference between the check and the move.
+    // Reading every note takes a while, so it is done without the lock first; the result
+    // stands only if no checkpoint or save happened meanwhile, and is redone under the lock
+    // otherwise.
+    let seen = vault.documents.lock().unwrap().writes();
+    let mut candidates = disk_orphans(vault)?;
+    let docs = vault.documents.lock().unwrap();
     vault.require_writer()?;
-    let (_, _, _, files_list, note_bodies) = scan_vault(&vault.root)?;
-    let orphans = find_orphan_assets(&files_list, &note_bodies);
+    if docs.writes() != seen {
+        candidates = disk_orphans(vault)?;
+    }
+    let allowed: HashSet<&str> = only.iter().map(String::as_str).collect();
     let mut removed: u32 = 0;
-    for orphan in orphans {
-        let absolute = files::checked_absolute(&vault.root_path, &orphan.rel)?;
-        #[cfg(target_os = "macos")]
-        let result = {
-            use trash::macos::{DeleteMethod, TrashContextExtMacos};
-            let mut trash = trash::TrashContext::new();
-            trash.set_delete_method(DeleteMethod::NsFileManager);
-            trash.delete(&absolute)
-        };
-        #[cfg(not(target_os = "macos"))]
-        let result = trash::delete(&absolute);
-        result.map_err(|_| Error::new("trash", "系统废纸篓不可用"))?;
+    for orphan in protect_drafts(candidates, &docs)? {
+        if !allowed.contains(orphan.as_str()) {
+            continue;
+        }
+        let absolute = files::checked_absolute(&vault.root_path, &orphan)?;
+        files::to_trash(&absolute).map_err(|_| {
+            Error::new(
+                "trash",
+                format!("系统废纸篓不可用，已移走 {removed} 张图片后停止"),
+            )
+        })?;
         removed = removed.saturating_add(1);
     }
     Ok(removed)
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xFFFF_FFFFu32;
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            let mask = (crc & 1).wrapping_neg();
-            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+const CRC_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut crc = index as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
+            bit += 1;
         }
+        table[index] = crc;
+        index += 1;
     }
-    !crc
+    table
+};
+
+fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &byte in bytes {
+        crc = CRC_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
+    }
+    crc
+}
+
+fn utc_civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86_400);
+    let rest = secs.rem_euclid(86_400) as u32;
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = yoe as i64 + era * 400 + i64::from(month <= 2);
+    (year, month, day, rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+#[cfg(unix)]
+fn local_civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let time = secs as libc::time_t;
+    // SAFETY: `tm` is plain data and `localtime_r` writes only into the buffer it is given.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+        return utc_civil(secs);
+    }
+    (
+        i64::from(tm.tm_year) + 1900,
+        tm.tm_mon as u32 + 1,
+        tm.tm_mday as u32,
+        tm.tm_hour as u32,
+        tm.tm_min as u32,
+        (tm.tm_sec as u32).min(59),
+    )
+}
+
+#[cfg(not(unix))]
+fn local_civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    utc_civil(secs)
+}
+
+/// MS-DOS (time, date) words as stored in ZIP headers. The format covers 1980 to 2107.
+fn dos_datetime((year, month, day, hour, minute, second): (i64, u32, u32, u32, u32, u32)) -> (u16, u16) {
+    if year < 1980 {
+        return (0, (1 << 5) | 1);
+    }
+    let year = year.min(2107) as u32 - 1980;
+    (
+        ((hour << 11) | (minute << 5) | (second / 2)) as u16,
+        ((year << 9) | (month << 5) | day) as u16,
+    )
 }
 
 struct ZipRecord {
@@ -202,48 +474,125 @@ struct ZipRecord {
     crc: u32,
     size: u32,
     offset: u32,
+    stamp: (u16, u16),
 }
 
-fn write_zip_entry<W: Write>(
-    writer: &mut W,
-    written: &mut u64,
-    records: &mut Vec<ZipRecord>,
-    archive_path: &str,
-    data: &[u8],
-) -> Result<()> {
-    let name = archive_path.as_bytes();
-    let size = u32::try_from(data.len()).map_err(|_| Error::new("size", "单个文件超出 ZIP 大小上限"))?;
-    let offset = u32::try_from(*written).map_err(|_| Error::new("size", "备份包总大小超出 4GB 上限"))?;
-    let name_len = u16::try_from(name.len()).map_err(|_| Error::new("path", "文件名过长"))?;
-    let crc = crc32(data);
+struct ZipWriter<W: Write + Seek> {
+    out: W,
+    written: u64,
+    records: Vec<ZipRecord>,
+}
 
-    let mut header = Vec::with_capacity(30 + name.len());
-    header.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
-    header.extend_from_slice(&20u16.to_le_bytes()); // version needed
-    header.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 filename flag
-    header.extend_from_slice(&0u16.to_le_bytes()); // Store (no compression)
-    header.extend_from_slice(&0u16.to_le_bytes()); // mod time
-    header.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
-    header.extend_from_slice(&crc.to_le_bytes());
-    header.extend_from_slice(&size.to_le_bytes());
-    header.extend_from_slice(&size.to_le_bytes());
-    header.extend_from_slice(&name_len.to_le_bytes());
-    header.extend_from_slice(&0u16.to_le_bytes()); // extra len
-    header.extend_from_slice(name);
+impl<W: Write + Seek> ZipWriter<W> {
+    fn new(out: W) -> Self {
+        Self {
+            out,
+            written: 0,
+            records: Vec::new(),
+        }
+    }
 
-    writer.write_all(&header)?;
-    writer.write_all(data)?;
-    *written = written
-        .checked_add(header.len() as u64 + data.len() as u64)
-        .ok_or_else(|| Error::new("size", "备份体积过大"))?;
+    /// Stores one entry without compression. The data is streamed; the checksum and
+    /// size are filled into the header afterwards, so large files are never held in memory.
+    fn add(&mut self, archive_path: &str, mut data: impl Read, stamp: (u16, u16)) -> Result<()> {
+        let too_large = || Error::new("size", "备份包总大小超出 4 GB 上限");
+        if self.records.len() >= ZIP_ENTRY_LIMIT {
+            return Err(Error::new("size", "备份文件数量超出 ZIP 上限"));
+        }
+        let name = archive_path.as_bytes();
+        let name_len = u16::try_from(name.len()).map_err(|_| Error::new("path", "文件名过长"))?;
+        let offset = u32::try_from(self.written).map_err(|_| too_large())?;
 
-    records.push(ZipRecord {
-        name: name.to_vec(),
-        crc,
-        size,
-        offset,
-    });
-    Ok(())
+        let mut header = Vec::with_capacity(30 + name.len());
+        header.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+        header.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        header.extend_from_slice(&0x0800u16.to_le_bytes()); // UTF-8 file name
+        header.extend_from_slice(&0u16.to_le_bytes()); // stored
+        header.extend_from_slice(&stamp.0.to_le_bytes());
+        header.extend_from_slice(&stamp.1.to_le_bytes());
+        header.extend_from_slice(&[0; 12]); // crc and both sizes, patched below
+        header.extend_from_slice(&name_len.to_le_bytes());
+        header.extend_from_slice(&0u16.to_le_bytes()); // extra length
+        header.extend_from_slice(name);
+        self.out.write_all(&header)?;
+
+        let mut crc = 0xFFFF_FFFFu32;
+        let mut size: u64 = 0;
+        let mut buffer = vec![0u8; 128 * 1024];
+        loop {
+            let read = data.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            size += read as u64;
+            if self.written + header.len() as u64 + size > ZIP_BYTE_LIMIT {
+                return Err(too_large());
+            }
+            crc = crc32_update(crc, &buffer[..read]);
+            self.out.write_all(&buffer[..read])?;
+        }
+        let crc = !crc;
+        let size = u32::try_from(size).map_err(|_| too_large())?;
+
+        self.out.seek(SeekFrom::Start(u64::from(offset) + 14))?;
+        self.out.write_all(&crc.to_le_bytes())?;
+        self.out.write_all(&size.to_le_bytes())?;
+        self.out.write_all(&size.to_le_bytes())?;
+        self.written += header.len() as u64 + u64::from(size);
+        self.out.seek(SeekFrom::Start(self.written))?;
+
+        self.records.push(ZipRecord {
+            name: name.to_vec(),
+            crc,
+            size,
+            offset,
+            stamp,
+        });
+        Ok(())
+    }
+
+    /// Writes the central directory and returns the archive size and the output.
+    fn finish(mut self) -> Result<(u64, W)> {
+        let too_large = || Error::new("size", "备份包总大小超出 4 GB 上限");
+        let cd_offset = u32::try_from(self.written).map_err(|_| too_large())?;
+        let mut cd_size: u64 = 0;
+        for record in &self.records {
+            let mut entry = Vec::with_capacity(46 + record.name.len());
+            entry.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+            entry.extend_from_slice(&20u16.to_le_bytes()); // version made by
+            entry.extend_from_slice(&20u16.to_le_bytes()); // version needed
+            entry.extend_from_slice(&0x0800u16.to_le_bytes());
+            entry.extend_from_slice(&0u16.to_le_bytes());
+            entry.extend_from_slice(&record.stamp.0.to_le_bytes());
+            entry.extend_from_slice(&record.stamp.1.to_le_bytes());
+            entry.extend_from_slice(&record.crc.to_le_bytes());
+            entry.extend_from_slice(&record.size.to_le_bytes());
+            entry.extend_from_slice(&record.size.to_le_bytes());
+            entry.extend_from_slice(&(record.name.len() as u16).to_le_bytes());
+            entry.extend_from_slice(&[0; 8]); // extra, comment, disk, internal attributes
+            let directory = u32::from(record.name.ends_with(b"/")) << 4; // MS-DOS directory bit
+            entry.extend_from_slice(&directory.to_le_bytes());
+            entry.extend_from_slice(&record.offset.to_le_bytes());
+            entry.extend_from_slice(&record.name);
+            self.out.write_all(&entry)?;
+            cd_size += entry.len() as u64;
+        }
+        let cd_size = u32::try_from(cd_size).map_err(|_| Error::new("size", "备份索引过大"))?;
+        let count = u16::try_from(self.records.len())
+            .map_err(|_| Error::new("size", "备份文件数量超出 ZIP 上限"))?;
+        let mut eocd = Vec::with_capacity(22);
+        eocd.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        eocd.extend_from_slice(&count.to_le_bytes());
+        eocd.extend_from_slice(&count.to_le_bytes());
+        eocd.extend_from_slice(&cd_size.to_le_bytes());
+        eocd.extend_from_slice(&cd_offset.to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        self.out.write_all(&eocd)?;
+        self.out.flush()?;
+        Ok((self.written + u64::from(cd_size) + eocd.len() as u64, self.out))
+    }
 }
 
 pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
@@ -252,84 +601,636 @@ pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
         .parent()
         .ok_or_else(|| Error::new("path", "备份保存路径无效"))?;
     fs::create_dir_all(parent)?;
-    let (_, _, _, mut files_list, _) = scan_vault(&vault.root)?;
-    files_list.sort_by(|a, b| a.rel.cmp(&b.rel));
+    let mut scan = scan_vault(&vault.root)?;
+
+    // A backup saved inside the vault must not swallow the archive it is replacing.
+    let destination = dest
+        .file_name()
+        .and_then(|name| fs::canonicalize(parent).ok().map(|parent| parent.join(name)));
+    if let Some(destination) = &destination {
+        scan.files
+            .retain(|item| &vault.root_path.join(&item.rel) != destination);
+    }
+    scan.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    // A folder that holds no file and no folder gets an entry of its own; any other folder is
+    // implied by the paths below it.
+    let mut occupied: HashSet<&str> = scan.files.iter().map(|item| item.parent.as_str()).collect();
+    occupied.extend(scan.dirs.iter().map(|(path, _)| files::parent_path(path)));
+    let mut empty: Vec<&(String, i64)> = scan
+        .dirs
+        .iter()
+        .filter(|(path, _)| !occupied.contains(path.as_str()))
+        .collect();
+    empty.sort();
+
+    // Refuse before writing anything when the plain ZIP format cannot hold the vault.
+    if scan.files.len() + empty.len() + 1 > ZIP_ENTRY_LIMIT {
+        return Err(Error::new(
+            "size",
+            format!(
+                "笔记库有 {} 个文件，超出 ZIP 备份的 {ZIP_ENTRY_LIMIT} 个上限，请直接拷贝文件夹",
+                scan.files.len()
+            ),
+        ));
+    }
+    let estimated = scan.files.iter().fold(22u64, |sum, item| {
+        sum.saturating_add(item.size + 76 + 2 * item.rel.len() as u64)
+    });
+    let estimated = empty.iter().fold(estimated, |sum, (path, _)| {
+        sum.saturating_add(78 + 2 * path.len() as u64)
+    });
+    if estimated > ZIP_BYTE_LIMIT {
+        return Err(Error::new(
+            "size",
+            "笔记库超过 4 GB，超出 ZIP 备份上限，请直接拷贝文件夹",
+        ));
+    }
 
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    let mut written: u64 = 0;
-    let mut records = Vec::new();
+    let mut zip = ZipWriter::new(BufWriter::with_capacity(256 * 1024, temp.as_file_mut()));
+    let mut dirs = DirCache::new(&vault.root);
+    let mut missing = Vec::new();
 
-    for item in &files_list {
-        if item.size > MAX_ARCHIVE_FILE_BYTES {
-            return Err(Error::new(
-                "size",
-                format!("文件「{}」超过 100 MB 备份限制", item.rel),
-            ));
+    for item in &scan.files {
+        // A file removed or replaced by a link since the scan is reported, not fatal.
+        let opened = dirs
+            .get(&item.parent)
+            .and_then(|dir| files::open_file(dir, &item.name).map_err(Into::into));
+        match opened {
+            Ok(file) => zip.add(&item.rel, file, dos_datetime(local_civil(item.modified)))?,
+            Err(_) => missing.push(item.rel.clone()),
         }
-        let bytes = files::read_bytes(&item.dir, &item.name, MAX_ARCHIVE_FILE_BYTES)?;
-        write_zip_entry(&mut temp, &mut written, &mut records, &item.rel, &bytes)?;
+    }
+    for (path, modified) in empty {
+        zip.add(&format!("{path}/"), std::io::empty(), dos_datetime(local_civil(*modified)))?;
+    }
+    for path in missing {
+        scan.skip(path);
     }
 
     let prefs = vault.preferences.lock().unwrap().clone();
     if let Ok(meta_bytes) = serde_json::to_vec_pretty(&prefs) {
-        write_zip_entry(
-            &mut temp,
-            &mut written,
-            &mut records,
+        let now = UNIX_EPOCH
+            .elapsed()
+            .map_or(0, |elapsed| elapsed.as_secs() as i64);
+        zip.add(
             ".nolora-meta/preferences.json",
-            &meta_bytes,
+            meta_bytes.as_slice(),
+            dos_datetime(local_civil(now)),
         )?;
     }
 
-    let cd_offset = u32::try_from(written).map_err(|_| Error::new("size", "备份包总大小超出 4GB 上限"))?;
-    let mut cd_size: u32 = 0;
-    for rec in &records {
-        let name_len = rec.name.len() as u16;
-        let mut entry = Vec::with_capacity(46 + rec.name.len());
-        entry.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
-        entry.extend_from_slice(&20u16.to_le_bytes());
-        entry.extend_from_slice(&20u16.to_le_bytes());
-        entry.extend_from_slice(&0x0800u16.to_le_bytes());
-        entry.extend_from_slice(&0u16.to_le_bytes());
-        entry.extend_from_slice(&0u16.to_le_bytes());
-        entry.extend_from_slice(&0x5421u16.to_le_bytes());
-        entry.extend_from_slice(&rec.crc.to_le_bytes());
-        entry.extend_from_slice(&rec.size.to_le_bytes());
-        entry.extend_from_slice(&rec.size.to_le_bytes());
-        entry.extend_from_slice(&name_len.to_le_bytes());
-        entry.extend_from_slice(&0u16.to_le_bytes());
-        entry.extend_from_slice(&0u16.to_le_bytes());
-        entry.extend_from_slice(&0u16.to_le_bytes());
-        entry.extend_from_slice(&0u16.to_le_bytes());
-        entry.extend_from_slice(&0u32.to_le_bytes());
-        entry.extend_from_slice(&rec.offset.to_le_bytes());
-        entry.extend_from_slice(&rec.name);
-        temp.write_all(&entry)?;
-        cd_size = cd_size
-            .checked_add(entry.len() as u32)
-            .ok_or_else(|| Error::new("size", "备份索引过大"))?;
-    }
-
-    let count = u16::try_from(records.len()).map_err(|_| Error::new("size", "备份文件数量超出 ZIP 上限"))?;
-    let mut eocd = Vec::with_capacity(22);
-    eocd.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
-    eocd.extend_from_slice(&0u16.to_le_bytes());
-    eocd.extend_from_slice(&0u16.to_le_bytes());
-    eocd.extend_from_slice(&count.to_le_bytes());
-    eocd.extend_from_slice(&count.to_le_bytes());
-    eocd.extend_from_slice(&cd_size.to_le_bytes());
-    eocd.extend_from_slice(&cd_offset.to_le_bytes());
-    eocd.extend_from_slice(&0u16.to_le_bytes());
-    temp.write_all(&eocd)?;
-
-    let total_bytes = written + u64::from(cd_size) + eocd.len() as u64;
+    let files = zip.records.iter().filter(|record| !record.name.ends_with(b"/")).count() as u32;
+    let (total_bytes, writer) = zip.finish()?;
+    drop(writer);
     temp.as_file().sync_all()?;
     temp.persist(dest).map_err(|error| error.error)?;
     files::sync_dir(&files::root_handle(parent)?)?;
 
     Ok(BackupResult {
         path: dest.to_string_lossy().into_owned(),
-        files: records.len() as u32,
+        files,
         bytes: total_bytes,
+        skipped: scan.skipped,
+        skipped_paths: scan.skipped_paths,
     })
+}
+
+/// The part of an automatic backup's name between the library's prefix and suffix:
+/// `YYYYMMDD-HHMMSS`, with `-N` appended when two were written in the same second.
+fn automatic_stamp(middle: &str) -> bool {
+    let digits = |part: &str, length: usize| {
+        part.len() == length && part.bytes().all(|byte| byte.is_ascii_digit())
+    };
+    let mut parts = middle.split('-');
+    parts.next().is_some_and(|date| digits(date, 8))
+        && parts.next().is_some_and(|time| digits(time, 6))
+        && parts.next().is_none_or(|serial| serial.parse::<u32>().is_ok())
+        && parts.next().is_none()
+}
+
+/// Writes a backup into `dir` without asking, then deletes this library's older automatic
+/// backups there beyond the newest `keep`. Only names of exactly the form written here, with
+/// this library's id, are ever deleted; a backup the user saved by hand is not.
+pub fn backup_to(vault: &Vault, dir: &Path, date: &str, keep: u32) -> Result<BackupResult> {
+    vault.require_live()?;
+    if !dir.is_absolute() {
+        return Err(Error::new("path", "备份文件夹路径无效"));
+    }
+    let dir = fs::canonicalize(dir)
+        .map_err(|_| Error::new("missing", "备份文件夹不存在或无法访问"))?;
+    if !dir.is_dir() {
+        return Err(Error::new("path", "备份位置不是文件夹"));
+    }
+    // Inside the library every backup would swallow the ones before it.
+    if dir.starts_with(&vault.root_path) {
+        return Err(Error::new("path", "请把自动备份放在笔记库以外的文件夹"));
+    }
+    let prefix = format!("{}-backup-", vault.info().name);
+    let suffix = format!("-{}.zip", &vault.id.simple().to_string()[..8]);
+    let now = UNIX_EPOCH
+        .elapsed()
+        .map_or(0, |elapsed| elapsed.as_secs() as i64);
+    let (_, _, _, hour, minute, second) = local_civil(now);
+    let stamp = format!("{date}-{hour:02}{minute:02}{second:02}");
+    let mut dest = dir.join(format!("{prefix}{stamp}{suffix}"));
+    let mut serial = 1;
+    while dest.symlink_metadata().is_ok() {
+        serial += 1;
+        dest = dir.join(format!("{prefix}{stamp}-{serial}{suffix}"));
+    }
+    let result = write_zip_backup(vault, &dest)?;
+
+    let mut older = Vec::new();
+    for entry in fs::read_dir(&dir)?.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let ours = name
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(&suffix))
+            .is_some_and(automatic_stamp);
+        let Ok(meta) = entry.metadata() else { continue };
+        if ours && meta.is_file() && entry.path() != dest {
+            older.push((meta.modified().unwrap_or(UNIX_EPOCH), name));
+        }
+    }
+    older.sort();
+    older.reverse();
+    // The one just written counts as the newest.
+    for (_, name) in older.into_iter().skip(keep.saturating_sub(1) as usize) {
+        let _ = fs::remove_file(dir.join(name));
+    }
+    Ok(result)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Restored {
+    pub path: String,
+    pub files: u64,
+}
+
+struct Archived {
+    path: String,
+    directory: bool,
+    offset: u64,
+    size: u64,
+    crc: u32,
+    stamp: (u16, u16),
+}
+
+fn unreadable_archive() -> Error {
+    Error::new("format", "这不是 Nolora 写出的 ZIP 备份，无法恢复")
+}
+
+/// Reads and checks the whole table of contents, so that nothing is created for an archive
+/// that would be refused part of the way through.
+fn read_archive(file: &mut fs::File) -> Result<Vec<Archived>> {
+    let word = |bytes: &[u8], at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
+    let long = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let length = file.metadata()?.len();
+    // The end record is the last thing in the file, followed at most by a 64 KiB comment.
+    let mut tail = vec![0; length.min(22 + u64::from(u16::MAX)) as usize];
+    file.seek(SeekFrom::Start(length - tail.len() as u64))?;
+    file.read_exact(&mut tail)?;
+    let end = tail
+        .windows(22)
+        .rposition(|window| window.starts_with(b"PK\x05\x06"))
+        .map(|at| &tail[at..at + 22])
+        .ok_or_else(unreadable_archive)?;
+    let (count, size, start) = (word(end, 10), u64::from(long(end, 12)), u64::from(long(end, 16)));
+    // Values of all ones mean ZIP64, which this app never writes.
+    if count == u16::MAX || start == u64::from(u32::MAX) || start + size > length || size > 1 << 26 {
+        return Err(unreadable_archive());
+    }
+    let mut directory = vec![0; size as usize];
+    file.seek(SeekFrom::Start(start))?;
+    file.read_exact(&mut directory)?;
+
+    let mut entries = Vec::with_capacity(usize::from(count));
+    let (mut at, mut total) = (0, 0u64);
+    for _ in 0..count {
+        let header = directory.get(at..at + 46).ok_or_else(unreadable_archive)?;
+        if !header.starts_with(b"PK\x01\x02") {
+            return Err(unreadable_archive());
+        }
+        let name_end = at + 46 + usize::from(word(header, 28));
+        let name = directory
+            .get(at + 46..name_end)
+            .and_then(|name| std::str::from_utf8(name).ok())
+            .ok_or_else(unreadable_archive)?;
+        at = name_end + usize::from(word(header, 30)) + usize::from(word(header, 32));
+        if word(header, 8) & 1 != 0 || word(header, 10) != 0 {
+            return Err(Error::new(
+                "format",
+                "这个 ZIP 经过压缩或加密，Nolora 只能恢复自己写出的备份，请改用系统的解压工具",
+            ));
+        }
+        let (size, offset) = (u64::from(long(header, 20)), u64::from(long(header, 42)));
+        total += size;
+        if size != u64::from(long(header, 24)) || offset + 30 + size > start || total > length {
+            return Err(unreadable_archive());
+        }
+        // The app's own record of preferences belongs to the old library, not to its files.
+        if name.starts_with(".nolora-meta/") {
+            continue;
+        }
+        let path = name.strip_suffix('/').unwrap_or(name);
+        // Unix mode bits in the high half of the attributes: a symbolic link.
+        let link = (long(header, 38) >> 16) & 0o170000 == 0o120000;
+        if link || files::validate_path(path).is_err() {
+            return Err(Error::new(
+                "path",
+                format!("备份里的「{name}」不是笔记库内的普通文件，已拒绝恢复"),
+            ));
+        }
+        entries.push(Archived {
+            path: path.to_owned(),
+            directory: name.ends_with('/'),
+            offset,
+            size,
+            crc: long(header, 16),
+            stamp: (word(header, 12), word(header, 14)),
+        });
+    }
+    Ok(entries)
+}
+
+#[cfg(unix)]
+fn dos_time((time, date): (u16, u16)) -> Option<std::time::SystemTime> {
+    // SAFETY: `tm` is plain data, and `mktime` reads and normalizes only that buffer.
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    tm.tm_year = i32::from(date >> 9) + 80;
+    tm.tm_mon = i32::from((date >> 5) & 15) - 1;
+    tm.tm_mday = i32::from(date & 31);
+    tm.tm_hour = i32::from(time >> 11);
+    tm.tm_min = i32::from((time >> 5) & 63);
+    tm.tm_sec = i32::from(time & 31) * 2;
+    tm.tm_isdst = -1;
+    let seconds = unsafe { libc::mktime(&mut tm) };
+    (seconds > 0).then(|| UNIX_EPOCH + std::time::Duration::from_secs(seconds as u64))
+}
+
+#[cfg(not(unix))]
+fn dos_time(_: (u16, u16)) -> Option<std::time::SystemTime> {
+    None
+}
+
+fn extract(file: &mut fs::File, entries: &[Archived], folder: &Path) -> Result<u64> {
+    let damaged = || Error::new("format", "备份文件已损坏，未恢复");
+    // Every path is resolved beneath this handle and nothing existing is ever opened.
+    let root = files::root_handle(folder)?;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    let mut buffer = vec![0u8; 128 * 1024];
+    let mut restored = 0;
+    for entry in entries {
+        if entry.directory {
+            root.create_dir_all(&entry.path)?;
+            continue;
+        }
+        let parent = files::parent_path(&entry.path);
+        if !parent.is_empty() {
+            root.create_dir_all(parent)?;
+        }
+        let mut header = [0u8; 30];
+        file.seek(SeekFrom::Start(entry.offset))?;
+        file.read_exact(&mut header)?;
+        if !header.starts_with(b"PK\x03\x04") {
+            return Err(damaged());
+        }
+        let name = i64::from(u16::from_le_bytes([header[26], header[27]]));
+        let extra = i64::from(u16::from_le_bytes([header[28], header[29]]));
+        file.seek(SeekFrom::Current(name + extra))?;
+        let mut out = files::dir_at(&root, parent)?.open_with(files::basename(&entry.path), &options)?;
+        let (mut left, mut crc) = (entry.size, 0xFFFF_FFFFu32);
+        while left > 0 {
+            let wanted = left.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..wanted]).map_err(|_| damaged())?;
+            crc = crc32_update(crc, &buffer[..wanted]);
+            out.write_all(&buffer[..wanted])?;
+            left -= wanted as u64;
+        }
+        if !crc != entry.crc {
+            return Err(damaged());
+        }
+        if let Some(time) = dos_time(entry.stamp) {
+            let _ = out.into_std().set_modified(time);
+        }
+        restored += 1;
+    }
+    Ok(restored)
+}
+
+/// Unpacks a backup into a new folder beside it, named after the archive. Nothing that
+/// already exists is written to, and a failed restore leaves no folder behind.
+pub fn restore_zip(archive: &Path) -> Result<Restored> {
+    let mut file = fs::File::open(archive)?;
+    let entries = read_archive(&mut file)?;
+    let parent = archive
+        .parent()
+        .ok_or_else(|| Error::new("path", "备份文件路径无效"))?;
+    let stem = archive
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("Nolora 备份");
+    let mut folder = parent.join(stem);
+    let mut serial = 1;
+    loop {
+        match fs::create_dir(&folder) {
+            Ok(()) => break,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && serial < 1000 => {
+                serial += 1;
+                folder = parent.join(format!("{stem} {serial}"));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    match extract(&mut file, &entries, &folder) {
+        Ok(files) => Ok(Restored {
+            path: folder.to_string_lossy().into_owned(),
+            files,
+        }),
+        Err(error) => {
+            let _ = fs::remove_dir_all(&folder);
+            Err(error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    fn marked(text: &str, names: &[&str]) -> Vec<String> {
+        let names: HashSet<String> = names.iter().map(|name| image_key(name)).collect();
+        let mut found = HashSet::new();
+        mark_references(&image_key(text), &names, &mut found);
+        if text.contains('%') {
+            let decoded = percent_decode_str(text).decode_utf8_lossy();
+            mark_references(&image_key(&decoded), &names, &mut found);
+        }
+        let mut found: Vec<String> = found.into_iter().collect();
+        found.sort();
+        found
+    }
+
+    #[test]
+    fn finds_image_references_however_they_are_written() {
+        let names = ["截图 1.png", "a.png", "Photo.JPG", "20260101120000-ab12.webp", "unused.png"];
+        assert_eq!(marked("![x](assets/截图%201.png)", &names), ["截图 1.png"]);
+        assert_eq!(marked("![x](<../assets/截图 1.png>)", &names), ["截图 1.png"]);
+        assert_eq!(
+            marked("![x](assets/%E6%88%AA%E5%9B%BE%201.png)", &names),
+            ["截图 1.png"]
+        );
+        assert_eq!(marked("<img src=\"assets/a.png\" width=3>", &names), ["a.png"]);
+        assert_eq!(marked("see photo.jpg here", &names), ["photo.jpg"]);
+        assert_eq!(
+            marked("{\"image\":\"../assets/20260101120000-ab12.webp\"}", &names),
+            ["20260101120000-ab12.webp"]
+        );
+        // Decomposed characters (macOS file names) match composed ones.
+        assert_eq!(marked("![](assets/cafe\u{301}.png)", &["café.png"]), ["café.png"]);
+        assert!(marked("a.pngx and banana.png and a.pn", &names).is_empty());
+        assert!(marked("no images here.", &names).is_empty());
+    }
+
+    #[test]
+    fn scans_cleans_and_backs_up_a_real_vault() {
+        let run = tempfile::tempdir().unwrap();
+        let root_path = fs::canonicalize(run.path()).unwrap().join("vault");
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        fs::create_dir_all(root_path.join("assets")).unwrap();
+        fs::create_dir_all(root_path.join("子目录")).unwrap();
+        fs::create_dir_all(root_path.join(".obsidian")).unwrap();
+        for name in ["截图 1.png", "used.png", "orphan.png", "keep-me.png"] {
+            fs::write(root_path.join("assets").join(name), png).unwrap();
+        }
+        // Written by another editor: only the space is percent-encoded.
+        fs::write(root_path.join("笔记.md"), "# 标题\n\n![图](assets/截图%201.png)\n").unwrap();
+        fs::write(root_path.join("子目录/内页.md"), "<img src=\"../assets/used.png\">\n").unwrap();
+        fs::write(root_path.join(".obsidian/app.json"), "{}").unwrap();
+        fs::write(root_path.join(".DS_Store"), "x").unwrap();
+        fs::write(root_path.join(".hidden.md"), "![](assets/orphan.png)").unwrap();
+        fs::write(root_path.join("big.bin"), vec![9u8; 300_000]).unwrap();
+        fs::write(root_path.join("旧备份.zip"), "previous archive").unwrap();
+        #[cfg(unix)]
+        {
+            let outside = run.path().join("outside");
+            fs::create_dir_all(&outside).unwrap();
+            fs::write(outside.join("secret.md"), "outside the vault").unwrap();
+            std::os::unix::fs::symlink(&outside, root_path.join("外链")).unwrap();
+        }
+
+        let root = files::root_handle(&root_path).unwrap();
+        let identity = files::directory_identity(&root, &root_path).unwrap();
+        let (vault, _updates) = Vault::new(
+            root_path.clone(),
+            root,
+            identity,
+            uuid::Uuid::new_v4(),
+            &run.path().join("data"),
+            &run.path().join("cache"),
+        )
+        .unwrap();
+
+        let stats = collect_stats(&vault).unwrap();
+        assert_eq!((stats.notes, stats.folders, stats.images), (2, 2, 4));
+        assert_eq!(stats.orphan_images, 2);
+        assert_eq!(
+            list_orphan_images(&vault).unwrap(),
+            ["assets/keep-me.png", "assets/orphan.png"]
+        );
+
+        // A previously offered candidate may have been added to a recoverable draft meanwhile.
+        let draft = documents::Snapshot {
+            path: "笔记.md".into(),
+            draft_id: uuid::Uuid::new_v4(),
+            edit_seq: 1,
+            base_revision: Some(files::hash(&fs::read(root_path.join("笔记.md")).unwrap())),
+            format: Default::default(),
+            text: "![](assets/keep%2Dme.png)".into(),
+        };
+        vault
+            .documents
+            .lock()
+            .unwrap()
+            .checkpoint(&vault.root, draft)
+            .unwrap();
+        assert_eq!(list_orphan_images(&vault).unwrap(), ["assets/orphan.png"]);
+        assert_eq!(collect_stats(&vault).unwrap().orphan_images, 1);
+        assert_eq!(
+            clean_orphan_images(&vault, &["assets/keep-me.png".into()]).unwrap(),
+            0
+        );
+        assert!(root_path.join("assets/keep-me.png").is_file());
+
+        let damaged = run
+            .path()
+            .join("data/libraries")
+            .join(vault.id.to_string())
+            .join("drafts")
+            .join(format!("{}.json", uuid::Uuid::new_v4()));
+        // A damaged draft record is set aside instead of blocking every listing, and whatever
+        // its raw text mentions stays protected.
+        fs::write(&damaged, "{\"text\":\"![](assets/orphan.png)").unwrap();
+        assert!(list_orphan_images(&vault).unwrap().is_empty());
+        let aside = damaged.with_extension("json.corrupt");
+        assert!(!damaged.exists() && aside.is_file());
+        assert_eq!(vault.documents.lock().unwrap().drafts().unwrap().len(), 1);
+        assert_eq!(
+            clean_orphan_images(&vault, &["assets/orphan.png".into()]).unwrap(),
+            0
+        );
+        assert!(root_path.join("assets/orphan.png").is_file());
+        fs::remove_file(aside).unwrap();
+        assert_eq!(list_orphan_images(&vault).unwrap(), ["assets/orphan.png"]);
+
+        // A note that cannot be read may reference anything: cleanup refuses to guess.
+        fs::write(root_path.join("坏.md"), [0xffu8, 0xfe, 0x00]).unwrap();
+        assert_eq!(list_orphan_images(&vault).unwrap_err().code, "unreadable");
+        assert_eq!(
+            clean_orphan_images(&vault, &["assets/orphan.png".to_owned()])
+                .unwrap_err()
+                .code,
+            "unreadable"
+        );
+        assert!(root_path.join("assets/orphan.png").exists());
+
+        // The destination sits inside the vault and replaces an older archive.
+        let dest = root_path.join("旧备份.zip");
+        let backup = write_zip_backup(&vault, &dest).unwrap();
+        let mut skipped = backup.skipped_paths.clone();
+        skipped.sort();
+        let mut expected = vec![".hidden.md".to_owned(), ".obsidian/".to_owned()];
+        if cfg!(unix) {
+            expected.push("外链".to_owned());
+        }
+        assert_eq!(skipped, expected);
+        assert_eq!(backup.skipped as usize, expected.len());
+        // 3 notes, 4 images and big.bin, plus the preferences entry; not the archive itself.
+        assert_eq!(backup.files, 9);
+
+        let zip = fs::read(&dest).unwrap();
+        assert_eq!(backup.bytes, zip.len() as u64);
+        let eocd = &zip[zip.len() - 22..];
+        assert_eq!(u16::from_le_bytes([eocd[10], eocd[11]]), 9);
+        let mut at = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as usize;
+        let mut names = Vec::new();
+        for _ in 0..9 {
+            assert_eq!(&zip[at..at + 4], b"PK\x01\x02");
+            let date = u16::from_le_bytes([zip[at + 14], zip[at + 15]]);
+            assert!(date >> 9 >= 2026 - 1980, "entries carry real modification dates");
+            let crc = u32::from_le_bytes(zip[at + 16..at + 20].try_into().unwrap());
+            let size = u32::from_le_bytes(zip[at + 20..at + 24].try_into().unwrap()) as usize;
+            let name_len = u16::from_le_bytes([zip[at + 28], zip[at + 29]]) as usize;
+            let offset = u32::from_le_bytes(zip[at + 42..at + 46].try_into().unwrap()) as usize;
+            let name = std::str::from_utf8(&zip[at + 46..at + 46 + name_len]).unwrap().to_owned();
+            // The local header repeats the name, and the stored bytes match the checksum.
+            let local_name = u16::from_le_bytes([zip[offset + 26], zip[offset + 27]]) as usize;
+            let data = &zip[offset + 30 + local_name..offset + 30 + local_name + size];
+            assert_eq!(!crc32_update(0xFFFF_FFFF, data), crc, "{name}");
+            if name == "big.bin" {
+                assert_eq!(size, 300_000);
+            }
+            names.push(name);
+            at += 46 + name_len;
+        }
+        assert!(names.contains(&"assets/截图 1.png".to_owned()));
+        assert!(names.contains(&"子目录/内页.md".to_owned()));
+        assert!(!names.iter().any(|name| name.contains("备份") || name.contains("secret") || name.starts_with('.') && !name.starts_with(".nolora-meta/")));
+
+        // Lets an outside tool check the archive too.
+        if let Ok(copy) = std::env::var("NOLORA_TEST_ZIP_OUT") {
+            fs::copy(&dest, copy).unwrap();
+        }
+    }
+
+    #[test]
+    fn dos_stamps_cover_the_format_range() {
+        assert_eq!(dos_datetime((1979, 12, 31, 23, 59, 59)), (0, 0x21));
+        assert_eq!(
+            dos_datetime((2026, 11, 27, 21, 19, 58)),
+            ((21 << 11) | (19 << 5) | 29, ((2026 - 1980) << 9) | (11 << 5) | 27)
+        );
+        assert_eq!(utc_civil(0), (1970, 1, 1, 0, 0, 0));
+        assert_eq!(utc_civil(951_782_400), (2000, 2, 29, 0, 0, 0));
+        assert_eq!(utc_civil(1_795_814_398), (2026, 11, 27, 21, 19, 58));
+    }
+
+    #[test]
+    fn streams_entries_into_a_valid_archive() {
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        let big = vec![7u8; 300_000];
+        zip.add("笔记/a.md", "hello".as_bytes(), (1, 2)).unwrap();
+        zip.add("assets/big.bin", big.as_slice(), (3, 4)).unwrap();
+        zip.add("empty.md", "".as_bytes(), (0, 0x21)).unwrap();
+        let (total, out) = zip.finish().unwrap();
+        let bytes = out.into_inner();
+        assert_eq!(total, bytes.len() as u64);
+
+        // End of central directory: three entries, and the directory sits where it says.
+        let eocd = &bytes[bytes.len() - 22..];
+        assert_eq!(&eocd[..4], b"PK\x05\x06");
+        assert_eq!(u16::from_le_bytes([eocd[10], eocd[11]]), 3);
+        let cd_offset = u32::from_le_bytes(eocd[16..20].try_into().unwrap()) as usize;
+        assert_eq!(&bytes[cd_offset..cd_offset + 4], b"PK\x01\x02");
+
+        // First local header carries the patched checksum and size of "hello".
+        assert_eq!(&bytes[..4], b"PK\x03\x04");
+        assert_eq!(u32::from_le_bytes(bytes[14..18].try_into().unwrap()), 0x3610_A686);
+        assert_eq!(u32::from_le_bytes(bytes[18..22].try_into().unwrap()), 5);
+        let name_len = u16::from_le_bytes([bytes[26], bytes[27]]) as usize;
+        assert_eq!(&bytes[30..30 + name_len], "笔记/a.md".as_bytes());
+        assert_eq!(&bytes[30 + name_len..35 + name_len], b"hello");
+
+        // Second entry starts right after the first and holds the streamed payload.
+        let second = 35 + name_len;
+        assert_eq!(&bytes[second..second + 4], b"PK\x03\x04");
+        assert_eq!(
+            u32::from_le_bytes(bytes[second + 18..second + 22].try_into().unwrap()),
+            300_000
+        );
+        assert_eq!(!crc32_update(0xFFFF_FFFF, b"123456789"), 0xCBF4_3926);
+    }
+
+    #[test]
+    fn gbk_notes_keep_their_referenced_images() {
+        let run = tempfile::tempdir().unwrap();
+        let root_path = fs::canonicalize(run.path()).unwrap().join("vault");
+        let png = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        fs::create_dir_all(root_path.join("assets")).unwrap();
+        fs::write(root_path.join("assets/gbk-used.png"), png).unwrap();
+        fs::write(root_path.join("assets/gbk-orphan.png"), png).unwrap();
+
+        // GBK bytes for "# 中文笔记\n\n![](assets/gbk-used.png)\n"
+        let mut gbk = vec![b'#', b' ', 0xd6, 0xd0, 0xce, 0xc4, 0xb1, 0xca, 0xbc, 0xc7];
+        gbk.extend_from_slice(b"\n\n![](assets/gbk-used.png)\n");
+        assert!(documents::decode(&gbk).is_err());
+        fs::write(root_path.join("旧笔记.md"), gbk).unwrap();
+
+        let root = files::root_handle(&root_path).unwrap();
+        let identity = files::directory_identity(&root, &root_path).unwrap();
+        let (vault, _updates) = Vault::new(
+            root_path.clone(),
+            root,
+            identity,
+            uuid::Uuid::new_v4(),
+            &run.path().join("data"),
+            &run.path().join("cache"),
+        )
+        .unwrap();
+
+        let stats = collect_stats(&vault).unwrap();
+        assert_eq!(stats.notes, 1);
+        assert_eq!(stats.images, 2);
+        assert_eq!(stats.orphan_images, 1);
+        assert_eq!(list_orphan_images(&vault).unwrap(), ["assets/gbk-orphan.png"]);
+
+        // Truly binary `.md` content still blocks cleanup rather than guessing.
+        fs::write(root_path.join("坏.md"), [0xffu8, 0xfe, 0x00]).unwrap();
+        assert_eq!(list_orphan_images(&vault).unwrap_err().code, "unreadable");
+    }
 }

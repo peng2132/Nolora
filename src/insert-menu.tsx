@@ -3,7 +3,7 @@ import type { EditorView } from '@codemirror/view';
 import * as Popover from '@radix-ui/react-popover';
 import * as Toolbar from '@radix-ui/react-toolbar';
 import { Plus, Search } from 'lucide-react';
-import { commandMatches, insertAtCursor, insertCommands, type InsertCommand } from './slash-menu';
+import { insertAtCursor, insertCommands, opensWorkspace, rankCommands, type InsertCommand } from './slash-menu';
 import { IconButton } from './ui';
 
 export function InsertMenu({ view, disabled, notify }: {
@@ -18,7 +18,9 @@ export function InsertMenu({ view, disabled, notify }: {
   const list = useRef<HTMLDivElement>(null);
   const enteringWorkspace = useRef(false);
   const id = useId();
-  const options = insertCommands.filter(command => commandMatches(command, query));
+  // Ranked by how well they match once something is typed; group headings only make sense in menu order.
+  const options = rankCommands(insertCommands, query);
+  const grouped = !query.trim();
 
   function choose(command: InsertCommand) {
     const editor = view();
@@ -26,7 +28,7 @@ export function InsertMenu({ view, disabled, notify }: {
       notify('把光标放到正文里再插入');
       return;
     }
-    enteringWorkspace.current = !!command.block;
+    enteringWorkspace.current = opensWorkspace(command);
     setOpen(false);
   }
 
@@ -71,11 +73,14 @@ export function InsertMenu({ view, disabled, notify }: {
         </label>
         <div id={id} className="insert-menu-options" role="listbox" aria-label="插入项" ref={list}>
           {options.map((command, i) => <Fragment key={command.detail}>
-            {command.section !== options[i-1]?.section && <div className="insert-menu-group" role="presentation">{command.section.name}</div>}
+            {grouped && command.section !== options[i-1]?.section && <div className="insert-menu-group" role="presentation">{command.section.name}</div>}
             <div role="option" id={id+'-'+i} aria-selected={selected === i}
               onMouseDown={event => event.preventDefault()} onPointerEnter={() => setSelected(i)} onClick={() => choose(command)}>
               <span className="slash-icon" aria-hidden="true" dangerouslySetInnerHTML={{ __html: command.icon }} />
-              <span>{command.label}</span><kbd>{command.detail}</kbd>
+              <span className="slash-item-text">
+                <span>{command.label}</span>
+                {command.subtitle && <span className="slash-item-sub">{command.subtitle}</span>}
+              </span><kbd>{command.detail}</kbd>
             </div>
           </Fragment>)}
           {!options.length && <p className="insert-menu-empty">没有匹配的插入项</p>}

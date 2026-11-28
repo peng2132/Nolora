@@ -3,16 +3,18 @@ import { ArrowUpRight, FileText, LocateFixed, Network, Search, SlidersHorizontal
 import { desktop, modifier } from './desktop';
 import { usePresence, useSlidingIndicator } from './motion';
 import { RelationCanvas } from './relation-canvas';
+import { relationJobs } from './relation-jobs';
 import { initialPositions, neighborLists, relationDefaults, relationPlot, sameRelations, type RelationPlot } from './relation-model';
-import LayoutWorker from './relation-layout.worker?worker&inline';
 import { StarCanvas, type LinkBurst, type StarCanvasHandle } from './star-canvas';
-import { addedLinks, starMap } from './star-map';
+import { addedLinks, starMap, type StarMap } from './star-map';
 import { fileName, folderName, problem, type Note, type Relations } from './types';
 import { IconButton, Menu, MenuContent, MenuItem } from './ui';
 import './relations.css';
 
 const viewPreference = 'nolora.relations.view';
 const searchKey = (text: string) => text.trim().normalize('NFC').toLowerCase();
+/** Skies up to this size are laid out in place (a few ms); larger ones go to the worker. */
+const inlineStars = 1200;
 export type RelationHistory = { session: string; data: Relations };
 
 export function RelationWorkspace({ session, catalog, indexing, history, center, activePath, inert, onCenter, onExit, onOpen }: {
@@ -32,6 +34,11 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
   const [selectedPath, setSelectedPath] = useState<string | null>(center);
   const [locate, setLocate] = useState<{ path: string } | null>(null);
   const [layout, setLayout] = useState<{ plot: RelationPlot; positions: Float32Array; engine: 'worker' | 'fallback' } | null>(null);
+  const [stars, setStars] = useState<{ plot: RelationPlot; map: StarMap } | null>(null);
+  const jobs = useRef<ReturnType<typeof relationJobs> | null>(null);
+  const loaded = useRef(false);
+  const retained = useRef({ layout, stars });
+  retained.current = { layout, stars };
   const [query, setQuery] = useState('');
   const [searchFocused, setSearchFocused] = useState(false);
   const [searchIndex, setSearchIndex] = useState(0);
@@ -40,55 +47,74 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
   const scopeRef = useRef<HTMLDivElement>(null);
   const scopeIndicator = useSlidingIndicator(scopeRef, 'button[aria-pressed="true"]', [center !== null]);
 
+  useEffect(() => () => { jobs.current?.dispose(); jobs.current = null; }, []);
+
   useEffect(() => {
     if (indexing) return;
     let valid = true;
-    setError('');
-    void desktop.relations(session).then(next => {
-      if (!valid) return;
-      const previous = history.current?.session === session ? history.current.data : null;
-      if (!sameRelations(previous, next)) {
-        const links = addedLinks(previous, next).slice(0, 6);
-        if (links.length) setFresh({ at: performance.now(), links });
-        history.current = { session, data: next };
-      }
-      setData(current => sameRelations(current, next) ? current : next);
-    }).catch(reason => { if (valid) setError(problem(reason).message); });
-    return () => { valid = false; };
+    // The catalog is replaced after every save and window focus: collapse a burst into one round trip.
+    const timer = window.setTimeout(() => {
+      setError('');
+      void desktop.relations(session).then(next => {
+        if (!valid) return;
+        loaded.current = true;
+        const previous = history.current?.session === session ? history.current.data : null;
+        if (!sameRelations(previous, next)) {
+          const links = addedLinks(previous, next).slice(0, 6);
+          if (links.length) setFresh({ at: performance.now(), links });
+          history.current = { session, data: next };
+        }
+        setData(current => sameRelations(current, next) ? current : next);
+      }).catch(reason => { if (valid) setError(problem(reason).message); });
+    }, loaded.current ? 600 : 0);
+    return () => { valid = false; window.clearTimeout(timer); };
   }, [session, catalog, indexing, retry, history]);
 
   const neighbors = useMemo(() => data && neighborLists(data), [data]);
   const plot = useMemo(() => data && neighbors && relationPlot(data, neighbors, center, depth, isolated),
     [data, neighbors, center, depth, isolated]);
 
+  // Both layouts run on one worker. A result is kept with its plot, so switching views and back reuses it.
+  // A layout that is no longer wanted is cancelled, so the one for the scope now on screen does not queue behind it.
   useEffect(() => {
-    if (space || !plot?.nodes.length) return;
-    let worker: Worker | undefined;
-    let active = true;
-    function fallback() {
-      if (active && plot) setLayout({ plot, positions: initialPositions(plot.nodes.length), engine: 'fallback' });
-    }
-    try {
-      worker = new LayoutWorker();
-      worker.onmessage = (event: MessageEvent<Float32Array>) => {
-        if (active) setLayout({ plot, positions: event.data, engine: 'worker' });
-        worker?.terminate();
-      };
-      worker.onerror = () => { worker?.terminate(); fallback(); };
-      worker.postMessage(plot.layout);
-    } catch {
-      worker?.terminate();
-      fallback();
-    }
-    return () => { active = false; worker?.terminate(); };
+    if (space || !plot?.nodes.length || retained.current.layout?.plot === plot) return;
+    const stale = new AbortController();
+    const apply = (positions: Float32Array, engine: 'worker' | 'fallback') => { if (!stale.signal.aborted) setLayout({ plot, positions, engine }); };
+    (jobs.current ??= relationJobs()).run<Float32Array>({ kind: 'layout', layout: plot.layout }, stale.signal)
+      .then(positions => apply(positions, 'worker'), () => apply(initialPositions(plot.nodes.length), 'fallback'));
+    return () => stale.abort();
   }, [plot, space]);
 
+  const inlineMap = useMemo(() => space && plot?.nodes.length && plot.nodes.length <= inlineStars ? starMap(plot) : null, [plot, space]);
+  useEffect(() => {
+    if (!space || !plot || plot.nodes.length <= inlineStars) {
+      if (plot && plot.nodes.length <= inlineStars && retained.current.stars) setStars(null);
+      return;
+    }
+    if (retained.current.stars?.plot === plot) return;
+    const stale = new AbortController();
+    const apply = (map: StarMap) => { if (!stale.signal.aborted) setStars({ plot, map }); };
+    (jobs.current ??= relationJobs()).run<StarMap>({ kind: 'stars',
+      plot: { nodes: plot.nodes.map(({ path }) => ({ path })), connected: plot.connected, incoming: plot.incoming } }, stale.signal)
+      .then(apply, () => { if (!stale.signal.aborted) apply(starMap(plot)); });
+    return () => stale.abort();
+  }, [plot, space]);
+
+  // While a new layout is on its way, the previous one for the same scope stays on screen instead of a blank stage.
+  const sameScope = (shown: RelationPlot) => (shown.nodes[shown.layout.center]?.path ?? null) === center;
+  const current = <T extends { plot: RelationPlot }>(kept: T | null) => kept && (kept.plot === plot || sameScope(kept.plot)) ? kept : null;
+  const starView = !space || !plot?.nodes.length ? null : inlineMap ? { plot, map: inlineMap } : current(stars);
+  const classic = space || !plot?.nodes.length ? null : current(layout);
+  const map = starView?.map ?? null;
+  const starPlot = starView?.plot;
+  // Everything addressed by node index below reads the plot that is actually on screen.
+  const shown = starPlot ?? classic?.plot ?? null;
+
   const matchQuery = searchKey(query);
-  const map = useMemo(() => space && plot?.nodes.length ? starMap(plot) : null, [plot, space]);
   const noteTags = useMemo(() => new Map(catalog.map(note => [note.path, note.tags])), [catalog]);
   const tags = useMemo(() => {
     const result = new Map<string, Set<number>>();
-    if (space && plot) for (const [index, note] of plot.nodes.entries()) {
+    if (starPlot) for (const [index, note] of starPlot.nodes.entries()) {
       for (const value of noteTags.get(note.path) ?? []) {
         const members = result.get(value);
         if (members) members.add(index);
@@ -96,15 +122,15 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
       }
     }
     return result;
-  }, [space, plot, noteTags]);
+  }, [starPlot, noteTags]);
   const tagNames = useMemo(() => [...tags.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN')), [tags]);
   const tagged = tag === null ? undefined : tags.get(tag);
   const matches = useMemo(() => {
-    if (!plot || !matchQuery) return [];
+    if (!shown || !matchQuery) return [];
     const matches = [];
     const onlyTag = space && matchQuery.startsWith('#');
     const tagQuery = onlyTag ? matchQuery.slice(1).trim() : matchQuery;
-    for (const note of plot.nodes) {
+    for (const note of shown.nodes) {
       const titleMatches = !onlyTag && note.search.includes(matchQuery);
       const tagMatches = space && !!tagQuery && noteTags.get(note.path)?.some(value => searchKey(value).includes(tagQuery));
       if (!titleMatches && !tagMatches) continue;
@@ -112,22 +138,21 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
       if (matches.length === 8) break;
     }
     return matches;
-  }, [plot, matchQuery, noteTags, space]);
-  const classic = !space && layout && layout.plot === plot ? layout : null;
-  const ready = !!(map || classic);
-  const selected = plot?.nodes.findIndex(note => note.path === selectedPath) ?? -1;
-  const note = selected >= 0 ? plot?.nodes[selected] : undefined;
-  const selectionPresence = usePresence(!!(ready && plot && note), 140);
+  }, [shown, matchQuery, noteTags, space]);
+  const ready = !!shown;
+  const selected = shown?.nodes.findIndex(note => note.path === selectedPath) ?? -1;
+  const note = selected >= 0 ? shown?.nodes[selected] : undefined;
+  const selectionPresence = usePresence(!!(shown && note), 140);
   const lastSelection = useRef<{ title: string; path: string; connections: number } | null>(null);
-  if (ready && plot && note && selected >= 0) {
-    lastSelection.current = { title: note.title, path: note.path, connections: plot.connected[selected].size };
+  if (shown && note && selected >= 0) {
+    lastSelection.current = { title: note.title, path: note.path, connections: shown.connected[selected].size };
   }
-  const activeSelection = plot && note && selected >= 0
-    ? { title: note.title, path: note.path, connections: plot.connected[selected].size }
+  const activeSelection = shown && note && selected >= 0
+    ? { title: note.title, path: note.path, connections: shown.connected[selected].size }
     : lastSelection.current;
   const localPath = center ?? (space ? note?.path : undefined) ?? activePath ?? null;
   const searchOpen = searchFocused && !!matchQuery;
-  const sparse = !!plot && center === null && plot.nodes.length < 60 && plot.edges.length < Math.max(3, plot.nodes.length * .6);
+  const sparse = !!shown && center === null && shown.nodes.length < 60 && shown.edges.length < Math.max(3, shown.nodes.length * .6);
   const activeMatch = searchOpen ? matches[Math.min(searchIndex, matches.length - 1)] : undefined;
   const preview = activeMatch ? map?.ids.get(activeMatch.path) ?? -1 : -1;
 
@@ -169,7 +194,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
   }
 
   function selectNode(index: number) {
-    setSelectedPath(plot?.nodes[index]?.path ?? null);
+    setSelectedPath(shown?.nodes[index]?.path ?? null);
     setLocate(null);
   }
 
@@ -198,8 +223,8 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
       </div>
     </header>
     <div className="relation-stage" data-layout-engine={map ? 'stars' : classic?.engine}>
-      {plot && map && <StarCanvas ref={starCanvas} plot={plot} map={map} depth={depth} locate={locate} preview={preview} fresh={fresh} tagged={tagged}
-        noteTags={noteTags} arrows={arrows} onSelect={selectNode} onOpen={index => onOpen(plot.nodes[index].path)} />}
+      {starView && <StarCanvas ref={starCanvas} plot={starView.plot} map={starView.map} depth={depth} locate={locate} preview={preview} fresh={fresh} tagged={tagged}
+        noteTags={noteTags} arrows={arrows} onSelect={selectNode} onOpen={index => onOpen(starView.plot.nodes[index].path)} />}
       {classic && <RelationCanvas plot={classic.plot} positions={classic.positions} selected={selected} locate={locate}
         arrows={arrows} onSelect={selectNode} onOpen={index => onOpen(classic.plot.nodes[index].path)} />}
       <div className="relation-tools">
@@ -209,7 +234,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
           <label className="relation-search-field">
             <Search size={16} />
             <input ref={searchField} aria-label={searchLabel} type="text" value={query} placeholder={searchLabel}
-              disabled={!plot?.nodes.length} role="combobox" aria-autocomplete="list" aria-expanded={searchOpen}
+              disabled={!shown?.nodes.length} role="combobox" aria-autocomplete="list" aria-expanded={searchOpen}
               aria-controls={searchOpen ? 'relation-results' : undefined}
               aria-activedescendant={searchOpen && matches.length ? 'relation-result-' + Math.min(searchIndex, matches.length - 1) : undefined}
               onFocus={() => setSearchFocused(true)} onChange={event => { setQuery(event.target.value); setSearchIndex(0); setSearchFocused(true); }}
@@ -270,7 +295,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
           : !data.nodes.length ? '笔记库还没有笔记'
           : center !== null ? '找不到选中的笔记' : '笔记之间还没有链接'}
       </div>}
-      {selectionPresence.mounted && activeSelection && <div className="relation-selection"
+      {selectionPresence.mounted && activeSelection && <div className="relation-selection" aria-live="polite"
         data-state={selectionPresence.state} inert={selectionPresence.state === 'closed'}>
         <span className="relation-note-icon"><FileText size={17} /></span>
         <div className="relation-note-text">
@@ -280,10 +305,14 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
         {center !== activeSelection.path && <IconButton label="查看这篇笔记的局部图谱" onClick={() => selectScope(activeSelection.path)}><LocateFixed /></IconButton>}
         <IconButton label="打开笔记" onClick={() => onOpen(activeSelection.path)}><ArrowUpRight /></IconButton>
       </div>}
-      {ready && plot && !note && <div className="relation-count">
-        <span>{plot.nodes.length.toLocaleString('zh-CN')} 篇笔记 <span>·</span> {plot.edges.length.toLocaleString('zh-CN')} 条链接</span>
-        {sparse && <p>{plot.edges.length ? '继续用 ' : '在笔记里写 '}<code>[[笔记名]]</code>
-          {plot.edges.length ? ' 链接笔记，星座会慢慢长出来' : ' 链接另一篇笔记，星星之间就会连成星座'}</p>}
+      {shown && !note && <div className="relation-count">
+        <span>{shown.nodes.length.toLocaleString('zh-CN')} 篇笔记 <span>·</span> {shown.edges.length.toLocaleString('zh-CN')} 条链接</span>
+        {sparse && <p>{shown.edges.length ? '继续用 ' : '在笔记里写 '}<code>[[笔记名]]</code>
+          {shown.edges.length ? ' 链接笔记，星座会慢慢长出来' : ' 链接另一篇笔记，星星之间就会连成星座'}</p>}
+      </div>}
+      {ready && error && <div className="relation-notice" role="status">
+        <span>图谱未能更新：{error}</span>
+        <button type="button" onClick={() => setRetry(value => value + 1)}>重试</button>
       </div>}
     </div>
   </section>;

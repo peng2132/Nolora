@@ -1,32 +1,53 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { openSearchPanel } from '@codemirror/search';
 import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import * as Toolbar from '@radix-ui/react-toolbar';
 import {
-  ArrowLeft, BookOpen, ChevronRight, CircleAlert, CircleCheck, Download, FileCode, FilePlus2,
-  FileText, FolderOpen, Image, ImagePlus, ListTree, LoaderCircle, Maximize2, Minimize2, MoreHorizontal, Network,
+  ArrowLeft, BookOpen, ChevronLeft, ChevronRight, CircleAlert, History, CircleCheck, Download, FileCode, FilePlus2,
+  FileText, Folder, FolderOpen, Globe, Hash, Image, ImagePlus, ListTree, LoaderCircle, Maximize2, Minimize2, MoreHorizontal, Network,
   PanelTopClose, PanelTopOpen, PencilLine, Printer, Redo2, Search, Undo2, X,
   Bold, Italic, Heading2, List, ListChecks, Quote, Code, Link2, Copy, RotateCcw,
 } from 'lucide-react';
-import { attachmentUrl, clearAttachmentCache } from './attachment';
+import { attachmentUrl, clearAttachmentCache, refreshAttachments } from './attachment';
+import { countWords } from './word-count';
 import { useNoteBuffer } from './buffer';
+import { isPanel, PanelTabs, type PanelKind } from './backlinks-panel';
+import { useAutoBackup } from './backups';
+import { useBulkActions } from './bulk-actions';
+import { noteAt, placeNote, settleCatalog, shapeOf, useScopedNotes } from './catalog';
+import { isFileLink } from './live-markdown';
+import { readHeadings, tagCounts, type CompletionCatalog } from './link-complete';
 import { desktop, mac, modifier, native } from './desktop';
-import { applyMarkdown, Editor, insertImageUploadPlaceholder, resolveImageUploadPlaceholder } from './editor';
+import { applyMarkdown, Editor, finishImageUpload, insertImageUploadPlaceholder, placeOf, restorePlace } from './editor';
 import { exampleSession, exampleWorkspace } from './examples';
 import { InsertMenu } from './insert-menu';
 import { usePresence } from './motion';
-import { NoteList, Sidebar, type FolderAction } from './navigation';
-import { markdownLink, NoteActions, type NoteActionOptions, type NoteTarget } from './note-actions';
+import { useNavHistory, type Place } from './nav-history';
+import { NoteList, Sidebar, type FolderAction, type RowClick } from './navigation';
+import { createUntitled, ensureDailyNote, fillTemplate, readTemplate, templatesIn, untitledText } from './new-note';
+import { NotePanel, showsPanel } from './note-panels';
+import { createBusySignal, markdownLink, NoteActions, type NoteActionOptions, type NoteTarget } from './note-actions';
 import type { NoteExportFormat } from './note-export';
+import { usePaneWidths } from './pane-resize';
+import { useStored } from './persisted';
 import type { RelationHistory } from './relations';
+import { applyEdits, relinkEdits } from './relink';
+import type { Moves } from './relink-notes';
+import { useRelinkOffer } from './relink-offer';
+import { TabStrip } from './tab-strip';
+import { addTagEvent, TagRow } from './tag-row';
+import { useTabs } from './use-tabs';
+import { VersionHistory } from './version-history';
+import { isShellCommand, shortcutCommand, type ShellCommand } from './shell-commands';
 import { useSettings } from './use-settings';
 import { IconButton, Menu, MenuContent, MenuItem, Modal, TooltipProvider } from './ui';
 import {
   baseFormat, emptyCatalog, emptyPreferences, fileName, folderName, joinPath, noteFromText, noteName, problem,
-  type Catalog, type Draft, type Match, type Note, type Preferences, type Scope, type SearchMode,
-  type Snapshot, type Vault, type Workspace,
+  type Catalog, type Draft, type ExportTarget, type Match, type NoteDocument, type Preferences, type Scope,
+  type SearchScope, type Snapshot, type Vault, type Workspace,
 } from './types';
 import './styles.css';
 import './settings.css';
@@ -37,23 +58,28 @@ const SearchDialog = lazy(() => import('./search-dialog').then(module => ({ defa
 const SettingsDialog = lazy(() => import('./settings').then(module => ({ default: module.SettingsDialog })));
 
 const formatGroups = [
-  [['heading', '小标题', Heading2], ['bold', '粗体', Bold], ['italic', '斜体', Italic]],
-  [['list', '列表', List], ['task', '待办', ListChecks], ['quote', '引用', Quote]],
-  [['code', '行内代码', Code], ['link', '链接', Link2]],
+  [['heading', '小标题', Heading2, ''], ['bold', '粗体', Bold, 'B'], ['italic', '斜体', Italic, 'I']],
+  [['list', '列表', List, ''], ['task', '待办', ListChecks, ''], ['quote', '引用', Quote, '']],
+  [['code', '行内代码', Code, ''], ['link', '链接', Link2, '']],
 ] as const;
 const all: Scope = { kind: 'all' };
 const compactNavigation = '(max-width: 1080px)';
 type Form = { kind: 'note' | 'folder' | 'copy'; initial?: string; parent?: string }
   | { kind: 'rename'; initial: string; target: NoteTarget }
   | { kind: 'rename-folder'; initial: string; path: string };
-type Removal = { kind: 'trash'; target: NoteTarget } | { kind: 'trash-folder'; path: string } | { kind: 'discard' };
+type Removal = { kind: 'trash'; target: NoteTarget } | { kind: 'trash-folder'; path: string } | { kind: 'discard' } | { kind: 'overwrite' };
 type View = 'write' | 'source' | 'read';
+/** `travel` is set when going back or forward, which moves along the history instead of adding to it. */
+type OpenOptions = { line?: number; query?: string; draftId?: string; travel?: { index: number; place?: Place } };
 const insideFolder = (path: string | undefined, folder: string) => path?.startsWith(folder + '/') ?? false;
 
-function countWords(text: string) {
-  const prose = text.replace(/^\x60{3}nolora-block\n[\s\S]*?\n\x60{3}(?=\n|$)/gm, '');
-  const words = prose.match(/\p{Script=Han}|[\p{L}\p{N}]+/gu);
-  return words?.length ?? 0;
+type ToastAction = { label: string; run: () => void };
+
+/** A callback whose identity never changes but which always runs the latest closure, so memoised children do not re-render. */
+function useEvent<Args extends unknown[], Result>(handler: (...args: Args) => Result) {
+  const latest = useRef(handler);
+  latest.current = handler;
+  return useCallback((...args: Args) => latest.current(...args), []);
 }
 
 export default function App() {
@@ -72,8 +98,11 @@ export default function App() {
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [focusEditor, setFocusEditor] = useState(false);
-  const [jump, setJump] = useState<{ line: number; query: string; path: string } | null>(null);
-  const [outline, setOutline] = useState(false);
+  const [jump, setJump] = useState<{ line: number; query: string; path: string; column?: number } | null>(null);
+  const [panel, setPanel] = useStored<PanelKind | ''>('nolora.side-panel', '', isPanel);
+  const togglePanel = (kind: PanelKind) => setPanel(value => value === kind ? '' : kind);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const nav = useNavHistory();
   const [focusMode, setFocusMode] = useState(false);
   const [sidebar, setSidebar] = useState(false);
   const [hideSidebar, setHideSidebar] = useState(false);
@@ -88,18 +117,28 @@ export default function App() {
   const [formError, setFormError] = useState('');
   const [formErrorCount, setFormErrorCount] = useState(0);
   const [remove, setRemove] = useState<Removal | null>(null);
+  const [moving, setMoving] = useState<NoteTarget | null>(null);
   const [recover, setRecover] = useState<Draft[] | null>(null);
-  const [backlinks, setBacklinks] = useState(false);
   const [search, setSearch] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
-  const [searchMode, setSearchMode] = useState<SearchMode>('name');
+  const [searchMode, setSearchMode] = useState<SearchScope>('all');
   const [message, setMessage] = useState('');
   const [toastText, setToastText] = useState('');
+  const [toastAction, setToastAction] = useState<ToastAction | null>(null);
   const [busy, setBusy] = useState(false);
+  // The same, for note and folder menus: rows do not re-render when it changes.
+  const [busySignal] = useState(createBusySignal);
+  const notesRef = useRef(catalog.notes);
+  notesRef.current = catalog.notes;
+  const lastScan = useRef(0);
+  // Only operations that save or replace the open note hold the editor; starring a note must not.
+  const [locked, setLocked] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [blocked, setBlocked] = useState<{ text: string; next: () => Promise<void> } | null>(null);
   const currentSession = useRef<string | null>(null);
   const activeOperation = useRef(false);
+  // What the user asked for while another operation was running; done as soon as it finishes.
+  const queued = useRef<{ open?: { path: string; options?: OpenOptions }; close?: boolean }>({});
   const hasSwapped = useRef(false);
   const editingBlock = useRef<(() => boolean) | null>(null);
   const onBlockEditing = useCallback((finish: (() => boolean) | null) => {
@@ -109,8 +148,10 @@ export default function App() {
     if (returning) queueMicrotask(() => void events.current.check());
   }, []);
   const toastTimer = useRef(0);
+  const toastDue = useRef(0);
   const wordsTimer = useRef(0);
   const refreshSequence = useRef(0);
+  const catalogGeneration = useRef(0);
   const doc = buffer.loaded?.document;
   const canFormat = mode !== 'read' && !!doc?.writable;
   const session = vault?.sessionId;
@@ -151,33 +192,66 @@ export default function App() {
     el.classList.add('is-shaking');
   }, [formErrorCount]);
 
-  function notify(text: string) {
+  // Longer messages (errors, mostly) stay longer, and a message with an action waits to be used.
+  function notify(text: string, action?: ToastAction, stay = false) {
     setToastText(text);
+    setToastAction(action ?? null);
     setMessage(text);
     window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setMessage(''), 4300);
+    toastDue.current = stay ? 0 : Math.min(12000, Math.max(action ? 8000 : 4300, 2200 + text.length * 170));
+    if (!stay) toastTimer.current = window.setTimeout(() => setMessage(''), toastDue.current);
+  }
+
+  function holdToast(held: boolean) {
+    window.clearTimeout(toastTimer.current);
+    if (!held && toastDue.current) toastTimer.current = window.setTimeout(() => setMessage(''), 2500);
   }
 
   async function handleExport(format: NoteExportFormat) {
     if (!doc || !session || exporting) return;
     setExporting(true);
+    const cancel = new AbortController();
+    const stop: ToastAction = { label: '取消', run: () => cancel.abort() };
     try {
       const liveText = buffer.active.current?.view?.state.doc.toString() ?? doc.text;
       const host = document.documentElement;
+      const path = doc.path;
       const { exportNote } = await import('./note-export');
       const result = await exportNote({
         format,
-        title: note?.title || noteName(doc.path),
-        path: doc.path,
+        title: note?.title || noteName(path),
+        path,
         text: liveText,
         modified: note?.modified,
         tags: note?.tags,
-        loadImage: target => attachmentUrl(session, doc.path, target),
+        loadImage: target => attachmentUrl(session, path, target),
+        // Bytes straight from the library or through the host: the page itself may not fetch them.
+        loadImageBlob: async (target, signal) => {
+          if (/^https?:\/\//i.test(target)) return desktop.fetchRemoteImage(target);
+          if (/^(?:blob:|data:)/i.test(target)) return (await fetch(target, { signal })).blob();
+          if (!native || sample) return (await fetch(await attachmentUrl(session, path, target), { signal })).blob();
+          return desktop.asset(session, path, target);
+        },
+        onProgress: text => { if (!cancel.signal.aborted) notify(text, stop, true); },
+        signal: cancel.signal,
         host,
       });
-      if (result.savedPath) notify(`已导出 ${result.label}`);
+      if (!result.savedPath) {
+        setMessage('');
+        return;
+      }
+      const target: ExportTarget | null = result.target;
+      // A Markdown export is the text alone: its local images stay behind in the library.
+      const missing = !result.skippedImages ? '' : format === 'md' ? `，${result.skippedImages} 张本地图片未随文件导出`
+        : `，${result.skippedImages} 张图片未能载入`;
+      const formulas = result.rawFormulas > 0 && format !== 'html' && format !== 'md' ? `，${result.rawFormulas} 个公式以 TeX 源码导出` : '';
+      notify(`已导出到 ${result.savedPath}${missing}${formulas}`, native && target ? {
+        label: mac ? '在访达中显示' : '打开所在文件夹',
+        run: () => void desktop.revealExport(target).catch(error => notify(problem(error).message)),
+      } : undefined);
     } catch (error) {
-      notify(problem(error).message);
+      if (cancel.signal.aborted) setMessage('');
+      else notify(problem(error).message);
     } finally {
       setExporting(false);
     }
@@ -190,7 +264,10 @@ export default function App() {
       const root = await desktop.directory(id, '');
       next = { ...next, notes: root.notes, folders: root.folders };
     }
-    if (currentSession.current === id && seq === refreshSequence.current) setCatalog(next);
+    if (currentSession.current === id && seq === refreshSequence.current && (next.generation ?? 0) >= catalogGeneration.current) {
+      catalogGeneration.current = next.generation ?? 0;
+      setCatalog(previous => settleCatalog(previous, next));
+    }
   }
 
   function activate(workspace: Workspace) {
@@ -198,6 +275,7 @@ export default function App() {
     const { vault, document } = workspace;
     const id = vault?.sessionId ?? exampleSession;
     currentSession.current = id;
+    catalogGeneration.current = 0;
     setVault(vault);
     setPreferences(vault?.preferences ?? emptyPreferences);
     setCatalog(id === exampleSession ? emptyCatalog : { ...emptyCatalog, indexing: true });
@@ -205,7 +283,7 @@ export default function App() {
     setGraph(null);
     setMobileNote(false);
     setFocusMode(false);
-    setOutline(false);
+    nav.reset(document?.path);
     setForm(null);
     setRemove(null);
     setFocusEditor(!!document?.writable && id !== exampleSession);
@@ -215,32 +293,49 @@ export default function App() {
     void refresh(id).catch(error => notify(problem(error).message));
   }
 
+  /** Resolves true when `action` ran to the end. */
   async function run(action: () => Promise<void>, before: 'save' | 'allow-draft' | 'none' = 'none') {
-    if (activeOperation.current) return;
+    if (activeOperation.current) return false;
+    let done = false;
     activeOperation.current = true;
     setBusy(true);
+    busySignal.set(true);
+    if (before !== 'none') setLocked(true);
     try {
       if (before !== 'none') {
         try { await buffer.flush(); }
         catch (error) {
           if (before === 'allow-draft') {
             setBlocked({ text: problem(error).message, next: action });
-            return;
+            return false;
           }
           throw error;
         }
       }
       await action();
+      done = true;
     } catch (error) { notify(problem(error).message); }
     finally {
       activeOperation.current = false;
       setBusy(false);
+      busySignal.set(false);
+      setLocked(false);
+      const { open, close } = queued.current;
+      queued.current = {};
+      if (close) void events.current.close();
+      else if (open) void events.current.openNote(open.path, open.options);
     }
+    return done;
   }
 
-  async function openNote(path: string, options?: { line?: number; query?: string; draftId?: string }) {
+  async function openNote(path: string, options?: OpenOptions) {
     const id = currentSession.current;
     if (!id) return;
+    // A second note clicked while the first is still loading wins; it is not thrown away.
+    if (activeOperation.current) {
+      queued.current.open = { path, options };
+      return;
+    }
     setMobileNote(true);
     setSidebar(false);
     const action = async () => {
@@ -248,8 +343,13 @@ export default function App() {
         (options?.draftId && options.draftId !== buffer.active.current?.document.draftId)) {
         const next = await desktop.read(id, path, options?.draftId);
         if (currentSession.current !== id) return;
+        const view = buffer.active.current?.view;
+        const left = view ? placeOf(view) : undefined;
+        if (options?.travel?.place) restorePlace(id, path, options.travel.place);
         setFocusEditor(false);
         buffer.load(id, next);
+        if (options?.travel) nav.arrive(options.travel.index, path, left);
+        else nav.visit(path, left);
         setPreferences(previous => ({ ...previous, recent: [path, ...previous.recent.filter(recent => recent !== path)].slice(0, 80) }));
       }
       if (options?.line) {
@@ -269,7 +369,7 @@ export default function App() {
       if (!workspace?.vault) return;
       activate(workspace);
       setSidebar(false);
-      if (create && workspace.vault.writable) openForm({ kind: 'note' });
+      if (create && workspace.vault.writable) await addUntitled(workspace.vault.sessionId, '');
     }, 'allow-draft');
   }
 
@@ -279,13 +379,66 @@ export default function App() {
     setFormError('');
   }
 
-  function newNote() {
-    if (!vault?.writable) {
+  /** Creates 未命名.md in `folder` (or the folder on show) and opens it, ready for its title. */
+  function newNote(folder?: string, template?: string) {
+    if (!vault?.writable || !session) {
       if (sample || !vault) void chooseVault(true);
       else notify('此笔记库当前为只读');
       return;
     }
-    openForm({ kind: 'note' });
+    const id = session;
+    const target = folder ?? (scope.kind === 'folder' && catalog.folders.includes(scope.value) ? scope.value : '');
+    void run(() => addUntitled(id, target, folder !== undefined, template), 'save');
+  }
+
+  async function addUntitled(id: string, folder: string, showFolder = false, template?: string) {
+    const source = template ? await readTemplate(id, template) : null;
+    const { path, text, commit } = await createUntitled(id, folder, notesRef.current,
+      stem => source === null ? untitledText : fillTemplate(source, stem));
+    const document = await desktop.read(id, path);
+    if (currentSession.current !== id) return;
+    showCreated(id, path, text, commit.revision, document);
+    if (showFolder) setScope({ kind: 'folder', value: folder });
+    const first = text.split('\n')[0];
+    setJump(source === null || first === '# ' ? { path, line: 1, query: '', column: 2 } : { path, line: text.split('\n').length, query: '' });
+  }
+
+  /** Opens today's note, creating it (from the chosen template) the first time. */
+  function openDaily() {
+    if (!session) return;
+    const id = session;
+    if (!vault?.writable) { notify(sample ? '示例笔记库只能浏览，打开自己的文件夹后就可以写日记了' : '此笔记库当前为只读'); return; }
+    void run(async () => {
+      const template = settings.dailyTemplate;
+      const daily = await ensureDailyNote(id, settings.dailyFolder, catalog.folders,
+        () => template ? readTemplate(id, template).catch(() => null) : Promise.resolve(null));
+      if (currentSession.current !== id) return;
+      if (daily.created && daily.commit) {
+        if (!catalog.folders.includes(folderName(daily.path))) {
+          setCatalog(previous => ({ ...previous, folders: [...new Set([...previous.folders, ...folderName(daily.path).split('/')
+            .map((_, index, parts) => parts.slice(0, index + 1).join('/'))])] }));
+        }
+        showCreated(id, daily.path, daily.text, daily.commit.revision, await desktop.read(id, daily.path));
+        setJump({ path: daily.path, line: daily.text.split('\n').length, query: '' });
+      } else {
+        queued.current.open = { path: daily.path };
+      }
+    }, 'save');
+  }
+
+  function showCreated(id: string, path: string, text: string, revision: string, document: NoteDocument) {
+    const view = buffer.active.current?.view;
+    nav.visit(path, view ? placeOf(view) : undefined);
+    setCatalog(previous => ({ ...previous, notes: [
+      noteFromText(path, text, Date.now(), revision),
+      ...previous.notes.filter(note => note.path !== path),
+    ] }));
+    setPreferences(previous => ({ ...previous, recent: [path, ...previous.recent.filter(recent => recent !== path)] }));
+    setGraph(null);
+    setMode('write');
+    setFocusEditor(true);
+    setMobileNote(true);
+    buffer.load(id, document);
   }
 
   async function revisionFor(id: string, target: NoteTarget) {
@@ -306,6 +459,7 @@ export default function App() {
       setFormErrorCount(c => c + 1);
       return;
     }
+    const before = notesRef.current;
     await run(async () => {
       try {
         const selectedFolder = scope.kind === 'folder' && catalog.folders.includes(scope.value) ? scope.value : '';
@@ -319,7 +473,12 @@ export default function App() {
           setCatalog(previous => previous.folders.includes(path) ? previous : { ...previous, folders: [...previous.folders, path] });
           setScope({ kind: 'folder', value: path });
         } else if (form.kind === 'rename-folder') {
-          if (form.path !== path) await relocateFolder(session, form.path, path);
+          if (form.path !== path) {
+            await relocateFolder(session, form.path, path);
+            const moves: Moves = new Map(before.filter(note => insideFolder(note.path, form.path))
+              .map(note => [note.path, path + note.path.slice(form.path.length)]));
+            void relink.offer(session, before, moves);
+          }
         } else if (form.kind === 'rename') {
           const target = form.target;
           if (target.path !== path) {
@@ -329,7 +488,9 @@ export default function App() {
               recent: previous.recent.map(item => item === target.path ? path : item),
               favorites: previous.favorites.map(item => item === target.path ? path : item),
             }));
-            if (buffer.active.current?.document.path === target.path) buffer.load(session, renamed);
+            remapPaths(item => item === target.path ? path : item);
+            if (buffer.active.current?.document.path === target.path) buffer.rebase(session, renamed);
+            void relink.offer(session, before, new Map([[target.path, path]]));
           }
         } else {
           const text = form.kind === 'copy' ? buffer.capture()?.text ?? '' : '# ' + stem + '\n\n';
@@ -338,18 +499,9 @@ export default function App() {
           const commit = await desktop.save(session, snapshot);
           await desktop.confirm(session, snapshot.draftId, commit.id);
           const document = await desktop.read(session, path);
-          setCatalog(previous => ({ ...previous, notes: [
-            noteFromText(path, text, Date.now(), commit.revision),
-            ...previous.notes.filter(note => note.path !== path),
-          ] }));
-          setPreferences(previous => ({ ...previous, recent: [path, ...previous.recent.filter(recent => recent !== path)] }));
+          showCreated(session, path, text, commit.revision, document);
           if (form.kind === 'copy') setScope(all);
           else if (form.parent) setScope({ kind: 'folder', value: form.parent });
-          setGraph(null);
-          setMode('write');
-          setFocusEditor(true);
-          setMobileNote(true);
-          buffer.load(session, document);
           setJump({ path, line: document.text.split('\n').length, query: '' });
         }
         setForm(null);
@@ -369,6 +521,7 @@ export default function App() {
       ? to === null ? null : to + path.slice(from.length) : path;
     const mapPaths = (paths: string[]) => paths.map(mapPath).filter(path => path !== null);
     refreshSequence.current++;
+    remapPaths(mapPath);
     setCatalog(previous => ({ ...previous, folders: mapPaths(previous.folders), notes: previous.notes.flatMap(note => {
       const path = mapPath(note.path);
       return path === null ? [] : [path === note.path ? note : { ...note, path }];
@@ -387,11 +540,85 @@ export default function App() {
     if (current && insideFolder(current.path, from)) {
       const path = mapPath(current.path);
       setFocusEditor(false);
-      buffer.load(id, path ? { ...current, path, draftId: crypto.randomUUID(), editSeq: 0 } : null);
+      if (path) buffer.rebase(id, { ...current, path, draftId: crypto.randomUUID(), editSeq: 0 });
+      else buffer.load(id, null);
       if (!path) setMobileNote(false);
     }
     if (notice) notify('文件夹已更新，笔记库偏好保存失败。' + notice.message);
     else if (to === null) notify('已移到废纸篓');
+  }
+
+  /**
+   * Moves a note into `folder`. Alone it reports in a toast and offers to update links to it;
+   * as part of several (`batch`), it only adds itself to the batch's moves.
+   */
+  async function moveNote(target: NoteTarget, folder: string, batch?: Moves) {
+    if (!session) return false;
+    const from = target.path, to = joinPath(folder, fileName(from));
+    if (to === from) { setMoving(null); return false; }
+    const open = buffer.active.current?.document.path === from;
+    const before = notesRef.current;
+    let succeeded = false;
+    await run(async () => {
+      let revision: string;
+      if (open) {
+        revision = await revisionFor(session, target);
+      } else {
+        const original = await desktop.read(session, from, undefined, true);
+        if (original.recovered || original.problem?.code === 'conflict') throw new Error('这篇笔记有待处理的草稿，请先打开笔记处理');
+        revision = original.baseRevision ?? await revisionFor(session, target);
+      }
+      // Move the file first so a conflict (such as an existing note with the same name) never leaves
+      // the source note with links rewritten for the destination.
+      const moved = await desktop.move(session, from, to, revision);
+      refreshSequence.current++;
+      setCatalog(previous => ({ ...previous, notes: previous.notes.map(item => item.path === from ? { ...item, path: to } : item) }));
+      setPreferences(previous => ({ ...previous,
+        recent: previous.recent.map(item => item === from ? to : item),
+        favorites: previous.favorites.map(item => item === from ? to : item),
+        lastPath: previous.lastPath === from ? to : previous.lastPath,
+      }));
+      remapPaths(path => path === from ? to : path);
+      succeeded = true;
+      // Render the new path into the editor before its links are rewritten: images resolve against
+      // the path the editor holds, and one resolved against the old folder would stay broken.
+      if (open && buffer.active.current?.document.path === from) flushSync(() => buffer.rebase(session, moved));
+      setMoving(null);
+      let relinkError = '';
+      try {
+        if (open) {
+          const view = buffer.active.current?.view;
+          const edits = view ? relinkEdits(view.state.doc.toString(), from, to) : [];
+          if (view && edits.length) {
+            view.dispatch({ changes: edits, userEvent: 'input' });
+            // Reading mode shows a snapshot of the text; take a new one now that the links changed.
+            if (mode === 'read') { try { setPreview(buffer.capture()); } catch { /* the next mode switch refreshes it */ } }
+            await buffer.flush();
+          }
+        } else {
+          const edits = relinkEdits(moved.text, from, to);
+          if (edits.length) {
+            const snapshot: Snapshot = { path: to, text: applyEdits(moved.text, edits), draftId: moved.draftId,
+              editSeq: moved.editSeq + 1, baseRevision: moved.baseRevision, format: moved.format };
+            const commit = await desktop.save(session, snapshot);
+            await desktop.confirm(session, snapshot.draftId, commit.id);
+          }
+        }
+      } catch (error) {
+        relinkError = problem(error).message;
+      }
+      const place = folder || vault?.name || '笔记库';
+      if (!batch || relinkError) notify(relinkError ? `已移动到「${place}」，但文内相对链接未能自动更新（${relinkError}）` : `已移动到「${place}」`);
+      if (batch) batch.set(from, to);
+      else void relink.offer(session, before, new Map([[from, to]]));
+      void refresh(session).catch(() => {});
+    }, open ? 'save' : 'none');
+    return succeeded;
+  }
+
+  function remapPaths(map: (path: string) => string | null) {
+    nav.remap(map);
+    tabs.remap(map);
   }
 
   function revealFolder(path: string) {
@@ -401,8 +628,8 @@ export default function App() {
   function folderAction(action: FolderAction, path: string) {
     switch (action) {
       case 'open': selectScope({ kind: 'folder', value: path }); break;
-      case 'note':
-      case 'folder': openForm({ kind: action, parent: path }); break;
+      case 'note': newNote(path); break;
+      case 'folder': openForm({ kind: 'folder', parent: path }); break;
       case 'rename': openForm({ kind: 'rename-folder', initial: fileName(path), path }); break;
       case 'reveal': revealFolder(path); break;
       case 'trash': setRemove({ kind: 'trash-folder', path }); break;
@@ -410,16 +637,33 @@ export default function App() {
   }
 
   async function favorite(path: string) {
-    if (!session) return;
+    if (!session) return false;
     if (sample) {
       setPreferences(previous => ({ ...previous, favorites: previous.favorites.includes(path)
         ? previous.favorites.filter(item => item !== path) : [path, ...previous.favorites] }));
-      return;
+      return true;
     }
-    await run(async () => {
+    return run(async () => {
       const result = await desktop.favorite(session, path);
       setPreferences(previous => ({ ...previous, favorites: result.favorites }));
     });
+  }
+
+  /** Moves one note to the trash; the open note is saved first. */
+  async function trashNote(target: NoteTarget, quiet = false) {
+    if (!session) return false;
+    const open = target.path === buffer.active.current?.document.path;
+    return run(async () => {
+      await desktop.trash(session, target.path, await revisionFor(session, target));
+      setCatalog(previous => ({ ...previous, notes: previous.notes.filter(note => note.path !== target.path) }));
+      setPreferences(previous => ({ ...previous, recent: previous.recent.filter(item => item !== target.path),
+        favorites: previous.favorites.filter(item => item !== target.path) }));
+      if (open) {
+        buffer.load(session, null);
+        setMobileNote(false);
+      }
+      if (!quiet) notify('已移到废纸篓');
+    }, open ? 'save' : 'none');
   }
 
   async function removeNote() {
@@ -427,20 +671,16 @@ export default function App() {
     const activePath = buffer.active.current?.document.path;
     const removesActive = remove.kind === 'trash' ? remove.target.path === activePath
       : remove.kind === 'trash-folder' && insideFolder(activePath, remove.path);
+    if (remove.kind === 'trash') {
+      if (await trashNote(remove.target)) setRemove(null);
+      return;
+    }
     await run(async () => {
-      if (remove.kind === 'trash') {
-        const target = remove.target;
-        await desktop.trash(session, target.path, await revisionFor(session, target));
-        setCatalog(previous => ({ ...previous, notes: previous.notes.filter(note => note.path !== target.path) }));
-        setPreferences(previous => ({ ...previous, recent: previous.recent.filter(item => item !== target.path),
-          favorites: previous.favorites.filter(item => item !== target.path) }));
-        if (removesActive) {
-          buffer.load(session, null);
-          setMobileNote(false);
-        }
-        notify('已移到废纸篓');
-      } else if (remove.kind === 'trash-folder') {
+      if (remove.kind === 'trash-folder') {
         await relocateFolder(session, remove.path, null);
+      } else if (remove.kind === 'overwrite') {
+        await buffer.overwrite();
+        notify('已保留当前内容，磁盘上的版本已存入历史版本');
       } else {
         const snapshot = buffer.capture();
         if (!snapshot) return;
@@ -457,17 +697,26 @@ export default function App() {
   }
 
   const noteActionHandlers = useRef({
-    favorite, openForm, notify,
+    favorite, openForm, notify, moveNote, openInTab: (path: string) => tabs.openInNew(path),
   });
-  noteActionHandlers.current = { favorite, openForm, notify };
+  noteActionHandlers.current = { favorite, openForm, notify: (text: string) => notify(text), moveNote,
+    openInTab: (path: string) => tabs.openInNew(path) };
 
+  // Rows hold the catalog's shape, whose revisions can be a save behind: act on the current note.
   const noteActions: NoteActionOptions = useMemo(() => ({
     files: native && !sample,
     writable: !!vault?.writable,
-    busy,
-    select(action, target) {
+    busy: busySignal,
+    move(picked, folder) {
+      void noteActionHandlers.current.moveNote(noteAt(notesRef.current, picked.path) ?? picked, folder);
+    },
+    select(action, picked) {
       if (!session) return;
+      const target = noteAt(notesRef.current, picked.path) ?? picked;
       switch (action) {
+        case 'tab':
+          noteActionHandlers.current.openInTab(target.path);
+          break;
         case 'favorite':
           void noteActionHandlers.current.favorite(target.path);
           break;
@@ -479,6 +728,9 @@ export default function App() {
         case 'rename':
           noteActionHandlers.current.openForm({ kind: 'rename', initial: noteName(target.path), target });
           break;
+        case 'move':
+          setMoving(target);
+          break;
         case 'reveal':
           void desktop.reveal(session, target.path).catch(error => noteActionHandlers.current.notify(problem(error).message));
           break;
@@ -487,7 +739,11 @@ export default function App() {
           break;
       }
     },
-  }), [sample, vault?.writable, busy, session, buffer.active]);
+  }), [sample, vault?.writable, busySignal, session, buffer.active]);
+
+  // Where 「编辑」 in reading mode returns to: live writing or the Markdown source.
+  const editMode = useRef<Exclude<View, 'read'>>('write');
+  if (mode !== 'read') editMode.current = mode;
 
   function changeMode(to: View) {
     try {
@@ -497,7 +753,7 @@ export default function App() {
     } catch (error) { notify(problem(error).message); }
   }
 
-  function openSearch(kind: SearchMode = 'name') {
+  function openSearch(kind: SearchScope = 'all') {
     if (!session) return;
     setSidebar(false);
     setSearchMode(kind);
@@ -528,7 +784,9 @@ export default function App() {
   }
 
   function closeWorkspace() {
-    if (activeOperation.current || (editingBlock.current && !editingBlock.current())) return;
+    // Closing while something else is finishing is remembered, not dropped.
+    if (activeOperation.current) { queued.current = { close: true }; return; }
+    if (editingBlock.current && !editingBlock.current()) return;
     return run(() => desktop.finishClose(), 'allow-draft');
   }
 
@@ -541,13 +799,70 @@ export default function App() {
     return buffer.flush().catch(error => notify(problem(error).message));
   }
 
-  const events = useRef({ notify, activate, refresh, openSearch, newNote, changeMode, run, mode,
+  function findInNote() {
+    if (mode === 'read') changeMode('write');
+    window.setTimeout(() => {
+      const view = buffer.active.current?.view;
+      if (!view) return;
+      openSearchPanel(view);
+      window.requestAnimationFrame(() => {
+        view.dom.querySelector<HTMLInputElement>('.cm-search [main-field]')?.focus();
+      });
+    }, 20);
+  }
+
+  function travel(direction: -1 | 1) {
+    const notes = notesRef.current;
+    // Until the library is read, a note missing from the catalog may just not be listed yet.
+    const target = nav.peek(direction, path => catalog.indexing || !!noteAt(notes, path));
+    if (target) void openNote(target.path, { travel: { index: target.index, place: target.place } });
+  }
+
+  /** A shortcut or an item of the native menu. */
+  function command(action: ShellCommand) {
+    const open = !!buffer.active.current?.document;
+    switch (action) {
+      case 'new-note': newNote(); break;
+      case 'daily-note': openDaily(); break;
+      case 'open-vault': void chooseVault(); break;
+      case 'save': void saveNote(); break;
+      case 'export-pdf': void handleExport('pdf'); break;
+      case 'export-html': void handleExport('html'); break;
+      case 'find': if (open) findInNote(); break;
+      case 'search': openSearch(); break;
+      case 'search-body': openSearch('body'); break;
+      case 'toggle-sidebar': toggleSidebar(); break;
+      case 'toggle-source': changeMode(mode === 'write' ? 'source' : 'write'); break;
+      case 'read-mode': if (open) changeMode(mode === 'read' ? 'write' : 'read'); break;
+      case 'outline': if (open) togglePanel('outline'); break;
+      case 'focus-mode': if (open) setFocusMode(value => !value); break;
+      case 'back': travel(-1); break;
+      case 'forward': travel(1); break;
+      case 'settings': setSidebar(false); setSettingsMounted(true); setSettingsOpen(true); break;
+      case 'history': if (open && !sample) setHistoryOpen(true); break;
+      case 'close-tab': if (!tabs.close() && open) closeNote(); break;
+      case 'reopen-tab': tabs.reopen(path => !!noteAt(notesRef.current, path)); break;
+      default: if (action.startsWith('tab-')) {
+        const index = Number(action.slice(4)) - 1;
+        tabs.select(index === 8 ? tabs.tabs.length - 1 : index);
+      }
+    }
+  }
+
+  /** Closes the open note (its last tab was closed), saving or keeping its draft first. */
+  function closeNote() {
+    const id = session;
+    if (!id) return;
+    void run(async () => { buffer.load(id, null); setMobileNote(false); }, 'allow-draft');
+  }
+
+  const events = useRef({ notify, activate, refresh, command, openNote,
     close: closeWorkspace,
-    check: checkDisk, save: saveNote,
+    check: checkDisk,
   });
-  events.current = { notify, activate, refresh, openSearch, newNote, changeMode, run, mode,
+  events.current = { notify, activate, refresh, command, openNote,
     close: closeWorkspace,
-    check: checkDisk, save: saveNote,
+    check: checkDisk,
   };
 
   useEffect(() => {
@@ -565,41 +880,59 @@ export default function App() {
         void events.current.refresh(id).catch(() => {});
         void events.current.check();
       }),
-      desktop.onClose(() => { if (active) void events.current.close(); }),
+      desktop.onNote(({ sessionId, generation, index, note }) => {
+        if (!active || currentSession.current !== sessionId || generation <= catalogGeneration.current) return;
+        if (generation !== catalogGeneration.current + 1) {
+          void events.current.refresh(sessionId).catch(() => {});
+        } else {
+          catalogGeneration.current = generation;
+          startTransition(() => setCatalog(previous => placeNote(previous, note, index, generation)));
+        }
+        const opened = buffer.active.current?.document;
+        if (opened?.path === note.path && opened.baseRevision !== note.revision) void events.current.check();
+      }),
+      desktop.onAssets((id, paths) => {
+        if (active && currentSession.current === id) refreshAttachments(id, paths);
+      }),
+      desktop.onClose(() => {
+        if (!active) return;
+        // Answer first: the host offers a forced quit when the window stays silent.
+        void desktop.ackClose().catch(() => {});
+        void events.current.close();
+      }),
+      desktop.onMenu(action => {
+        if (active && isShellCommand(action) && !editingBlock.current) events.current.command(action);
+      }),
     ];
     function onFocus() {
       const id = currentSession.current;
       if (!id || id === exampleSession) return;
-      void desktop.refresh(id).catch(() => {});
+      // The host's watcher reports changes as they happen; the rescan on focus only catches what it missed.
+      if (Date.now() - lastScan.current > 30_000) {
+        lastScan.current = Date.now();
+        refreshAttachments(id, []);
+        void desktop.refresh(id).catch(() => {});
+      }
       void events.current.check();
     }
     function onKeyboard(event: KeyboardEvent) {
-      if (event.defaultPrevented || editingBlock.current || event.isComposing || event.keyCode === 229 || !(event.metaKey || event.ctrlKey) || event.altKey) return;
-      if (event.key === ',') { event.preventDefault(); setSettingsMounted(true); setSettingsOpen(true); return; }
-      if (event.target instanceof Element && (event.target.closest('.settings-modal') || event.target.closest('.search-dialog'))) return;
-      switch (event.key.toLowerCase()) {
-        case 'k': event.preventDefault(); events.current.openSearch(); break;
-        case 'f':
-          if (event.shiftKey) {
-            event.preventDefault();
-            events.current.openSearch('body');
-          } else if (buffer.active.current?.document) {
-            event.preventDefault();
-            if (events.current.mode === 'read') events.current.changeMode('write');
-            window.setTimeout(() => {
-              const view = buffer.active.current?.view;
-              if (!view) return;
-              openSearchPanel(view);
-              window.requestAnimationFrame(() => {
-                view.dom.querySelector<HTMLInputElement>('.cm-search [main-field]')?.focus();
-              });
-            }, 20);
-          }
-          break;
-        case 'n': event.preventDefault(); events.current.newNote(); break;
-        case 's': event.preventDefault(); void events.current.save(); break;
-        case 'e': event.preventDefault(); events.current.changeMode(events.current.mode === 'write' ? 'source' : 'write'); break;
+      if (event.defaultPrevented || editingBlock.current || event.isComposing || event.keyCode === 229) return;
+      const action = shortcutCommand(event);
+      if (!action) return;
+      const dialog = event.target instanceof Element ? event.target.closest('.modal') : null;
+      if (dialog?.classList.contains('search-dialog') && action === 'search') {
+        event.preventDefault();
+        setSearch(false);
+        return;
       }
+      // Inside a dialog only saving and settings still make sense.
+      if (dialog && action !== 'save' && action !== 'settings') return;
+      // Alt+arrows (back and forward outside macOS) keep their meaning in text fields.
+      if ((action === 'back' || action === 'forward') && event.altKey && event.target instanceof Element
+        && event.target.closest('input, textarea, select')) return;
+      if (action === 'find' && !buffer.active.current?.document) return;
+      event.preventDefault();
+      events.current.command(action);
     }
     window.addEventListener('focus', onFocus);
     window.addEventListener('keydown', onKeyboard);
@@ -615,20 +948,24 @@ export default function App() {
 
   useEffect(() => {
     if (!doc) { setPreview(null); return; }
-    setWordCount(countWords(doc.text));
+    const current = buffer.active.current;
+    setWordCount(countWords(current?.view?.state.doc ?? current?.document.text ?? doc.text));
     if (mode === 'read') {
       try { setPreview(buffer.capture()); } catch { setPreview(doc); }
     }
-  }, [buffer.loaded?.version, mode]);
+    // A rename or move keeps the editor (same version) but starts a new draft under a new path;
+    // the reading view only shows a snapshot that belongs to the current draft.
+  }, [buffer.loaded?.version, mode, doc?.draftId, doc?.path]);
 
   useEffect(() => {
     if (!jump || mode === 'read' || doc?.path !== jump.path) return;
     const view = buffer.active.current?.view;
     if (!view) return;
     let line = Math.min(jump.line, view.state.doc.lines);
+    const fold = (text: string) => text.normalize('NFC').toLowerCase();
     if (jump.query) {
-      const query = jump.query.normalize('NFC');
-      const matches = (number: number) => view.state.doc.line(number).text.normalize('NFC').includes(query);
+      const query = fold(jump.query);
+      const matches = (number: number) => fold(view.state.doc.line(number).text).includes(query);
       if (!matches(line)) {
         for (let offset = 1; offset < view.state.doc.lines; offset++) {
           if (line - offset > 0 && matches(line - offset)) { line -= offset; break; }
@@ -637,8 +974,8 @@ export default function App() {
       }
     }
     const row = view.state.doc.line(line);
-    const at = jump.query ? row.text.indexOf(jump.query) : 0;
-    const start = row.from + Math.max(0, at);
+    const at = jump.query ? row.text.toLowerCase().indexOf(jump.query.toLowerCase()) : 0;
+    const start = jump.column !== undefined ? Math.min(row.from + jump.column, row.to) : row.from + Math.max(0, at);
     const end = at >= 0 && jump.query ? Math.min(start + jump.query.length, row.to) : start;
     view.dispatch({
       selection: EditorSelection.single(start, end),
@@ -648,15 +985,24 @@ export default function App() {
     setJump(null);
   }, [jump, mode, buffer.loaded?.version, doc?.path]);
 
-  const byPath = useMemo(() => new Map(catalog.notes.map(note => [note.path, note])), [catalog.notes]);
-  const shown = useMemo(() => {
-    if (scope.kind === 'folder') return catalog.notes.filter(note => folderName(note.path) === scope.value);
-    if (scope.kind === 'tag') return catalog.notes.filter(note => note.tags.includes(scope.value));
-    if (scope.kind === 'favorites') return preferences.favorites.flatMap(path => byPath.get(path) ?? []);
-    if (scope.kind === 'recent') return preferences.recent.flatMap(path => byPath.get(path) ?? []);
-    return catalog.notes;
-  }, [byPath, catalog.notes, scope, preferences]);
-  const note = doc ? byPath.get(doc.path) : undefined;
+  const shape = shapeOf(catalog.notes);
+  const tabs = useTabs(vault, doc?.path, shape, catalog.indexing, { open: path => void openNote(path), close: closeNote });
+  const relink = useRelinkOffer({
+    open: () => { const current = buffer.active.current; return current ? { path: current.document.path, view: current.view } : null; },
+    flush: () => buffer.flush(), notify, run: action => run(action),
+  });
+  const bulk = useBulkActions({
+    vaultName: vault?.name ?? '笔记库', folders: catalog.folders, notify,
+    target: path => noteAt(notesRef.current, path) ?? null,
+    move: (target, folder, moves) => moveNote(target, folder, moves), trash: target => trashNote(target, true), favorite,
+    favorites: () => preferences.favorites, catalog: () => notesRef.current,
+    offerRelink: (before, moves) => { if (session) void relink.offer(session, before, moves); },
+  });
+  useAutoBackup(vault, () => buffer.flush(), notify);
+  const templates = useMemo(() => templatesIn(shape, settings.templateFolder), [shape, settings.templateFolder]);
+  const shown = useScopedNotes(catalog.notes, scope, preferences.favorites, preferences.recent);
+  const note = doc ? noteAt(catalog.notes, doc.path) : undefined;
+  const currentTarget: NoteTarget | null = doc ? note ?? { path: doc.path, title: noteName(doc.path), revision: doc.baseRevision } : null;
   const liked = !!doc && preferences.favorites.includes(doc.path);
 
   function selectSearch(match: Match, query: string) {
@@ -666,6 +1012,8 @@ export default function App() {
   async function follow(target: string, wiki: boolean) {
     if (!doc || !session) return;
     if (/^(https?:\/\/|mailto:)/i.test(target)) await desktop.openExternal(target);
+    // A link to a PDF, a spreadsheet, any file that is not a note: the system's application opens it.
+    else if (!wiki && isFileLink(target)) await desktop.openAsset(session, doc.path, target.replace(/^<|>$/g, ''));
     else await openNote(await desktop.resolveLink(session, doc.path, target, wiki));
   }
 
@@ -691,34 +1039,51 @@ export default function App() {
     buffer.changed(view);
     window.clearTimeout(wordsTimer.current);
     wordsTimer.current = window.setTimeout(() => {
-      if (buffer.active.current?.view === view && !view.composing) setWordCount(countWords(view.state.doc.toString()));
+      if (buffer.active.current?.view === view && !view.composing) setWordCount(countWords(view.state.doc));
     }, 480);
   }
 
-  const related = useMemo(() => {
-    if (!backlinks || !doc) return [];
-    const title = noteName(doc.path).normalize('NFC');
-    const unique = catalog.notes.filter(note => noteName(note.path).normalize('NFC') === title).length === 1;
-    return catalog.notes.filter(note => note.path !== doc.path && note.links.some(link => {
-      try {
-        const raw = decodeURIComponent(link.target.split('#')[0]);
-        if (!raw || /^(https?:|mailto:)/i.test(raw)) return false;
-        const parts = folderName(note.path).split('/').filter(Boolean);
-        for (const part of raw.split('/')) {
-          if (part === '..') parts.pop();
-          else if (part !== '.') parts.push(part);
-        }
-        const relative = parts.join('/').normalize('NFC');
-        return relative === doc.path.normalize('NFC') || relative + '.md' === doc.path.normalize('NFC') ||
-          (link.wiki && unique && !raw.includes('/') && noteName(raw).normalize('NFC') === title);
-      } catch { return false; }
-    }));
-  }, [backlinks, catalog.notes, doc]);
 
   function showDrafts() {
     if (!session || sample) return;
     void desktop.drafts(session).then(setRecover).catch(error => notify(problem(error).message));
   }
+
+  const onNote = useEvent((path: string, click?: RowClick) => {
+    if (click?.modifier || click?.middle) tabs.openInNew(path);
+    else void openNote(path);
+  });
+  const onListNote = useEvent((path: string, newTab: boolean) => { if (newTab) tabs.openInNew(path); else void openNote(path); });
+  const onTemplate = useEvent((path: string) => newNote(undefined, path));
+  const onBulk = useEvent((action: Parameters<typeof bulk.start>[0], paths: string[]) => bulk.start(action, paths));
+  const completions = useEvent((): CompletionCatalog | null => !session ? null : {
+    notes: notesRef.current, recent: preferences.recent, path: buffer.active.current?.document.path ?? '',
+    headings: path => readHeadings(session, path),
+  });
+  const onScope = useEvent(selectScope);
+  const onGraph = useEvent(() => openGraph());
+  const onSearch = useEvent(() => openSearch());
+  const onOpenVault = useEvent(() => { void chooseVault(); });
+  const onOpenRestored = useEvent((path: string) => {
+    void run(async () => {
+      const workspace = await desktop.openRestored(path);
+      if (!workspace.vault) return;
+      setSettingsOpen(false);
+      activate(workspace);
+    }, 'allow-draft');
+  });
+  const onNewFolder = useEvent(() => openForm({ kind: 'folder', parent: '' }));
+  const onRevealVault = useEvent(() => revealFolder(''));
+  const onFolderAction = useEvent(folderAction);
+  const onSettings = useEvent(() => { setSidebar(false); setSettingsMounted(true); setSettingsOpen(true); });
+  const onDrafts = useEvent(showDrafts);
+  const onExample = useEvent(() => {
+    void run(async () => { await desktop.closeVault(); activate(exampleWorkspace()); }, 'allow-draft');
+  });
+  const onToggleSidebar = useEvent(toggleSidebar);
+  const onNewNote = useEvent(() => newNote());
+  const flushNote = useEvent(() => buffer.flush());
+  const moveTargets = useMemo(() => ['', ...[...catalog.folders].sort((a, b) => a.localeCompare(b, 'zh-CN'))], [catalog.folders]);
 
   const formTitle = form?.kind === 'folder' ? '新建文件夹' : form?.kind === 'rename-folder' ? '重命名文件夹'
     : form?.kind === 'rename' ? '重命名文件' : form?.kind === 'copy' ? '另存为笔记' : '新建笔记';
@@ -729,39 +1094,58 @@ export default function App() {
   const status = sample || !doc ? '' : buffer.status === 'saving' ? '正在保存' : buffer.status === 'dirty' ? '待保存'
     : buffer.status === 'error' ? '需要处理' : doc?.writable ? '已保存' : '只读';
 
+  const panes = usePaneWidths(compact || focusMode ? null : navigationVisible ? 'sidebar' : noteListVisible ? 'list' : null);
+  const sidePanel = showsPanel(panel, mode === 'read');
+  const openAt = (path: string, line?: number) => void openNote(path, line ? { line, query: '' } : undefined);
+  const tagRow = doc && <TagRow view={() => buffer.active.current?.view ?? null} tags={note?.tags ?? []} known={tagCounts(shape)}
+    writable={!!doc.writable && !locked && !sample} onOpenTag={tag => selectScope({ kind: 'tag', value: tag })} />;
+
   return <TooltipProvider delayDuration={450} skipDelayDuration={200}>
     <div className={'app-shell' + (native && mac ? ' mac-native' : '') + (focusMode ? ' focus-mode' : '') +
-      (hideSidebar ? ' sidebar-hidden' : '') + (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '')}>
+      (hideSidebar ? ' sidebar-hidden' : '') + (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '')} style={panes.style}>
+      {panes.separator}
       {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
         tabIndex={-1} aria-label="关闭目录栏" onClick={() => setSidebar(false)} />}
-      <Sidebar vault={vault} catalog={catalog} preferences={preferences} scope={scope} onScope={selectScope}
-        activePath={graph ? undefined : doc?.path} onNote={path => void openNote(path)} actions={noteActions}
-        graphOpen={!!graph} onGraph={() => openGraph()}
-        onSearch={() => openSearch()} onOpenVault={() => void chooseVault()} onFolder={() => openForm({ kind: 'folder', parent: '' })}
-        onRevealVault={() => revealFolder('')} onFolderAction={folderAction}
-        onSettings={() => { setSidebar(false); setSettingsMounted(true); setSettingsOpen(true); }} onDrafts={showDrafts} onExample={() => void run(async () => {
-          await desktop.closeVault(); activate(exampleWorkspace());
-        }, 'allow-draft')} open={compact && drawerPresence.mounted && !focusMode}
+      <Sidebar vault={vault} notes={shape} folders={catalog.folders} indexing={catalog.indexing} favorites={preferences.favorites} scope={scope} onScope={onScope}
+        activePath={graph ? undefined : doc?.path} onNote={onNote} actions={noteActions}
+        graphOpen={!!graph} onGraph={onGraph}
+        onSearch={onSearch} onOpenVault={onOpenVault} onFolder={onNewFolder}
+        onRevealVault={onRevealVault} onFolderAction={onFolderAction}
+        onSettings={onSettings} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
         drawerState={compact ? drawerPresence.state : undefined}
-        navigationVisible={navigationVisible} swapMotion={!compact && hasSwapped.current} onToggle={toggleSidebar} />
+        navigationVisible={navigationVisible} swapMotion={!compact && hasSwapped.current} onToggle={onToggleSidebar} />
       <NoteList notes={shown} scope={scope} activePath={doc?.path} favorites={preferences.favorites} actions={noteActions}
         indexing={catalog.indexing} skipped={catalog.skipped} visible={noteListVisible} inert={drawerOpen}
-        swapMotion={!compact && hasSwapped.current} onNew={newNote} onSelect={path => void openNote(path)} />
+        swapMotion={!compact && hasSwapped.current} onNew={onNewNote} onSelect={onListNote}
+        templates={templates} onTemplate={onTemplate} onBulk={onBulk} />
       <main className="work-area" aria-label="笔记" hidden={!!graph} inert={drawerOpen}>
         <header className="workspace-toolbar" data-tauri-drag-region="deep">
           <div className="breadcrumbs">
             <IconButton className="back-to-list" label="返回笔记列表" onClick={() => { setMobileNote(false); setFocusMode(false); }}><ArrowLeft size={18} /></IconButton>
-            {doc && <>
+            <div className="history-buttons">
+              <IconButton label="后退" shortcut={mac ? '⌘ [' : 'Alt ←'} disabled={!nav.canBack} onClick={() => travel(-1)}><ChevronLeft size={17} /></IconButton>
+              <IconButton label="前进" shortcut={mac ? '⌘ ]' : 'Alt →'} disabled={!nav.canForward} onClick={() => travel(1)}><ChevronRight size={17} /></IconButton>
+            </div>
+            {doc && currentTarget && <>
               {folderName(doc.path).split('/').filter(Boolean).map((part, index, folders) =>
                 <span className="crumb-folder" key={index}>
                   <button type="button" onClick={() => selectScope({ kind: 'folder', value: folders.slice(0, index + 1).join('/') })}>{part}</button>
                   <ChevronRight size={13} />
                 </span>)}
-              <span className="current-crumb" title={doc.path}>{note?.title || noteName(doc.path)}</span>
+              {noteActions.files && vault?.writable
+                ? <button type="button" className="current-crumb" title={'重命名「' + doc.path + '」'} disabled={busy}
+                  onClick={() => noteActions.select('rename', currentTarget)}>{note?.title || noteName(doc.path)}</button>
+                : <span className="current-crumb" title={doc.path}>{note?.title || noteName(doc.path)}</span>}
             </>}
           </div>
-          {doc && <div className="workspace-actions">
-            {mode === 'read' && <IconButton label="退出阅读模式" onClick={() => changeMode('write')}><PencilLine size={16} /></IconButton>}
+          {doc && currentTarget && <div className="workspace-actions">
+            {/* One button flips between reading and editing, and says which one it leads to. */}
+            <button type="button" className="mode-toggle" aria-pressed={mode === 'read'}
+              title={(mode === 'read' ? '回到编辑' : '阅读模式') + '（' + modifier + ' ⇧ R）'}
+              onMouseDown={event => event.preventDefault()}
+              onClick={() => changeMode(mode === 'read' ? editMode.current : 'read')}>
+              {mode === 'read' ? <><PencilLine size={15} />编辑</> : <><BookOpen size={15} />阅读</>}
+            </button>
             {canFormat && <IconButton label={showFormatBar ? '收起格式栏' : '展开格式栏'} aria-expanded={showFormatBar}
               aria-controls="markdown-format-toolbar" onMouseDown={event => event.preventDefault()}
               onClick={() => setShowFormatBar(value => !value)}>
@@ -774,22 +1158,16 @@ export default function App() {
               <Menu.Trigger asChild><IconButton label="更多笔记操作"><MoreHorizontal /></IconButton></Menu.Trigger>
               <MenuContent>
                 <MenuItem icon={<Code size={16} />} selected={mode === 'source'} onSelect={() => changeMode(mode === 'source' ? 'write' : 'source')}>Markdown 源码</MenuItem>
-                <MenuItem icon={<BookOpen size={16} />} selected={mode === 'read'} onSelect={() => changeMode(mode === 'read' ? 'write' : 'read')}>阅读模式</MenuItem>
-                <MenuItem icon={<ListTree size={16} />} selected={outline && mode === 'read'}
-                  onSelect={() => { setOutline(mode !== 'read' || !outline); changeMode('read'); }}>大纲</MenuItem>
-                <MenuItem icon={<Link2 size={16} />} onSelect={() => setBacklinks(true)}>反向链接</MenuItem>
+                <MenuItem icon={<ListTree size={16} />} selected={panel === 'outline'} onSelect={() => togglePanel('outline')}>大纲</MenuItem>
+                <MenuItem icon={<Link2 size={16} />} selected={panel === 'backlinks'} onSelect={() => togglePanel('backlinks')}>反向链接</MenuItem>
+                {doc.writable && !sample && <MenuItem icon={<Hash size={16} />} onSelect={() => {
+                  if (mode === 'source') changeMode('write');
+                  // After the menu has closed and handed focus back, or the field would lose it at once.
+                  window.setTimeout(() => window.dispatchEvent(new Event(addTagEvent)), 60);
+                }}>添加标签</MenuItem>}
+                {!sample && <MenuItem icon={<History size={16} />} onSelect={() => setHistoryOpen(true)}>历史版本…</MenuItem>}
                 <MenuItem icon={<Network />} onSelect={() => openGraph(doc.path)}>查看局部图谱</MenuItem>
-                <MenuItem icon={<Search size={16} />} onSelect={() => {
-                  if (mode === 'read') changeMode('write');
-                  window.setTimeout(() => {
-                    const view = buffer.active.current?.view;
-                    if (!view) return;
-                    openSearchPanel(view);
-                    window.requestAnimationFrame(() => {
-                      view.dom.querySelector<HTMLInputElement>('.cm-search [main-field]')?.focus();
-                    });
-                  }, 20);
-                }}>在笔记中查找</MenuItem>
+                <MenuItem icon={<Search size={16} />} onSelect={findInNote}>在笔记中查找</MenuItem>
                 {!sample && <MenuItem icon={<Copy size={16} />} disabled={!vault?.writable || busy}
                   onSelect={() => openForm({ kind: 'copy', initial: noteName(doc.path) + ' 副本' })}>另存为…</MenuItem>}
                 <Menu.Sub>
@@ -805,18 +1183,22 @@ export default function App() {
                       }}>
                       <MenuItem icon={<FileText size={16} />} onSelect={() => void handleExport('docx')}>Word 文档 (.docx)</MenuItem>
                       <MenuItem icon={<Printer size={16} />} onSelect={() => void handleExport('pdf')}>PDF 文档 (.pdf)</MenuItem>
+                      <MenuItem icon={<Globe size={16} />} onSelect={() => void handleExport('html')}>HTML 网页 (.html)</MenuItem>
                       <MenuItem icon={<FileCode size={16} />} onSelect={() => void handleExport('md')}>Markdown (.md)</MenuItem>
                       <MenuItem icon={<Image size={16} />} onSelect={() => void handleExport('png')}>照片 / 长图 (.png)</MenuItem>
                     </Menu.SubContent>
                   </Menu.Portal>
                 </Menu.Sub>
                 <Menu.Separator className="menu-separator" />
-                <NoteActions note={note ?? { path: doc.path, title: noteName(doc.path), revision: doc.baseRevision }}
-                  favorite={liked} options={noteActions} />
+                <NoteActions note={currentTarget} favorite={liked} options={noteActions} />
               </MenuContent>
             </Menu.Root>
           </div>}
         </header>
+        {/* One unpinned tab would only repeat the title in the breadcrumb. */}
+        {!focusMode && (tabs.tabs.length > 1 || tabs.tabs.some(tab => tab.pinned)) && <TabStrip tabs={tabs.tabs} activePath={doc?.path}
+          title={path => noteAt(catalog.notes, path)?.title || noteName(path)}
+          onSelect={tabs.select} onClose={index => { tabs.close(index); }} onPin={tabs.pin} onMove={tabs.move} />}
         {(buffer.issue || isRecovered) && doc && <div className={'document-notice' + (hasProblem ? ' warning' : '')}>
           {hasProblem ? <CircleAlert size={16} /> : <RotateCcw size={16} />}
           <span>{buffer.issue?.message ?? '已恢复上次的编辑'}</span>
@@ -824,8 +1206,14 @@ export default function App() {
             {doc.writable && !hasProblem && <button onClick={() => void buffer.flush().catch(error => notify(problem(error).message))}>保存</button>}
             {hasProblem && buffer.issue?.code !== 'conflict' && <button onClick={() => void buffer.flush().catch(error => notify(problem(error).message))}>重试</button>}
             {buffer.issue && <button onClick={() => openForm({ kind: 'copy', initial: noteName(doc.path) + ' 副本' })}>另存为</button>}
+            {buffer.issue?.code === 'conflict' && doc.writable && <button onClick={() => setRemove({ kind: 'overwrite' })}>保留我的版本</button>}
             {(buffer.issue?.code === 'conflict' || isRecovered) && <button onClick={() => setRemove({ kind: 'discard' })}>载入磁盘版本</button>}
           </div>}
+        </div>}
+        {sample && doc && <div className="document-notice">
+          <BookOpen size={16} />
+          <span>示例笔记库只能浏览。打开自己的文件夹后就可以写笔记了。</span>
+          <div><button onClick={() => void chooseVault()}>打开文件夹</button></div>
         </div>}
         {doc ? <>
           {canFormat && <div className="format-bar-wrap" data-open={showFormatBar} inert={!showFormatBar}>
@@ -840,11 +1228,8 @@ export default function App() {
                       void desktop.pickImage(session, doc.path, notify, pickedName => {
                         const cleanAlt = pickedName.replace(/\.[^.]+$/, '') || '图片';
                         const token = insertImageUploadPlaceholder(editorView, cleanAlt);
-                        return target => {
-                          if (buffer.active.current?.view === editorView) {
-                            resolveImageUploadPlaceholder(editorView, token, target, cleanAlt);
-                          }
-                        };
+                        return target => finishImageUpload(editorView, buffer.active.current?.view === editorView,
+                          token, target, cleanAlt, notify);
                       }).catch(error => notify(problem(error).message));
                     }}><ImagePlus size={16} /></IconButton>
                   </Toolbar.Button>}
@@ -859,31 +1244,36 @@ export default function App() {
                 </div>
                 {formatGroups.map(group => <div className="format-group" key={group[0][0]}>
                   <Toolbar.Separator className="format-divider" />
-                  {group.map(([kind, label, Icon]) => <Toolbar.Button key={kind} asChild disabled={busy}>
-                    <IconButton label={label} onMouseDown={event => event.preventDefault()}
+                  {group.map(([kind, label, Icon, key]) => <Toolbar.Button key={kind} asChild disabled={busy}>
+                    <IconButton label={label} shortcut={key ? modifier + ' ' + key : undefined} onMouseDown={event => event.preventDefault()}
                       onClick={() => applyMarkdown(buffer.active.current?.view ?? null, kind)}><Icon size={16} /></IconButton>
                   </Toolbar.Button>)}
                 </div>)}
               </Toolbar.Root>
             </div>
           </div>}
-          <div className="document-view" key={buffer.loaded!.version}>
-            {session && <Editor text={doc.text} readOnly={!doc.writable || busy} visible={mode !== 'read'} focus={focusEditor}
+          <div className={'document-view' + (sidePanel ? ' with-outline' : '')} key={buffer.loaded!.version}>
+            {session && <Editor text={doc.text} readOnly={!doc.writable || locked} visible={mode !== 'read'} focus={focusEditor}
               source={mode === 'source'} session={session} path={doc.path} attach={attachEditor} change={changeText}
               notify={notify} onBlockEditing={onBlockEditing} save={saveNote} status={status}
-              saveIssue={buffer.issue?.message}
+              saveIssue={buffer.issue?.message} catalog={completions} tagRow={tagRow}
               onLink={(target, wiki) => void follow(target, wiki).catch(error => notify(problem(error).message))} />}
             {mode === 'read' && preview?.draftId === doc.draftId && session && <div className="preview-scroller">
               <Suspense fallback={<div className="preview-loading" role="status" aria-label="正在载入阅读模式"><LoaderCircle size={20} className="spin" /></div>}>
-                <Preview session={session} snapshot={preview} note={note} outline={outline} onOutline={setOutline}
+                <Preview session={session} snapshot={preview} note={note} outline={panel === 'outline'}
+                  onOutline={value => setPanel(value ? 'outline' : '')} tagRow={tagRow}
+                  outlineHeader={<PanelTabs kind="outline" onKind={setPanel} />}
                   onTag={tag => selectScope({ kind: 'tag', value: tag })} onLink={follow} notify={notify} />
               </Suspense>
             </div>}
+            {session && <NotePanel kind={panel} onKind={setPanel} reading={mode === 'read'} session={session} path={doc.path}
+              notes={shape} title={note?.title || noteName(doc.path)} writable={!!vault?.writable && !sample}
+              view={() => buffer.active.current?.view ?? null} onOpen={openAt} notify={notify} />}
           </div>
         </> : <div className="empty-document">
           <h1>{vault ? '选择一篇笔记' : '打开笔记库'}</h1>
           <div className="empty-document-actions">
-            {(sample || vault?.writable) && <button type="button" className="button" onClick={newNote}>
+            {(sample || vault?.writable) && <button type="button" className="button" onClick={() => newNote()}>
               <FilePlus2 size={15} />新建笔记
             </button>}
             {vault ? <button type="button" className="button" onClick={() => openSearch()}>
@@ -903,13 +1293,15 @@ export default function App() {
           <span>{wordCount} 字</span>
         </footer>}
       </main>
-      {graph && session && <Suspense fallback={null}><RelationWorkspace key={session} session={session} catalog={catalog.notes}
+      {graph && session && <Suspense fallback={<div className="preview-loading" role="status" aria-label="正在打开关系图谱"><LoaderCircle size={20} className="spin" /></div>}><RelationWorkspace key={session} session={session} catalog={shape}
         indexing={catalog.indexing} history={relationHistory} center={graph.center} activePath={doc?.path}
         inert={drawerOpen} onCenter={center => setGraph({ center })} onExit={() => setGraph(null)}
         onOpen={path => void openNote(path)} /></Suspense>}
     </div>
-    {toastPresence.mounted && <div className="toast" data-state={toastPresence.state} role="status">
+    {toastPresence.mounted && <div className="toast" data-state={toastPresence.state} role="status"
+      onMouseEnter={() => holdToast(true)} onMouseLeave={() => holdToast(false)}>
       <span>{message || toastText}</span>
+      {toastAction && <button type="button" className="toast-action" onClick={() => { toastAction.run(); setMessage(''); }}>{toastAction.label}</button>}
       <IconButton label="关闭提示" onClick={() => setMessage('')}><X size={16} /></IconButton>
     </div>}
     {session && (search || searchMounted) && <Suspense fallback={null}><SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
@@ -941,24 +1333,36 @@ export default function App() {
         }}>保留草稿并继续</button></div>
     </Modal>
     <Modal open={!!remove} onOpenChange={value => { if (!value && !busy) setRemove(null); }}
-      title={remove?.kind === 'discard' ? '载入磁盘版本' : '移到废纸篓'}
+      title={remove?.kind === 'discard' ? '载入磁盘版本' : remove?.kind === 'overwrite' ? '保留我的版本' : '移到废纸篓'}
       description={remove?.kind === 'trash' ? '将「' + remove.target.path + '」移到系统废纸篓。'
-        : remove?.kind === 'trash-folder' ? '将「' + remove.path + '」及其中的内容移到系统废纸篓。' : '将放弃这篇笔记尚未提交的编辑。'}>
+        : remove?.kind === 'trash-folder' ? '将「' + remove.path + '」及其中的内容移到系统废纸篓。'
+          : remove?.kind === 'overwrite' ? '用当前内容覆盖磁盘上的版本，磁盘版本会保留在历史版本中。' : '将放弃这篇笔记尚未提交的编辑。'}>
       <div className="dialog-actions"><button className="button" disabled={busy} onClick={() => setRemove(null)}>取消</button>
-        <button className="button destructive" disabled={busy} onClick={() => void removeNote()}>{remove?.kind === 'discard' ? '放弃编辑' : '移到废纸篓'}</button></div>
+        <button className="button destructive" disabled={busy} onClick={() => void removeNote()}>
+          {remove?.kind === 'discard' ? '放弃编辑' : remove?.kind === 'overwrite' ? '覆盖磁盘版本' : '移到废纸篓'}</button></div>
+    </Modal>
+    <Modal open={!!moving} onOpenChange={value => { if (!value && !busy) setMoving(null); }} title="移动到"
+      description={moving ? moving.path : undefined}>
+      <div className="dialog-list folder-choices">{moving && moveTargets.map(folder => {
+        const here = folderName(moving.path) === folder;
+        return <button key={folder || '/'} disabled={busy || here} aria-current={here ? 'true' : undefined}
+          style={{ paddingInlineStart: 10 + (folder ? folder.split('/').length : 0) * 14 }}
+          onClick={() => void moveNote(moving, folder)}>
+          <Folder size={17} />{folder ? fileName(folder) : vault?.name ?? '笔记库'}{here && <small>当前位置</small>}
+        </button>;
+      })}</div>
     </Modal>
     <Modal open={recover !== null} onOpenChange={value => { if (!value) setRecover(null); }} title="恢复草稿">
       {recover?.length ? <div className="dialog-list">{recover.map(draft => <button key={draft.id}
         onClick={() => { setRecover(null); void openNote(draft.path, { draftId: draft.id }); }}><FileText size={17} />{noteName(draft.path)}<ChevronRight size={14} /></button>)}</div>
         : <p className="modal-description">没有待恢复的草稿。</p>}
     </Modal>
-    <Modal open={backlinks} onOpenChange={setBacklinks} title="反向链接">
-      {related.length ? <div className="dialog-list">{related.map((note: Note) => <button key={note.path}
-        onClick={() => { setBacklinks(false); void openNote(note.path); }}><Link2 size={17} />{note.title || noteName(note.path)}<ChevronRight size={14} /></button>)}</div>
-        : <p className="modal-description">还没有其他笔记链接到这里。</p>}
-    </Modal>
+    {relink.dialog}
+    {bulk.dialogs}
+    {session && doc && historyOpen && <VersionHistory open={historyOpen} onOpenChange={setHistoryOpen} session={session} path={doc.path}
+      view={() => buffer.active.current?.view ?? null} writable={!!doc.writable && !locked} save={() => buffer.flush()} notify={notify} />}
     {(settingsOpen || settingsMounted) && <Suspense fallback={null}><SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings}
-      vault={vault} session={session} onOpenVault={() => void chooseVault()}
-      onRevealVault={() => revealFolder('')} notify={notify} /></Suspense>}
+      vault={vault} session={session} onOpenVault={onOpenVault} onOpenRestored={onOpenRestored}
+      onRevealVault={onRevealVault} notify={notify} flush={flushNote} templates={templates.map(item => item.path)} /></Suspense>}
   </TooltipProvider>;
 }

@@ -77,6 +77,11 @@
 .settings-toggle input:checked + span::before { transform: translateX(14px); }
 .settings-toggle:active input:checked + span::before { transform: translateX(11px); }
 .settings-shortcuts { margin: 0; }
+.settings-shortcut-group + .settings-shortcut-group { margin-top: 18px; }
+.settings-shortcut-group h3 { margin: 0 0 4px; font-size: 12px; font-weight: 620; color: var(--ink-muted); }
+.settings-range { display: flex; align-items: center; gap: 12px; min-height: 33px; }
+.settings-range input { flex: 1; min-width: 0; }
+.settings-range output { min-width: 48px; font-variant-numeric: tabular-nums; color: var(--ink-secondary); }
 .settings-shortcuts > div { min-height: 39px; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-shortcuts > div + div { border-top: 1px solid var(--line); }
 .settings-shortcuts dt { display: flex; align-items: center; gap: 9px; }
@@ -164,6 +169,26 @@
 }
 .settings-test-result.is-ok { background: var(--accent-tint); border-color: var(--accent); color: var(--accent-strong); }
 .settings-test-result.is-error { background: color-mix(in srgb, var(--danger) 10%, var(--panel)); border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); color: var(--danger); }
+
+.settings-field textarea.is-masked { -webkit-text-security: disc; }
+.settings-reveal { display: inline-flex; align-items: center; gap: 3px; font-size: 11px; font-weight: 400; }
+.settings-confirm {
+  display: grid; gap: 8px; padding: 11px 13px; border-radius: 9px; font-size: 12.5px; line-height: 1.5;
+  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--line)); background: color-mix(in srgb, var(--danger) 6%, var(--panel));
+}
+.settings-confirm > strong { font-weight: 620; color: var(--ink); }
+.settings-confirm .settings-backup-actions { justify-content: flex-end; }
+.settings-confirm .settings-backup-actions .button { min-height: 30px; }
+.settings-confirm-list {
+  margin: 0; padding: 6px 9px; max-height: 148px; overflow-y: auto; list-style: none;
+  border: 1px solid var(--line); border-radius: 7px; background: var(--panel); font-size: 11.5px; color: var(--ink-secondary);
+}
+.settings-confirm-list li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.7; }
+.settings-confirm-list code { font: 11.5px var(--mono); }
+.settings-skipped { display: grid; gap: 6px; font-size: 12px; color: var(--ink-secondary); }
+.settings-skipped summary { cursor: pointer; color: var(--danger); }
+.settings-skipped[open] summary { margin-bottom: 6px; }
+.settings-skipped .settings-note-tip { margin-bottom: 6px; }
 
 @media (max-width: 560px) {
   .image-bed-providers, .settings-field-grid { grid-template-columns: 1fr; }

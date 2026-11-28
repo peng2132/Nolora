@@ -1,0 +1,91 @@
+import { useEffect, useRef, useSyncExternalStore } from 'react';
+import { desktop, native } from './desktop';
+import { exampleSession } from './examples';
+import { problem, type Vault } from './types';
+
+export interface BackupConfig {
+  enabled: boolean;
+  dir: string;
+  interval: 'daily' | 'weekly';
+  keep: number;
+  /** When the last backup finished, or 0. */
+  last: number;
+  /** When the last attempt failed, so a failing backup is not retried on every focus. */
+  failed: number;
+  error: string;
+}
+
+export const defaultBackup: BackupConfig = { enabled: false, dir: '', interval: 'daily', keep: 10, last: 0, failed: 0, error: '' };
+const day = 86_400_000;
+const keyOf = (vaultId: string) => 'nolora.backup.' + vaultId;
+const listeners = new Set<() => void>();
+const cache = new Map<string, BackupConfig>();
+
+export function backupConfig(vaultId: string): BackupConfig {
+  let config = cache.get(vaultId);
+  if (!config) {
+    try { config = { ...defaultBackup, ...JSON.parse(localStorage.getItem(keyOf(vaultId)) ?? '{}') as Partial<BackupConfig> }; }
+    catch { config = defaultBackup; }
+    cache.set(vaultId, config);
+  }
+  return config;
+}
+
+export function updateBackup(vaultId: string, patch: Partial<BackupConfig>) {
+  const next = { ...backupConfig(vaultId), ...patch };
+  cache.set(vaultId, next);
+  try { localStorage.setItem(keyOf(vaultId), JSON.stringify(next)); } catch { /* kept for this session */ }
+  listeners.forEach(listener => listener());
+}
+
+const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
+export const useBackupConfig = (vaultId: string) => useSyncExternalStore(subscribe, () => backupConfig(vaultId));
+
+const running = new Set<string>();
+
+/** Saves the open note, then writes a backup into the chosen folder. Resolves the error message, or ''. */
+export async function backupNow(session: string, vaultId: string, flush: () => Promise<void>) {
+  const config = backupConfig(vaultId);
+  if (!config.dir || running.has(vaultId)) return '';
+  running.add(vaultId);
+  try {
+    // A note that cannot be saved right now still leaves the rest of the library worth backing up.
+    await flush().catch(() => {});
+    await desktop.backupTo(session, config.dir, Math.max(1, config.keep));
+    updateBackup(vaultId, { last: Date.now(), failed: 0, error: '' });
+    return '';
+  } catch (error) {
+    const message = problem(error).message;
+    updateBackup(vaultId, { failed: Date.now(), error: message });
+    return message;
+  } finally {
+    running.delete(vaultId);
+  }
+}
+
+function due(config: BackupConfig) {
+  if (!config.enabled || !config.dir) return false;
+  const now = Date.now();
+  if (config.failed && now - config.failed < 3_600_000) return false;
+  return now - config.last >= (config.interval === 'weekly' ? 7 * day : day);
+}
+
+/** Backs the library up when a backup is due: on opening it and whenever the window comes back. */
+export function useAutoBackup(vault: Vault | null, flush: () => Promise<void>, notify: (message: string) => void) {
+  const latest = useRef({ flush, notify });
+  latest.current = { flush, notify };
+  const session = vault?.sessionId, vaultId = vault?.vaultId;
+  useEffect(() => {
+    if (!native || !session || !vaultId || session === exampleSession) return;
+    const check = () => {
+      if (!due(backupConfig(vaultId))) return;
+      void backupNow(session, vaultId, () => latest.current.flush()).then(error => {
+        if (error) latest.current.notify('自动备份失败：' + error);
+      });
+    };
+    // Not in the first seconds after opening: the library is still being read then.
+    const timer = window.setTimeout(check, 8000);
+    window.addEventListener('focus', check);
+    return () => { window.clearTimeout(timer); window.removeEventListener('focus', check); };
+  }, [session, vaultId]);
+}

@@ -99,11 +99,17 @@ export function defaultImageBedConfig(): ImageBedConfig {
   };
 }
 
-export const customPresets: Record<string, { label: string; patch: Partial<ImageBedConfig['custom']> }> = {
+/**
+ * Starting points for common services. Where the address is the user's own server the
+ * endpoint is left empty and shown as a hint: a made-up host that resolves would receive
+ * the user's images.
+ */
+export const customPresets: Record<string, { label: string; endpointHint?: string; patch: Partial<ImageBedConfig['custom']> }> = {
   lsky: {
     label: '兰空 Lsky Pro',
+    endpointHint: 'https://你的兰空域名/api/v1/upload',
     patch: {
-      endpoint: 'https://your-lsky-domain.com/api/v1/upload',
+      endpoint: '',
       method: 'POST',
       uploadMode: 'multipart',
       fileField: 'file',
@@ -128,8 +134,9 @@ export const customPresets: Record<string, { label: string; patch: Partial<Image
   },
   chevereto: {
     label: 'Chevereto',
+    endpointHint: 'https://你的站点/api/1/upload',
     patch: {
-      endpoint: 'https://your-site.com/api/1/upload',
+      endpoint: '',
       method: 'POST',
       uploadMode: 'multipart',
       fileField: 'source',
@@ -141,8 +148,9 @@ export const customPresets: Record<string, { label: string; patch: Partial<Image
   },
   worker: {
     label: '自建 HTTP / Worker',
+    endpointHint: 'https://你的上传接口地址',
     patch: {
-      endpoint: 'https://upload.your-domain.com/upload',
+      endpoint: '',
       method: 'POST',
       uploadMode: 'multipart',
       fileField: 'file',
@@ -156,10 +164,59 @@ export const customPresets: Record<string, { label: string; patch: Partial<Image
 
 const VALID_PROVIDERS: ImageBedProvider[] = ['local', 'picgo', 's3', 'github', 'custom'];
 
-export function loadImageBedConfig(): ImageBedConfig {
+/** The credentials kept out of `localStorage`: one JSON value in the OS credential store. */
+type Secrets = { s3SecretAccessKey: string; githubToken: string; customHeadersJson: string };
+type SecretField = keyof Secrets;
+const SECRET_KEY = 'image-bed';
+const SECRET_FIELDS: readonly SecretField[] = ['s3SecretAccessKey', 'githubToken', 'customHeadersJson'];
+const BLANK_SECRETS: Secrets = { s3SecretAccessKey: '', githubToken: '', customHeadersJson: '{}' };
+
+function secretsOf(config: ImageBedConfig): Secrets {
+  return {
+    s3SecretAccessKey: config.s3.secretAccessKey,
+    githubToken: config.github.token,
+    customHeadersJson: config.custom.headersJson,
+  };
+}
+
+function withSecrets(config: ImageBedConfig, secrets: Secrets): ImageBedConfig {
+  return {
+    ...config,
+    s3: { ...config.s3, secretAccessKey: secrets.s3SecretAccessKey },
+    github: { ...config.github, token: secrets.githubToken },
+    custom: { ...config.custom, headersJson: secrets.customHeadersJson },
+  };
+}
+
+function blankSecret(field: SecretField, value: string) {
+  const text = value.trim();
+  return !text || (field === 'customHeadersJson' && text.replace(/\s+/g, '') === '{}');
+}
+
+function sameSecrets(a: Secrets, b: Secrets) {
+  return SECRET_FIELDS.every(field => a[field] === b[field]);
+}
+
+let unsaved: ImageBedConfig | null = null;
+let saveTimer: ReturnType<typeof setTimeout> | undefined;
+/**
+ * Where the secrets live. `pending`: the OS store has not answered yet, so everything behaves
+ * as it always did (all of it in `localStorage`). `local`: no OS store here, same behaviour.
+ * `os`: `localStorage` holds the plain settings and the secrets come from `stored`.
+ */
+let secretMode: 'pending' | 'os' | 'local' = isTauri() ? 'pending' : 'local';
+let stored: Secrets = BLANK_SECRETS;
+let secretsDirty = false;
+let secretWrites: Promise<void> = Promise.resolve();
+let hydration: Promise<ImageBedConfig> | null = null;
+// The settings state is created before the OS store answers, so it starts without the stored
+// secrets. Until a field has come back holding a value, an empty one means "not loaded", not
+// "the user cleared it", and must not erase what the store holds.
+const delivered: Record<SecretField, boolean> = { s3SecretAccessKey: true, githubToken: true, customHeadersJson: true };
+
+function parseStoredConfig(raw: string | null): ImageBedConfig {
   const base = defaultImageBedConfig();
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return base;
     const parsed = JSON.parse(raw) as Partial<ImageBedConfig> | null;
     if (!parsed || typeof parsed !== 'object') return base;
@@ -189,8 +246,170 @@ export function loadImageBedConfig(): ImageBedConfig {
   }
 }
 
+function readLocalConfig(): ImageBedConfig {
+  try {
+    return parseStoredConfig(localStorage.getItem(STORAGE_KEY));
+  } catch {
+    return defaultImageBedConfig();
+  }
+}
+
+/** The configuration in effect. Synchronous: the stored secrets are included once `hydrateImageBedSecrets` has loaded them. */
+export function loadImageBedConfig(): ImageBedConfig {
+  // Edits not yet written to storage are already the configuration in effect.
+  const config = unsaved ?? readLocalConfig();
+  return secretMode === 'os' ? withSecrets(config, stored) : config;
+}
+
+function parseSecrets(raw: string | null): Secrets {
+  const secrets = { ...BLANK_SECRETS };
+  if (!raw) return secrets;
+  try {
+    const parsed = JSON.parse(raw) as Partial<Record<SecretField, unknown>> | null;
+    if (parsed && typeof parsed === 'object') {
+      for (const field of SECRET_FIELDS) {
+        const value = parsed[field];
+        if (typeof value === 'string') secrets[field] = value;
+      }
+    }
+  } catch {
+    // An unreadable entry is treated as empty; the next save replaces it.
+  }
+  return secrets;
+}
+
+function writeSecrets(secrets: Secrets): Promise<void> {
+  const empty = SECRET_FIELDS.every(field => blankSecret(field, secrets[field]));
+  return invoke<void>('store_secret', { key: SECRET_KEY, value: empty ? null : JSON.stringify(secrets) });
+}
+
+/** The OS store stopped working: go back to keeping everything in `localStorage` so nothing is lost. */
+function keepSecretsLocally() {
+  if (secretMode !== 'os') return;
+  secretMode = 'local';
+  secretsDirty = false;
+  if (unsaved) unsaved = withSecrets(unsaved, stored);
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(withSecrets(readLocalConfig(), stored)));
+  } catch {
+    // Storage is full or unavailable: the secrets stay in memory for this session.
+  }
+}
+
+function persistSecrets() {
+  secretsDirty = false;
+  const snapshot = stored;
+  // Queued so that an older value can never land after a newer one.
+  secretWrites = secretWrites.then(() => {
+    if (secretMode === 'os') return writeSecrets(snapshot);
+  }).catch(keepSecretsLocally);
+}
+
+/** Takes the secrets of a configuration being saved into the cache that the OS store is written from. */
+function absorbSecrets(config: ImageBedConfig) {
+  const incoming = secretsOf(config);
+  for (const field of SECRET_FIELDS) {
+    const value = incoming[field];
+    if (!delivered[field] && blankSecret(field, value)) continue;
+    delivered[field] = true;
+    if (stored[field] !== value) {
+      stored = { ...stored, [field]: value };
+      secretsDirty = true;
+    }
+  }
+}
+
+/**
+ * Loads the secrets from the OS credential store and resolves with the full configuration.
+ * Secrets still found in `localStorage` (an older version, or a session in which the store was
+ * unavailable) are moved over; they are removed from `localStorage` only once the store has
+ * accepted them. Without a usable store everything stays in `localStorage` as before.
+ */
+export function hydrateImageBedSecrets(): Promise<ImageBedConfig> {
+  hydration ??= (async () => {
+    if (secretMode !== 'pending') return loadImageBedConfig();
+    try {
+      const inStore = parseSecrets(await invoke<string | null>('load_secret', { key: SECRET_KEY }));
+      let written = inStore;
+      let fromStore: SecretField[] = [];
+      // A save can slip in while the store is being written; go round again until it has what is local.
+      for (let round = 0; ; round++) {
+        const local = secretsOf(unsaved ?? readLocalConfig());
+        const next = { ...written };
+        fromStore = [];
+        for (const field of SECRET_FIELDS) {
+          // A secret found locally is the older installation's, or newer than the store's.
+          if (!blankSecret(field, local[field])) next[field] = local[field];
+          else if (!blankSecret(field, next[field])) fromStore.push(field);
+        }
+        if (sameSecrets(next, written)) break;
+        if (round === 3) throw new Error('settings kept changing');
+        await writeSecrets(next);
+        written = next;
+      }
+      stored = written;
+      for (const field of SECRET_FIELDS) delivered[field] = !fromStore.includes(field);
+      secretMode = 'os';
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(withSecrets(readLocalConfig(), BLANK_SECRETS)));
+    } catch {
+      // No usable store (or it refused the write): `localStorage` still holds everything.
+      if (secretMode === 'os') keepSecretsLocally();
+      else secretMode = 'local';
+    }
+    return loadImageBedConfig();
+  })();
+  return hydration;
+}
+
+/** Settings state created before the store answered has empty fields where the store holds a secret. */
+function withStoredSecrets(config: ImageBedConfig): ImageBedConfig {
+  if (secretMode !== 'os' || SECRET_FIELDS.every(field => delivered[field])) return config;
+  const secrets = secretsOf(config);
+  for (const field of SECRET_FIELDS) {
+    if (!delivered[field] && blankSecret(field, secrets[field])) secrets[field] = stored[field];
+  }
+  return withSecrets(config, secrets);
+}
+
+/** Writes pending settings to storage now: plain settings to `localStorage`, secrets to the OS store. */
+export function flushImageBedConfig() {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  if (unsaved) {
+    try {
+      const plain = secretMode === 'os' ? withSecrets(unsaved, BLANK_SECRETS) : unsaved;
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(plain));
+      unsaved = null;
+    } catch {
+      // Storage is full or unavailable: the settings stay in effect for this session.
+    }
+  }
+  if (secretsDirty && secretMode === 'os') persistSecrets();
+}
+
+/**
+ * Remembers the configuration. The write is delayed briefly so that typing a secret does
+ * not rewrite storage on every keystroke; it is flushed when the window loses focus or closes.
+ */
 export function saveImageBedConfig(config: ImageBedConfig) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+  unsaved = config;
+  if (secretMode === 'os') absorbSecrets(config);
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(flushImageBedConfig, 400);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushImageBedConfig);
+  window.addEventListener('blur', flushImageBedConfig);
+  document.addEventListener('visibilitychange', flushImageBedConfig);
+}
+
+/** The message of anything thrown: an Error, a string, or the `{ code, message }` a Rust command rejects with. */
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message;
+  return '未知错误';
 }
 
 function pad2(n: number) {
@@ -214,7 +433,41 @@ function sanitizeStem(raw: string): string {
     .slice(0, 48);
 }
 
-function inferExtension(blob: Blob, originalName?: string): { ext: string; mime: string } {
+type ImageKind = { ext: string; mime: string };
+
+/** The image type its first bytes declare, or null when they are not a known image. */
+export function sniffImageKind(bytes: Uint8Array): ImageKind | null {
+  const ascii = (from: number, text: string) => text.split('').every((char, i) => bytes[from + i] === char.charCodeAt(0));
+  if (bytes[0] === 0x89 && ascii(1, 'PNG')) return { ext: 'png', mime: 'image/png' };
+  if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { ext: 'jpg', mime: 'image/jpeg' };
+  if (ascii(0, 'GIF87a') || ascii(0, 'GIF89a')) return { ext: 'gif', mime: 'image/gif' };
+  if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return { ext: 'webp', mime: 'image/webp' };
+  if (ascii(4, 'ftyp')) {
+    const brand = String.fromCharCode(...bytes.subarray(8, 12));
+    if (brand === 'avif' || brand === 'avis') return { ext: 'avif', mime: 'image/avif' };
+    if (['heic', 'heix', 'hevc', 'hevx', 'mif1', 'msf1'].includes(brand)) return { ext: 'heic', mime: 'image/heic' };
+  }
+  if (ascii(0, 'BM')) return { ext: 'bmp', mime: 'image/bmp' };
+  if (ascii(0, 'II*\0') || ascii(0, 'MM\0*')) return { ext: 'tiff', mime: 'image/tiff' };
+  if (bytes[0] === 0 && bytes[1] === 0 && bytes[2] === 1 && bytes[3] === 0) return { ext: 'ico', mime: 'image/x-icon' };
+  const head = new TextDecoder().decode(bytes.subarray(0, 512)).replace(/^\ufeff/, '').trimStart().toLowerCase();
+  if (head.startsWith('<svg') || ((head.startsWith('<?xml') || head.startsWith('<!--')) && head.includes('<svg'))) {
+    return { ext: 'svg', mime: 'image/svg+xml' };
+  }
+  return null;
+}
+
+/** A short, stable fingerprint of the content (FNV-1a), to tell apart files that share a name. */
+function contentHash(bytes: Uint8Array): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) {
+    hash ^= bytes[i];
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+function inferExtension(blob: Blob, originalName?: string): ImageKind {
   const mime = (blob.type || '').toLowerCase();
   if (mime.includes('png')) return { ext: 'png', mime: 'image/png' };
   if (mime.includes('jpeg') || mime.includes('jpg')) return { ext: 'jpg', mime: 'image/jpeg' };
@@ -254,12 +507,18 @@ export function buildImageFileName(
   blob: Blob,
   originalName?: string,
   now = new Date(),
+  /** What is known from the bytes: the real type, and a fingerprint for the kept original name. */
+  known: { kind?: ImageKind; hash?: string } = {},
 ): { filename: string; mime: string } {
-  const { ext, mime } = inferExtension(blob, originalName);
+  const { ext, mime } = known.kind ?? inferExtension(blob, originalName);
   const rand = randomHex(2);
   const cleanOriginal = sanitizeStem(originalName || '');
   if (!config.timestampRename) {
-    const stem = cleanOriginal || `img-${expandTokens('{timestamp}', now, rand, '')}-${rand}`;
+    // Pasted images are all called "image.png": without a fingerprint each upload would
+    // overwrite the last one on the remote side.
+    const stem = cleanOriginal
+      ? known.hash ? `${cleanOriginal}-${known.hash}` : cleanOriginal
+      : `img-${expandTokens('{timestamp}', now, rand, '')}-${rand}`;
     return { filename: `${stem}.${ext}`, mime };
   }
   const tpl = (config.nameTemplate || '{timestamp}-{rand}').trim() || '{timestamp}-{rand}';
@@ -278,11 +537,13 @@ export function buildImageFileName(
 }
 
 export function expandPathPrefix(prefix: string, now = new Date()): string {
-  const expanded = expandTokens(prefix, now, '', '')
+  return expandTokens(prefix, now, '', '')
     .replaceAll('\\', '/')
-    .replace(/\/+/g, '/')
-    .replace(/^\/+|\/+$/g, '');
-  return expanded;
+    .split('/')
+    .map(segment => segment.trim())
+    // `.` and `..` would be resolved away by the URL parser after the request was signed.
+    .filter(segment => segment && segment !== '.' && segment !== '..')
+    .join('/');
 }
 
 export function previewImageTarget(config: ImageBedConfig): string {
@@ -351,6 +612,46 @@ export function bytesToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+/** What the host accepts for one image, and for one request body (`IMAGE_LIMIT` and `http_upload` in commands.rs). */
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const MAX_BODY_BYTES = 28 * 1024 * 1024;
+
+function megabytes(size: number) {
+  return (size / (1024 * 1024)).toFixed(1) + ' MB';
+}
+
+function asBlob(data: Uint8Array | Blob): Blob {
+  if (data instanceof Blob) return data;
+  const copy = new Uint8Array(data.byteLength);
+  copy.set(data);
+  return new Blob([copy.buffer]);
+}
+
+/** Base64 without holding the main thread: megabytes through `btoa` freeze typing and scrolling. */
+export async function encodeBase64(data: Uint8Array | Blob): Promise<string> {
+  if (typeof FileReader !== 'undefined') {
+    // The browser encodes a data URL off the main thread.
+    return new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = reader.result as string;
+        resolve(result.slice(result.indexOf(',') + 1));
+      };
+      reader.onerror = () => reject(new Error('图片数据读取失败'));
+      reader.readAsDataURL(asBlob(data));
+    });
+  }
+  const bytes = data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+  // A multiple of three bytes per slice, so the pieces join without padding in between.
+  const slice = 3 * 0x40000;
+  let encoded = '';
+  for (let at = 0; at < bytes.length; at += slice) {
+    encoded += bytesToBase64(bytes.subarray(at, at + slice));
+    await new Promise(resolve => setTimeout(resolve));
+  }
+  return encoded;
+}
+
 export function base64ToBytes(encoded: string): Uint8Array {
   const binary = atob(encoded);
   const bytes = new Uint8Array(binary.length);
@@ -391,14 +692,19 @@ async function defaultSendHttp(
   method: 'POST' | 'PUT',
   url: string,
   headers: Array<[string, string]>,
-  body: Uint8Array,
+  body: Uint8Array | Blob,
 ): Promise<HttpUploadResponse> {
+  const size = body instanceof Blob ? body.size : body.byteLength;
   if (isTauri()) {
+    // Refused here, before megabytes are encoded only for the host to turn them away.
+    if (size > MAX_BODY_BYTES) {
+      throw new Error(`上传数据有 ${megabytes(size)}，超过 ${megabytes(MAX_BODY_BYTES)} 的上限`);
+    }
     return invoke<HttpUploadResponse>('http_upload', {
       method,
       url,
       headers,
-      bodyBase64: bytesToBase64(body),
+      bodyBase64: await encodeBase64(body),
     });
   }
   const initHeaders: Record<string, string> = {};
@@ -406,9 +712,7 @@ async function defaultSendHttp(
     if (key.toLowerCase() === 'host') continue;
     initHeaders[key] = value;
   }
-  const copy = new Uint8Array(body.byteLength);
-  copy.set(body);
-  const response = await fetch(url, { method, headers: initHeaders, body: copy.buffer });
+  const response = await fetch(url, { method, headers: initHeaders, body: asBlob(body) });
   return { status: response.status, body: await response.text() };
 }
 
@@ -422,7 +726,7 @@ async function defaultSendPicGoTemp(
     return invoke<HttpUploadResponse>('picgo_upload_temp', {
       endpoint,
       filename,
-      bytesBase64: bytesToBase64(bytes),
+      bytesBase64: await encodeBase64(bytes),
     });
   }
   const { contentType, body } = buildMultipartBody('file', filename, mime, bytes);
@@ -459,11 +763,16 @@ function autoExtractUrl(parsed: unknown): string | null {
   return null;
 }
 
+/** Percent-encoding as RFC 3986 and AWS Signature V4 require: `!'()*` are encoded too. */
+function encodeSegment(segment: string): string {
+  return encodeURIComponent(segment).replace(/[!'()*]/g, char => '%' + char.charCodeAt(0).toString(16).toUpperCase());
+}
+
 function encodeS3Path(path: string): string {
   return path
     .split('/')
     .filter(Boolean)
-    .map(segment => encodeURIComponent(segment))
+    .map(encodeSegment)
     .join('/');
 }
 
@@ -527,7 +836,7 @@ async function uploadS3(
   let targetUrl: string;
   if (forcePathStyle) {
     host = parsedUrl.host;
-    canonicalUri = `${basePath}/${encodeURIComponent(cleanBucket)}/${encodedKey}`;
+    canonicalUri = `${basePath}/${encodeSegment(cleanBucket)}/${encodedKey}`;
     targetUrl = `${parsedUrl.origin}${canonicalUri}`;
   } else {
     host = `${cleanBucket}.${parsedUrl.host}`;
@@ -595,11 +904,42 @@ async function uploadS3(
   return targetUrl;
 }
 
+/**
+ * Uploads of this session, by the repository path first asked for. The raw address of a new file
+ * can lag behind for minutes, and a private repository cannot be read back at all.
+ */
+const githubUploads = new Map<string, ImageUploadResult & { digest: string }>();
+
+function rememberGithubUpload(key: string, digest: string, result: ImageUploadResult) {
+  githubUploads.delete(key);
+  githubUploads.set(key, { ...result, digest });
+  if (githubUploads.size > 200) githubUploads.delete(githubUploads.keys().next().value!);
+}
+
+/** Whether the file already published at `url` is byte for byte the one being uploaded. */
+async function sameRemoteImage(url: string, bytes: Uint8Array, digest: string): Promise<boolean> {
+  try {
+    let existing: Uint8Array;
+    if (isTauri()) {
+      // The webview CSP blocks a direct fetch; the host only hands back image content.
+      existing = new Uint8Array(await invoke<ArrayBuffer>('fetch_remote_image', { url }));
+    } else {
+      const response = await fetch(url);
+      if (!response.ok) return false;
+      existing = new Uint8Array(await response.arrayBuffer());
+    }
+    return existing.length === bytes.length && await sha256Hex(existing) === digest;
+  } catch {
+    // Unreadable (a private repository, say): not known to be the same.
+    return false;
+  }
+}
+
 async function uploadGithub(
   config: ImageBedConfig,
   bytes: Uint8Array,
   filename: string,
-): Promise<string> {
+): Promise<ImageUploadResult> {
   const repo = config.github.repo.trim().replace(/^\/+|\/+$/g, '');
   const branch = config.github.branch.trim() || 'main';
   const token = config.github.token.trim();
@@ -610,43 +950,63 @@ async function uploadGithub(
     throw new Error('请填写 GitHub Personal Access Token');
   }
   const prefix = expandPathPrefix(config.github.pathPrefix);
-  const rawKey = prefix ? `${prefix}/${filename}` : filename;
-  const encodedKey = encodeS3Path(rawKey);
-  const apiUrl = `https://api.github.com/repos/${repo}/contents/${encodedKey}`;
-
-  const bodyBytes = new TextEncoder().encode(JSON.stringify({
-    message: `Upload ${filename} via Nolora`,
-    content: bytesToBase64(bytes),
-    branch,
-  }));
-
-  const response = await defaultSendHttp(
-    'PUT',
-    apiUrl,
-    [
-      ['Authorization', `Bearer ${token}`],
-      ['Accept', 'application/vnd.github+json'],
-      ['Content-Type', 'application/json'],
-      ['User-Agent', 'Nolora'],
-    ],
-    bodyBytes,
-  );
-  if (response.status < 200 || response.status >= 300) {
-    throw new Error(`GitHub 上传失败（HTTP ${response.status}）：${response.body.slice(0, 180)}`);
-  }
-
   const domain = config.github.customDomain.trim().replace(/\/+$/, '');
-  if (domain) {
-    const cleanDomain = /^https?:\/\//i.test(domain) ? domain : `https://${domain}`;
-    return `${cleanDomain}/${encodedKey}`;
+  const keyOf = (name: string) => encodeS3Path(prefix ? `${prefix}/${name}` : name);
+  const publicUrl = (encodedKey: string) => domain
+    ? `${/^https?:\/\//i.test(domain) ? domain : `https://${domain}`}/${encodedKey}`
+    : `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${encodedKey}`;
+  const memoKey = `${repo}\n${branch}\n${keyOf(filename)}`;
+  const digest = await sha256Hex(bytes);
+  const content = await encodeBase64(bytes);
+
+  let name = filename;
+  for (let attempt = 0; ; attempt++) {
+    const encodedKey = keyOf(name);
+    // Assembled as a Blob so the encoded image is not copied through another string.
+    const head = `{"message":${JSON.stringify(`Upload ${name} via Nolora`)},"branch":${JSON.stringify(branch)},"content":"`;
+    const response = await defaultSendHttp(
+      'PUT',
+      `https://api.github.com/repos/${repo}/contents/${encodedKey}`,
+      [
+        ['Authorization', `Bearer ${token}`],
+        ['Accept', 'application/vnd.github+json'],
+        ['Content-Type', 'application/json'],
+        ['User-Agent', 'Nolora'],
+      ],
+      new Blob([head, content, '"}']),
+    );
+    if (response.status >= 200 && response.status < 300) {
+      let url = publicUrl(encodedKey);
+      if (!domain) {
+        try {
+          const parsed = JSON.parse(response.body) as { content?: { download_url?: string } };
+          if (parsed.content?.download_url) url = parsed.content.download_url;
+        } catch {
+          // Fallback to standard raw.githubusercontent.com path
+        }
+      }
+      rememberGithubUpload(memoKey, digest, { url, filename: name });
+      return { url, filename: name };
+    }
+    // Creating a file that exists is refused for want of its `sha`. With 时间戳重命名 off the name
+    // is the same every time, so the same picture pasted (or tested) twice lands here.
+    const taken = response.status === 422 && /\bsha\b/i.test(response.body);
+    if (!taken || attempt >= 3) {
+      throw new Error(`GitHub 上传失败（HTTP ${response.status}）：${response.body.slice(0, 180)}`);
+    }
+    if (attempt === 0) {
+      const known = githubUploads.get(memoKey);
+      if (known?.digest === digest) return { url: known.url, filename: known.filename };
+      if (!known && await sameRemoteImage(publicUrl(encodedKey), bytes, digest)) {
+        const result = { url: publicUrl(encodedKey), filename: name };
+        rememberGithubUpload(memoKey, digest, result);
+        return result;
+      }
+    }
+    // Different content under this name: keep both.
+    const dot = filename.lastIndexOf('.');
+    name = `${filename.slice(0, dot)}-${randomHex(3)}${filename.slice(dot)}`;
   }
-  try {
-    const parsed = JSON.parse(response.body) as { content?: { download_url?: string } };
-    if (parsed.content?.download_url) return parsed.content.download_url;
-  } catch {
-    // Fallback to standard raw.githubusercontent.com path
-  }
-  return `https://raw.githubusercontent.com/${repo}/${encodeURIComponent(branch)}/${encodedKey}`;
 }
 
 function parseJsonObject(text: string, label: string): Record<string, string> {
@@ -686,7 +1046,7 @@ async function uploadCustom(
   const customHeaders = parseJsonObject(headersJson, '自定义请求头');
   const extraFields = parseJsonObject(extraFieldsJson, '附加字段');
   const headerEntries: Array<[string, string]> = Object.entries(customHeaders);
-  let body: Uint8Array;
+  let body: Uint8Array | Blob;
 
   if (uploadMode === 'binary') {
     if (!headerEntries.some(([k]) => k.toLowerCase() === 'content-type')) {
@@ -699,11 +1059,11 @@ async function uploadCustom(
     }
     const payload = {
       ...extraFields,
-      [fileField.trim() || 'file']: bytesToBase64(bytes),
+      [fileField.trim() || 'file']: await encodeBase64(bytes),
       filename,
       mime,
     };
-    body = new TextEncoder().encode(JSON.stringify(payload));
+    body = new Blob([JSON.stringify(payload)]);
   } else {
     const multipart = buildMultipartBody(fileField.trim() || 'file', filename, mime, bytes, extraFields);
     const filtered = headerEntries.filter(([k]) => k.toLowerCase() !== 'content-type');
@@ -745,15 +1105,26 @@ async function uploadCustom(
 
 /** Upload an image Blob using the given image-bed configuration. */
 export async function uploadToImageBed(
-  config: ImageBedConfig,
+  given: ImageBedConfig,
   blob: Blob,
   originalName?: string,
 ): Promise<ImageUploadResult> {
+  const config = withStoredSecrets(given);
   if (config.provider === 'local') {
     throw new Error('当前使用本地笔记库存储，请先选择图床服务');
   }
-  const { filename, mime } = buildImageFileName(config, blob, originalName);
+  // Checked before anything is read or encoded; the host would only refuse it afterwards.
+  if (blob.size > MAX_IMAGE_BYTES) {
+    throw new Error(`图片有 ${megabytes(blob.size)}，超过图床上传的 ${megabytes(MAX_IMAGE_BYTES)} 上限`);
+  }
   const bytes = new Uint8Array(await blob.arrayBuffer());
+  // Name and label the file by what it is, not by what the clipboard or extension claims:
+  // an unknown type used to go up as "image/png" and never display.
+  const kind = sniffImageKind(bytes);
+  if (!kind) throw new Error('无法识别这个文件的图片格式，已取消上传');
+  // The fingerprint is only part of the name when the original one is kept.
+  const hash = config.timestampRename ? undefined : contentHash(bytes);
+  const { filename, mime } = buildImageFileName(config, blob, originalName, new Date(), { kind, hash });
   let url: string;
   switch (config.provider) {
     case 'picgo':
@@ -763,8 +1134,7 @@ export async function uploadToImageBed(
       url = await uploadS3(config, bytes, filename, mime);
       break;
     case 'github':
-      url = await uploadGithub(config, bytes, filename);
-      break;
+      return uploadGithub(config, bytes, filename);
     case 'custom':
       url = await uploadCustom(config, bytes, filename, mime);
       break;
@@ -811,7 +1181,7 @@ export async function storeNoteImage(
     const result = await uploadToImageBed(config, blob, originalName);
     return { url: result.url, filename: result.filename, remote: true, provider: config.provider };
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    const message = errorMessage(error);
     if (!config.fallbackToLocal) throw error;
     const url = await saveLocal(blob, filename);
     return { url, filename, remote: false, fallbackError: message };

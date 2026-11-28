@@ -7,17 +7,18 @@ const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_TASKLISTS)
     .union(Options::ENABLE_STRIKETHROUGH)
     .union(Options::ENABLE_FOOTNOTES)
+    .union(Options::ENABLE_MATH)
     .union(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS)
     .union(Options::ENABLE_WIKILINKS);
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Link {
     pub target: String,
     pub wiki: bool,
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Structure {
     pub title: String,
     pub tags: Vec<String>,
@@ -37,11 +38,60 @@ struct Frontmatter {
     tags: Option<Tags>,
 }
 
+/// Collects the `#tag`s written in one run of prose. A tag starts at the beginning of a line or
+/// after white space and runs over letters, digits, `_`, `-` and `/`; a bare number is not one.
+fn inline_tags(source: &str, range: std::ops::Range<usize>, line_start: bool, tags: &mut Vec<String>) {
+    let Some(prose) = source.get(range.clone()) else {
+        return;
+    };
+    for (offset, _) in prose.match_indices('#') {
+        let at = range.start + offset;
+        let allowed = match source[..at].chars().next_back() {
+            None => true,
+            Some('\\') => false,
+            Some(before) if before.is_whitespace() => true,
+            Some(_) => offset == 0 && line_start,
+        };
+        // The source is read past the run on purpose: `_` and `-` can split one word into several.
+        let tag: String = source[at + 1..]
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+            .take(96)
+            .collect();
+        let tag = tag.trim_end_matches('/');
+        if allowed && tags.len() < 256 && tag.chars().any(|c| !c.is_numeric()) {
+            tags.push(tag.nfc().collect());
+        }
+    }
+}
+
 pub fn parse_structure(text: &str) -> Structure {
     let mut structure = Structure::default();
     let (mut heading, mut metadata) = (false, false);
     let mut title = String::new();
-    for event in Parser::new_ext(text, OPTIONS) {
+    // Tags are read where prose is: not in code, link or image text, front matter or raw HTML.
+    let (mut code, mut linked, mut line_start) = (false, 0u32, true);
+    let mut tags = Vec::new();
+    for (event, range) in Parser::new_ext(text, OPTIONS).into_offset_iter() {
+        match &event {
+            Event::Text(_) if !metadata && !code && linked == 0 => {
+                inline_tags(text, range, line_start, &mut tags)
+            }
+            Event::Start(Tag::CodeBlock(_)) => code = true,
+            Event::End(TagEnd::CodeBlock) => code = false,
+            Event::Start(Tag::Link { .. } | Tag::Image { .. }) => linked += 1,
+            Event::End(TagEnd::Link | TagEnd::Image) => linked = linked.saturating_sub(1),
+            _ => (),
+        }
+        line_start = match &event {
+            Event::SoftBreak | Event::HardBreak => true,
+            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough | Tag::Link { .. })
+            | Event::Start(Tag::Image { .. })
+            | Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough)
+            | Event::End(TagEnd::Link | TagEnd::Image) => false,
+            Event::Start(_) | Event::End(_) => true,
+            _ => false,
+        };
         match event {
             Event::Start(Tag::MetadataBlock(_)) => metadata = true,
             Event::End(TagEnd::MetadataBlock(_)) => metadata = false,
@@ -100,6 +150,10 @@ pub fn parse_structure(text: &str) -> Structure {
     if structure.title.is_empty() {
         structure.title = title.trim().to_owned();
     }
+    structure.tags.extend(tags);
+    structure.tags.sort();
+    structure.tags.dedup();
+    structure.tags.truncate(128);
     structure
 }
 
@@ -254,6 +308,14 @@ pub fn render(text: &str) -> String {
                 ))));
             }
             Event::End(TagEnd::Link) => events.push(Event::InlineHtml(CowStr::from("</a>"))),
+            Event::InlineMath(tex) => events.push(Event::Html(CowStr::from(format!(
+                "<span class=\"math-inline\" data-math=\"{}\"></span>",
+                escape(&tex)
+            )))),
+            Event::DisplayMath(tex) => events.push(Event::Html(CowStr::from(format!(
+                "<div class=\"math-block\" data-math=\"{}\"></div>",
+                escape(&tex)
+            )))),
             other => events.push(other),
         }
     }

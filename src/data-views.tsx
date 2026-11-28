@@ -1,13 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, ImageIcon, Inbox, Plus, Trash2, X } from 'lucide-react';
 import { BlockImage } from './block-image';
-import type { BlockImages } from './block-workspace';
-import { CellView, FieldIcon, Rating, Tag } from './data-cells';
+import { useCommitOnSave, type BlockImages } from './block-workspace';
+import { CellView, composing, FieldIcon, Rating, Tag } from './data-cells';
 import { OptionPicker, optionCount, pickAt } from './data-editors';
-import { ImageList, setValues, type Update, type ViewUpdate } from './data-grid';
+import { editImages, ImageList, setValues, type Notify, type Update, type ViewUpdate } from './data-grid';
 import {
-  cellText, groupRecords, isEmpty, manyOptions, option, optionsOf, parseCell, statusOptions, uid,
+  cellText, groupRecords, isEmpty, manyOptions, option, optionsOf, parseCell, ratingMax, ratingOf, statusOptions, uid, validDate,
   type CellValue, type DataBlock, type DataField, type DataRecord, type DataViewConfig, type SelectOption,
 } from './data-model';
 import { today } from './data-formula';
@@ -15,30 +15,43 @@ import { desktop } from './desktop';
 import { usePresence } from './motion';
 import { IconButton } from './ui';
 
-const title = (block: DataBlock, record: DataRecord) => cellText(block.fields[0], record.values[block.fields[0].id]);
-
-function cardFields(block: DataBlock, view: DataViewConfig, skip: (string | undefined)[]) {
-  return block.fields.slice(1).filter(field => !view.hidden.includes(field.id) && !skip.includes(field.id) && field.type !== 'image');
+/**
+ * Shows the first items and a button for the rest. Cards, unlike grid rows, have no fixed height to window by,
+ * and a lane with thousands of them would otherwise mount them all.
+ */
+function Paged<T>({ items, step, children }: { items: T[]; step: number; children(item: T): ReactNode }) {
+  const [limit, setLimit] = useState(step);
+  const rest = items.length - limit;
+  return <>
+    {(rest > 0 ? items.slice(0, limit) : items).map(children)}
+    {rest > 0 && <button type="button" className="data-more" onClick={() => setLimit(limit + step * 2)}>
+      再显示 {Math.min(step * 2, rest)} 条<span>还有 {rest} 条</span>
+    </button>}
+  </>;
 }
 
-function Card({ block, view, record, images, cover, onOpen, skip, draggable, onDragStart, onDragEnd }: {
-  block: DataBlock; view: DataViewConfig; record: DataRecord; images: BlockImages; cover?: DataField; onOpen(): void;
-  skip: (string | undefined)[]; draggable?: boolean; onDragStart?: () => void; onDragEnd?: () => void;
+/** Memoised on stable props (field list, record, callbacks taking the id), so an edit re-renders one card, not the board. */
+const Card = memo(function Card({ fields, hidden, record, load, cover, onOpen, skip, draggable, onDragStart, onDragEnd }: {
+  fields: DataField[]; hidden: string[]; record: DataRecord; load: BlockImages['loadImage']; cover?: DataField; onOpen(id: string): void;
+  skip?: string; draggable?: boolean; onDragStart?: (id: string) => void; onDragEnd?: () => void;
 }) {
-  const fields = cardFields(block, view, skip).filter(field => !isEmpty(record.values[field.id])).slice(0, 4);
+  const name = cellText(fields[0], record.values[fields[0].id]);
+  const shown = fields.slice(1).filter(field => !hidden.includes(field.id) && field.id !== skip && field.type !== 'image'
+    && !isEmpty(record.values[field.id])).slice(0, 4);
   const image = cover && Array.isArray(record.values[cover.id]) ? (record.values[cover.id] as string[])[0] : '';
-  return <article className="data-card" draggable={draggable} tabIndex={0} aria-label={title(block, record) || '未命名记录'}
-    onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-nolora-record', record.id); onDragStart?.(); }}
-    onDragEnd={onDragEnd} onClick={onOpen} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(); } }}>
-    {cover && <div className="data-card-cover">{image ? <BlockImage target={image} alt="" load={images.loadImage} /> : <ImageIcon size={22} />}</div>}
-    <strong className={title(block, record) ? '' : 'untitled'}>{title(block, record) || '未命名记录'}</strong>
-    {fields.length > 0 && <div className="data-card-fields">
-      {fields.map(field => <span key={field.id} title={field.name} className={'data-card-field' + (field.type === 'progress' || field.type === 'text' ? ' wide' : '')}>
-        <CellView field={field} value={record.values[field.id]} images={images.loadImage} />
+  return <article className="data-card" draggable={draggable} tabIndex={0} aria-label={name || '未命名记录'}
+    onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-nolora-record', record.id); onDragStart?.(record.id); }}
+    onDragEnd={onDragEnd} onClick={() => onOpen(record.id)}
+    onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(record.id); } }}>
+    {cover && <div className="data-card-cover">{image ? <BlockImage target={image} alt="" load={load} /> : <ImageIcon size={22} />}</div>}
+    <strong className={name ? '' : 'untitled'}>{name || '未命名记录'}</strong>
+    {shown.length > 0 && <div className="data-card-fields">
+      {shown.map(field => <span key={field.id} title={field.name} className={'data-card-field' + (field.type === 'progress' || field.type === 'text' ? ' wide' : '')}>
+        <CellView field={field} value={record.values[field.id]} images={load} />
       </span>)}
     </div>}
   </article>;
-}
+});
 
 export function DataKanban({ block, view, rows, update, updateView, images, onExpand }: {
   block: DataBlock; view: DataViewConfig; rows: DataRecord[]; update: Update; updateView: ViewUpdate; images: BlockImages; onExpand(id: string): void;
@@ -48,6 +61,7 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<{ group: string; before: string | null } | null>(null);
   const [newColumn, setNewColumn] = useState<string | null>(null);
+  const endDrag = useCallback(() => { setDragging(null); setOver(null); }, []);
   if (!stack) {
     const selects = block.fields.filter(field => field.type === 'select');
     return <div className="data-empty">
@@ -95,10 +109,14 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
         if (!dragging) return;
         event.preventDefault();
         const card = (event.target as HTMLElement).closest<HTMLElement>('[data-card]');
-        const before = card && card.dataset.card !== dragging
-          ? (event.clientY < card.getBoundingClientRect().top + card.offsetHeight / 2 ? card.dataset.card! : card.nextElementSibling?.getAttribute('data-card') ?? null)
-          : over?.group === group.key ? over.before : null;
-        setOver({ group: group.key, before });
+        let before = over?.group === group.key ? over.before : null;
+        if (card && card.dataset.card !== dragging) {
+          // "After this card" means before the next one that is not the card being dragged.
+          let next = card.nextElementSibling;
+          while (next?.getAttribute('data-card') === dragging) next = next.nextElementSibling;
+          before = event.clientY < card.getBoundingClientRect().top + card.offsetHeight / 2 ? card.dataset.card! : next?.getAttribute('data-card') ?? null;
+        }
+        setOver(current => current?.group === group.key && current.before === before ? current : { group: group.key, before });
       }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null); }}
       onDrop={event => { event.preventDefault(); drop(group.key, over?.before ?? null); }}>
@@ -108,11 +126,11 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
         <IconButton label={'在「' + group.label + '」中添加记录'} onClick={() => add(group.key)}><Plus size={15} /></IconButton>
       </header>
       <div className="kanban-cards">
-        {group.records.map(record => <div key={record.id} data-card={record.id}
+        <Paged items={group.records} step={50}>{record => <div key={record.id} data-card={record.id}
           className={(dragging === record.id ? 'dragging' : '') + (over?.group === group.key && over.before === record.id ? ' drop-before' : '')}>
-          <Card block={block} view={view} record={record} images={images} cover={cover} skip={[stack.id]} onOpen={() => onExpand(record.id)}
-            draggable onDragStart={() => setDragging(record.id)} onDragEnd={() => { setDragging(null); setOver(null); }} />
-        </div>)}
+          <Card fields={block.fields} hidden={view.hidden} record={record} load={images.loadImage} cover={cover} skip={stack.id} onOpen={onExpand}
+            draggable onDragStart={setDragging} onDragEnd={endDrag} />
+        </div>}</Paged>
         {over?.group === group.key && over.before === null && dragging && <div className="kanban-drop-end" />}
         <button type="button" className="kanban-add" onClick={() => add(group.key)}><Plus size={14} />添加记录</button>
       </div>
@@ -130,7 +148,11 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
         }}>
           <input className="block-control" autoFocus placeholder="分组名称" value={newColumn} maxLength={40}
             onChange={event => setNewColumn(event.target.value)} onBlur={() => setNewColumn(null)}
-            onKeyDown={event => { if (event.key === 'Escape') setNewColumn(null); }} />
+            onKeyDown={event => {
+              // Keys that end an input-method composition neither submit the name nor cancel it.
+              if (composing(event)) { if (event.key === 'Enter') event.preventDefault(); return; }
+              if (event.key === 'Escape') setNewColumn(null);
+            }} />
         </form>}
     </section>
   </div>;
@@ -141,8 +163,8 @@ export function DataGallery({ block, view, rows, update, images, onExpand }: {
 }) {
   const cover = block.fields.find(field => field.id === view.cover && field.type === 'image');
   return <div className="data-gallery">
-    {rows.map(record => <Card key={record.id} block={block} view={view} record={record} images={images} cover={cover} skip={[]}
-      onOpen={() => onExpand(record.id)} />)}
+    <Paged items={rows} step={60}>{record => <Card key={record.id} fields={block.fields} hidden={view.hidden} record={record} load={images.loadImage}
+      cover={cover} onOpen={onExpand} />}</Paged>
     <button type="button" className="data-card data-card-add" onClick={() => {
       const record: DataRecord = { id: uid(), values: {} };
       update(current => ({ ...current, records: [...current.records, record] }));
@@ -182,7 +204,7 @@ function OptionField({ field, value, onChange, onOptions }: {
       <input className="option-search" autoFocus placeholder={field.type === 'person' ? '搜索或添加成员' : '搜索或创建选项'} value={query}
         onChange={event => { setQuery(event.target.value); setActive(0); }}
         onKeyDown={event => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (composing(event)) return;
           const count = optionCount(field, query);
           if ((event.key === 'ArrowDown' || event.key === 'ArrowUp') && count) {
             event.preventDefault();
@@ -198,35 +220,73 @@ function OptionField({ field, value, onChange, onOptions }: {
   </Popover.Root>;
 }
 
+/**
+ * Commits on blur. `onCommit` returning false means the text was refused, and the field shows the stored value again.
+ * Saving commits too, but `quiet`: the field is still being typed in, so refused text stays put and is not reported.
+ */
 function TextField({ value, multiline, onCommit, ...props }: {
-  value: string; multiline?: boolean; onCommit(text: string): void; placeholder?: string; 'aria-label': string; className?: string;
+  value: string; multiline?: boolean; onCommit(text: string, quiet?: boolean): boolean | void; placeholder?: string; 'aria-label': string; className?: string;
 }) {
   const [text, setText] = useState(value);
   const area = useRef<HTMLTextAreaElement>(null);
   useEffect(() => setText(value), [value]);
+  useCommitOnSave(() => { if (text !== value) onCommit(text, true); });
   useEffect(() => {
     if (!area.current) return;
     area.current.style.height = '';
     area.current.style.height = area.current.scrollHeight + 'px';
   }, [text]);
   const shared = { ...props, value: text, onChange: (event: { target: { value: string } }) => setText(event.target.value),
-    onBlur: () => { if (text !== value) onCommit(text); } };
-  return multiline ? <textarea ref={area} rows={1} {...shared} /> : <input {...shared}
-    onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent.isComposing) (event.target as HTMLInputElement).blur(); }} />;
+    onBlur: () => { if (text !== value && onCommit(text) === false) setText(value); },
+    onKeyDown: (event: KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      if (composing(event)) return;
+      if (event.key === 'Enter' && !multiline) event.currentTarget.blur();
+      // Escape first takes back what was typed; with nothing pending it goes on to close the drawer.
+      else if (event.key === 'Escape' && text !== value) { event.stopPropagation(); setText(value); }
+    } };
+  return multiline ? <textarea ref={area} rows={1} {...shared} /> : <input {...shared} />;
+}
+
+/** A date is written when the field is left or Enter is pressed: every digit typed on the way is not a value of its own. */
+function DateField({ value, onCommit, ...props }: { value: string; onCommit(date: string): void; 'aria-label': string; className?: string }) {
+  const [text, setText] = useState(value);
+  useEffect(() => setText(value), [value]);
+  // A half-typed date reads as empty; `badInput` tells it apart from a date that was cleared on purpose.
+  const commit = (input: HTMLInputElement | null) => { if (text !== value && !input?.validity.badInput) onCommit(text); };
+  const field = useRef<HTMLInputElement>(null);
+  useCommitOnSave(() => commit(field.current));
+  return <input ref={field} type="date" {...props} value={text} onChange={event => setText(event.target.value)}
+    onBlur={event => {
+      commit(event.currentTarget);
+      if (!event.currentTarget.validity.badInput) return;
+      // React sees no change from "" to "", so the unfinished digits have to be cleared by hand.
+      event.currentTarget.value = value;
+      setText(value);
+    }}
+    onKeyDown={event => {
+      if (composing(event)) return;
+      if (event.key === 'Enter') { event.preventDefault(); commit(event.currentTarget); }
+      else if (event.key === 'Escape' && text !== value) { event.stopPropagation(); event.currentTarget.value = value; setText(value); }
+    }} />;
 }
 
 /** The expanded record: every field laid out vertically, like Feishu's record card. */
-export function RecordDrawer({ block, record, update, images, state = 'open', stepDir = null, position, onStep, onClose }: {
+export function RecordDrawer({ block, record, update, images, state = 'open', stepDir = null, position, onStep, onClose, notify }: {
   block: DataBlock; record: DataRecord; update: Update; images: BlockImages;
   state?: 'open' | 'closed'; stepDir?: 'up' | 'down' | null;
-  position: { index: number; total: number }; onStep(delta: number): void; onClose(): void;
+  position: { index: number; total: number }; onStep(delta: number): void; onClose(): void; notify?: Notify;
 }) {
   const primary = block.fields[0];
-  const set = (field: DataField, value: CellValue, options?: SelectOption[]) =>
-    update(current => setValues(current, [{ row: record.id, field: field.id, value }], options ? new Map([[field.id, options]]) : undefined));
-  const commitText = (field: DataField, text: string) => {
+  const set = (field: DataField, value: CellValue, options?: SelectOption[], group?: string) =>
+    update(current => setValues(current, [{ row: record.id, field: field.id, value }], options ? new Map([[field.id, options]]) : undefined), group);
+  const commitText = (field: DataField, text: string, quiet?: boolean) => {
     const parsed = parseCell(field, text);
+    if (parsed.invalid) {
+      if (!quiet) notify?.('「' + text.trim() + '」不是' + (field.type === 'date' ? '有效日期' : '数字') + '，已保留原值');
+      return false;
+    }
     set(field, parsed.value, parsed.options);
+    return true;
   };
 
   function editor(field: DataField) {
@@ -241,47 +301,58 @@ export function RecordDrawer({ block, record, update, images, state = 'open', st
       case 'checkbox':
         return <CellView field={field} value={value} onToggle={() => set(field, value !== true)} />;
       case 'rating':
-        return <Rating value={typeof value === 'number' ? value : 0} max={field.max ?? 5} onChange={next => set(field, next)} />;
+        return <Rating value={ratingOf(field, value)} max={ratingMax(field)} onChange={next => set(field, next)} />;
       case 'progress':
         return <div className="record-progress">
           <input type="range" min={0} max={100} step={5} aria-label={field.name} value={typeof value === 'number' ? Math.round(value * 100) : 0}
-            onChange={event => set(field, Number(event.target.value) / 100)} />
+            onChange={event => set(field, Number(event.target.value) / 100, undefined, 'progress:' + record.id + ':' + field.id)} />
           <span>{typeof value === 'number' ? Math.round(value * 100) : 0}%</span>
         </div>;
       case 'date':
-        return <input type="date" className="record-input" aria-label={field.name} value={typeof value === 'string' ? value : ''}
-          onChange={event => set(field, event.target.value || null)} />;
+        return <DateField className="record-input" aria-label={field.name} value={typeof value === 'string' ? value : ''}
+          onCommit={date => set(field, date || null)} />;
       case 'image':
-        return <ImageList paths={Array.isArray(value) ? value : []} images={images} onChange={paths => set(field, paths)} />;
+        return <ImageList paths={Array.isArray(value) ? value : []} images={images}
+          onAdd={path => editImages(update, record.id, field.id, paths => [...paths, path])}
+          onRemove={index => editImages(update, record.id, field.id, paths => paths.filter((_, i) => i !== index))} />;
       case 'url':
         return <div className="record-url">
           <TextField className="record-input" aria-label={field.name} placeholder="https://" value={typeof value === 'string' ? value : ''}
-            onCommit={text => commitText(field, text)} />
+            onCommit={(text, quiet) => commitText(field, text, quiet)} />
           {typeof value === 'string' && /^https?:\/\//.test(value) &&
             <IconButton label="打开链接" onClick={() => void desktop.openExternal(value)}><ExternalLink size={14} /></IconButton>}
         </div>;
       case 'number':
         return <TextField className="record-input" aria-label={field.name} placeholder="输入数字"
-          value={typeof value === 'number' ? String(value) : ''} onCommit={text => commitText(field, text)} />;
+          value={typeof value === 'number' ? String(value) : ''} onCommit={(text, quiet) => commitText(field, text, quiet)} />;
       default:
         return <TextField multiline className="record-input" aria-label={field.name} placeholder="输入内容"
-          value={cellText(field, value)} onCommit={text => commitText(field, text)} />;
+          value={cellText(field, value)} onCommit={(text, quiet) => commitText(field, text, quiet)} />;
     }
   }
 
-  return <aside className="record-drawer" data-state={state} inert={state === 'closed'} aria-label="记录详情" onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
+  return <aside className="record-drawer" data-state={state} inert={state === 'closed'} aria-label="记录详情" onKeyDown={event => {
+    // React also delivers keys from popovers opened inside the drawer; Escape there closes the popover, not the drawer.
+    if (event.key !== 'Escape' || composing(event) || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
+    event.stopPropagation();
+    onClose();
+  }}>
     <header>
       <IconButton label="上一条记录" disabled={position.index <= 0} onClick={() => onStep(-1)}><ChevronUp size={16} /></IconButton>
       <IconButton label="下一条记录" disabled={position.index >= position.total - 1} onClick={() => onStep(1)}><ChevronDown size={16} /></IconButton>
       <span className="record-position">{position.index + 1} / {position.total}</span>
-      <IconButton label="删除记录" onClick={() => { update(current => ({ ...current, records: current.records.filter(item => item.id !== record.id) })); onClose(); }}>
+      <IconButton label="删除记录" onClick={() => {
+        update(current => ({ ...current, records: current.records.filter(item => item.id !== record.id) }));
+        onClose();
+        notify?.('已删除 1 条记录', true);
+      }}>
         <Trash2 size={15} />
       </IconButton>
       <IconButton label="关闭" onClick={onClose}><X size={16} /></IconButton>
     </header>
     <div key={record.id} className="record-body" data-step={stepDir ?? undefined}>
       <TextField multiline className="record-title" aria-label={primary.name} placeholder="未命名记录"
-        value={cellText(primary, record.values[primary.id])} onCommit={text => commitText(primary, text)} />
+        value={cellText(primary, record.values[primary.id])} onCommit={(text, quiet) => commitText(primary, text, quiet)} />
       <dl>{block.fields.slice(1).map(field => <div key={field.id} className="record-field">
         <dt><FieldIcon type={field.type} />{field.name}</dt>
         <dd>{editor(field)}</dd>
@@ -294,8 +365,10 @@ const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
 const isoOf = (date: Date) => date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
 
 /** Month calendar keyed on a date field: drag records between days, add on a day, and park undated ones on the side. */
-export function DataCalendar({ block, view, rows, update, updateView, onExpand }: {
+export function DataCalendar({ block, view, rows, day, update, updateView, onExpand }: {
   block: DataBlock; view: DataViewConfig; rows: DataRecord[]; update: Update; updateView: ViewUpdate; onExpand(id: string): void;
+  /** The local date, from a parent that re-renders when it changes, so the marker moves on at midnight. */
+  day?: string;
 }) {
   const dateField = block.fields.find(field => field.id === view.date && field.type === 'date');
   const tint = block.fields.find(field => field.type === 'select');
@@ -333,7 +406,8 @@ export function DataCalendar({ block, view, rows, update, updateView, onExpand }
   const undated: DataRecord[] = [];
   for (const record of rows) {
     const value = record.values[dateField.id];
-    if (typeof value === 'string' && value) {
+    // A date that is not on the calendar (a hand-edited 02-30) would otherwise show up nowhere.
+    if (validDate(value)) {
       const list = byDay.get(value);
       if (list) list.push(record); else byDay.set(value, [record]);
     } else undated.push(record);
@@ -341,7 +415,7 @@ export function DataCalendar({ block, view, rows, update, updateView, onExpand }
   const start = new Date(month);
   start.setDate(1 - ((month.getDay() + 6) % 7));
   const days = Array.from({ length: 42 }, (_, i) => { const date = new Date(start); date.setDate(start.getDate() + i); return date; });
-  const now = today();
+  const now = day ?? today();
   const title = (record: DataRecord) => cellText(block.fields[0], record.values[block.fields[0].id]) || '未命名记录';
   const color = (record: DataRecord) => tint ? optionsOf(tint, record.values[tint.id])[0]?.color : undefined;
 
@@ -409,7 +483,7 @@ export function DataCalendar({ block, view, rows, update, updateView, onExpand }
       onDrop={event => { event.preventDefault(); if (dragging) move(dragging, null); }}>
       <strong>未安排日期 <span>{undated.length}</span></strong>
       <p>把记录拖到日历上安排日期</p>
-      {undated.map(chip)}
+      <Paged items={undated} step={80}>{chip}</Paged>
     </aside>}
   </div>;
 }

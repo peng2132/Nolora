@@ -25,8 +25,14 @@ export function startRelationMotion(source: number, coordinates: Float32Array, c
   if (!direct.size) return null;
 
   const involved = new Set([source, ...direct]);
-  for (const id of direct) {
-    for (const neighbor of connected[id]) involved.add(neighbor);
+  // Around a hub the second ring can be most of the library. Simulate the nearest part of it on the main thread
+  // and leave the rest where it is.
+  const limit = direct.size + 1 + 600;
+  ring: for (const id of direct) {
+    for (const neighbor of connected[id]) {
+      involved.add(neighbor);
+      if (involved.size >= limit) break ring;
+    }
   }
 
   const byId = new Map<number, MotionNode>();

@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { marked, Renderer } from 'marked';
 import DOMPurify from 'dompurify';
 import { CalendarDays, Hash, ListTree, X } from 'lucide-react';
 import { attachmentUrl } from './attachment';
 import { blockCard, observeAssets } from './block-card';
+import { renderCodeCard } from './code-highlight';
 import { desktop } from './desktop';
 import { exampleSession } from './examples';
+import { scanMathRanges } from './math-render';
 import { prefersReducedMotion } from './motion';
 import { blockLanguage, readBlock } from './note-blocks';
 import { IconButton } from './ui';
@@ -18,6 +20,35 @@ function escaped(text: string) {
 }
 
 function exampleHtml(text: string) {
+  const body = text.replace(/^---\n[\s\S]*?\n---(?:\n|$)/, '');
+  const skip: Array<{ from: number; to: number }> = [];
+  for (const match of body.matchAll(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?\n\1[ \t]*$/gm)) {
+    skip.push({ from: match.index ?? 0, to: (match.index ?? 0) + match[0].length });
+  }
+  for (const match of body.matchAll(/`+[^`\n]+`+/g)) {
+    const start = match.index ?? 0;
+    if (!skip.some(s => start >= s.from && start < s.to)) {
+      skip.push({ from: start, to: start + match[0].length });
+    }
+  }
+  const mathRanges = scanMathRanges(body, 0, body.length, skip);
+  const tokens: Array<{ key: string; html: string }> = [];
+  let substituted = '';
+  let last = 0;
+  for (let i = 0; i < mathRanges.length; i++) {
+    const item = mathRanges[i];
+    const key = `NOLORAMATHTOKEN${i}END`;
+    substituted += body.slice(last, item.from) + (item.display ? `\n\n${key}\n\n` : key);
+    tokens.push({
+      key,
+      html: item.display
+        ? `<div class="math-block" data-math="${escaped(item.tex)}"></div>`
+        : `<span class="math-inline" data-math="${escaped(item.tex)}"></span>`,
+    });
+    last = item.to;
+  }
+  substituted += body.slice(last);
+
   const renderer = new Renderer();
   renderer.image = ({ href, text }) => '<img loading="lazy" data-asset="' + escaped(href) + '" alt="' + escaped(text) + '">';
   renderer.link = ({ href, tokens }) => {
@@ -26,9 +57,15 @@ function exampleHtml(text: string) {
       + '">' + renderer.parser.parseInline(tokens) + '</a>';
   };
   renderer.html = ({ text }) => escaped(text);
-  return marked.parse(text.replace(/^---\n[\s\S]*?\n---(?:\n|$)/, '')
-    .replace(/\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g, (_, path: string, title?: string) =>
-      '[' + (title ?? path) + '](nolora-wiki:' + encodeURIComponent(path) + ')'), { renderer, async: false });
+  let html = marked.parse(
+    substituted.replace(/\[\[([^|\]]+)(?:\|([^\]]+))?\]\]/g, (_, path: string, title?: string) =>
+      '[' + (title ?? path) + '](nolora-wiki:' + encodeURIComponent(path) + ')'),
+    { renderer, async: false },
+  );
+  for (const token of tokens) {
+    html = html.replace(`<p>${token.key}</p>`, token.html).replace(token.key, token.html);
+  }
+  return html;
 }
 
 interface Rendered {
@@ -43,9 +80,9 @@ function headingId(text: string) {
   return text.toLowerCase().normalize('NFC').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
 }
 
-function prepare(html: string, path: string): Rendered {
+async function prepare(html: string, path: string): Promise<Rendered> {
   const template = document.createElement('template');
-  template.innerHTML = DOMPurify.sanitize(html, { FORBID_ATTR: ['src', 'srcset'], ADD_ATTR: ['loading'] });
+  template.innerHTML = DOMPurify.sanitize(html, { FORBID_ATTR: ['src', 'srcset'], ADD_ATTR: ['loading', 'data-math'] });
   const first = template.content.firstElementChild;
   const title = first?.tagName === 'H1' ? first.textContent ?? noteName(path) : noteName(path);
   if (first?.tagName === 'H1') first.remove();
@@ -67,12 +104,31 @@ function prepare(html: string, path: string): Rendered {
     const block = readBlock(code.textContent ?? '');
     if (block) code.parentElement?.replaceWith(blockCard(block));
   });
+  const formulas = template.content.querySelectorAll<HTMLElement>('pre > code.language-math, pre > code.language-latex, [data-math]');
+  if (formulas.length) {
+    const { renderKatex } = await import('./math-engine');
+    formulas.forEach(node => {
+      if (node.hasAttribute('data-math')) {
+        node.innerHTML = renderKatex(node.getAttribute('data-math') ?? '', node.classList.contains('math-block')).html;
+        node.removeAttribute('data-math');
+      } else {
+        const box = document.createElement('div');
+        box.className = 'math-block';
+        box.innerHTML = renderKatex(node.textContent ?? '', true).html;
+        node.parentElement?.replaceWith(box);
+      }
+    });
+  }
   return { title, headings, html: template.innerHTML };
 }
 
-export function Preview({ session, snapshot, note, outline, onOutline, onTag, onLink, notify }: {
+export function Preview({ session, snapshot, note, outline, onOutline, onTag, onLink, notify, outlineHeader, tagRow }: {
   session: string; snapshot: Snapshot; note?: Note; outline: boolean; onOutline: (value: boolean) => void;
   onTag: (tag: string) => void; onLink: (target: string, wiki: boolean) => Promise<void>; notify: (message: string) => void;
+  /** Replaces the outline's own heading, to share it with other panels. */
+  outlineHeader?: ReactNode;
+  /** Replaces the plain list of tags under the title. */
+  tagRow?: ReactNode;
 }) {
   const [rendered, setRendered] = useState<Rendered | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -89,7 +145,9 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
       setError(null);
       try {
         const result = session === exampleSession ? exampleHtml(text) : (await desktop.render(session, path, editSeq, text)).html;
-        if (current) setRendered(prepare(result, path));
+        if (!current) return;
+        const prepared = await prepare(result, path);
+        if (current) setRendered(prepared);
       } catch (error) {
         if (current) setError(problem(error).message);
       }
@@ -99,7 +157,22 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
 
   useEffect(() => {
     if (!rendered || !content.current) return;
-    return observeAssets(content.current, target => attachmentUrl(session, path, target));
+    const cleanups: Array<() => void> = [];
+    content.current.querySelectorAll<HTMLElement>('pre > code').forEach(codeEl => {
+      const pre = codeEl.parentElement;
+      if (!pre || pre.closest('.code-card') || codeEl.classList.contains('language-' + blockLanguage)) return;
+      const langClass = Array.from(codeEl.classList).find(cls => cls.startsWith('language-'));
+      const lang = langClass ? langClass.slice('language-'.length) : 'plaintext';
+      const raw = (codeEl.textContent ?? '').replace(/\n$/, '');
+      const card = renderCodeCard({ code: raw, lang, editable: false });
+      pre.replaceWith(card.element);
+      cleanups.push(card.destroy);
+    });
+    const stopAssets = observeAssets(content.current, target => attachmentUrl(session, path, target));
+    return () => {
+      stopAssets();
+      for (const fn of cleanups) fn();
+    };
   }, [path, rendered, session]);
 
   useEffect(() => {
@@ -171,16 +244,16 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
       <h1 className="document-title">{rendered?.title ?? note?.title ?? noteName(path)}</h1>
       {note && <div className="document-meta">
         <span><CalendarDays size={14} />{new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' }).format(note.modified)}</span>
-        {note.tags.length > 0 && <div className="document-tags">{note.tags.map(tag =>
+        {tagRow ?? (note.tags.length > 0 && <div className="document-tags">{note.tags.map(tag =>
           <button key={tag} className="tag" onClick={() => onTag(tag)}><Hash size={12} />{tag}</button>
-        )}</div>}
+        )}</div>)}
       </div>}
       {error && <div className="preview-error">{error}<button className="button" onClick={() => setRetry(retry + 1)}>重试</button></div>}
       {rendered && <div className="prose" ref={content} onClick={follow} dangerouslySetInnerHTML={{ __html: rendered.html }} />}
       {rendered && !rendered.html && <p className="empty-preview">这篇笔记还是空的。</p>}
     </article>
     {outline && <aside className="outline-panel" aria-label="笔记大纲">
-      <div className="outline-heading"><ListTree size={15} />大纲<IconButton label="关闭大纲" onClick={() => onOutline(false)}><X size={15} /></IconButton></div>
+      {outlineHeader ?? <div className="outline-heading"><ListTree size={15} />大纲<IconButton label="关闭大纲" onClick={() => onOutline(false)}><X size={15} /></IconButton></div>}
       {rendered?.headings.length ? rendered.headings.map(heading => <button key={heading.id}
         aria-current={activeHeading === heading.id ? 'location' : undefined}
         style={{ paddingInlineStart: 10 + Math.max(0, heading.level - 2) * 12 }}
