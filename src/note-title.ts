@@ -1,5 +1,6 @@
 import { EditorSelection, EditorState, Prec, RangeSetBuilder, StateField, type Text } from '@codemirror/state';
-import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from '@codemirror/view';
+import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, type DecorationSet, type ViewUpdate } from '@codemirror/view';
+import { mac } from './desktop';
 import { frontmatterEnd } from './live-markdown';
 
 /**
@@ -66,6 +67,52 @@ const title = StateField.define<Title>({
   ],
 });
 
+// WebKit copies the surrounding DOM's font runs on every IME context request.
+// A plain title that fits on one line can paint the same type on its first line.
+function selectionTouchesTitle(state: EditorState) {
+  const line = state.field(title, false)?.line;
+  return !!line && state.selection.ranges.some(range => range.from <= line.to && range.to >= line.from);
+}
+
+const titlePresentation = ViewPlugin.fromClass(class {
+  private heading: HTMLElement | null = null;
+  private destroyed = false;
+  private resize = new ResizeObserver(() => this.view.requestMeasure(this.measure));
+  private measure = {
+    read: (view: EditorView) => {
+      const line = view.state.field(title, false)?.line;
+      const heading = view.contentDOM.querySelector<HTMLElement>('.cm-note-title.cm-live-h1');
+      const span = heading?.lastElementChild;
+      const text = span?.firstChild;
+      const single = !!line && !selectionTouchesTitle(view.state) && span?.className === 'md-h1' &&
+        span.childNodes.length === 1 && text instanceof CharacterData && text.length === line.to - line.text &&
+        span.getClientRects().length === 1;
+      return { heading, single };
+    },
+    write: ({ heading, single }: { heading: HTMLElement | null; single: boolean }) => {
+      if (this.destroyed) return;
+      if (heading !== this.heading) {
+        this.resize.disconnect();
+        if (heading) this.resize.observe(heading);
+        this.heading = heading;
+      }
+      this.view.dom.toggleAttribute('data-single-line-title', single);
+    },
+  };
+  constructor(private view: EditorView) { view.requestMeasure(this.measure); }
+  update(update: ViewUpdate) {
+    if (update.viewportMoved || update.startState.field(title, false) !== update.state.field(title, false) ||
+      selectionTouchesTitle(update.startState) !== selectionTouchesTitle(update.state)) {
+      this.view.requestMeasure(this.measure);
+    }
+  }
+  destroy() {
+    this.destroyed = true;
+    this.resize.disconnect();
+    this.view.dom.removeAttribute('data-single-line-title');
+  }
+});
+
 // The `# ` is invisible, so a caret in front of it looks exactly like one after it; typing there
 // would push the mark aside and turn the title into plain text. Keep the caret after the mark.
 const afterMark = EditorState.transactionFilter.of(transaction => {
@@ -121,5 +168,5 @@ export function toBody(view: EditorView, open = false) {
 
 /** The title field of the live editor. */
 export function noteTitle() {
-  return [title, afterMark, Prec.high(keymap.of([{ key: 'Enter', run: enterBody }]))];
+  return [title, afterMark, mac ? titlePresentation : [], Prec.high(keymap.of([{ key: 'Enter', run: enterBody }]))];
 }

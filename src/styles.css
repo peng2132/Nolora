@@ -1053,6 +1053,10 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 
 /* Tags under the title. */
 .cm-tag-row-host { padding: 2px 2px 8px; }
+.cm-tag-row-layer {
+  position: absolute; top: anchor(top); left: anchor(left); width: anchor-size(width);
+  z-index: 2;
+}
 .document-meta .note-tags { flex: 1; }
 .note-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; min-height: 24px; font-family: var(--ui-font); font-size: 12px; line-height: 1.4; }
 .tag-chip { padding: 0; gap: 0; overflow: hidden; }
@@ -1183,12 +1187,16 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 }
 :root[data-heading-style="serif"] { --font-heading: var(--serif); --heading-weight: 700; --title-size: clamp(32px, 3vw, 42px); }
 :root[data-paragraph="loose"] { --para-gap: 1.4em; }
-:root[data-autospace="on"] :is(.editor-mount .cm-content, .prose, .document-title) { text-autospace: ideograph-alpha ideograph-numeric; }
+:root[data-autospace="on"] :is(.editor-mount .cm-content, .cm-tag-row-layer, .prose, .document-title) { text-autospace: ideograph-alpha ideograph-numeric; }
 
 /* Title. */
 .document-title, .live-editor .cm-live-h1.cm-note-title {
   font-family: var(--font-heading); font-size: var(--title-size); font-weight: var(--title-weight);
   line-height: 1.3; letter-spacing: -.012em;
+}
+.live-editor [data-single-line-title] .cm-live-h1.cm-note-title { font-size: inherit; }
+.live-editor [data-single-line-title] .cm-live-h1.cm-note-title::first-line {
+  font-size: var(--title-size); line-height: 1.3; letter-spacing: -.012em;
 }
 
 /* Headings in the body, sized against the body text so they follow the font-size setting. */

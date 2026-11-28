@@ -4,6 +4,7 @@ import { StateField, type EditorState, type Extension } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import { Plus } from 'lucide-react';
 import { CloseIcon, TagIcon } from './icons';
+import { mac } from './desktop';
 import { watchEditor } from './editor-watch';
 import { frontMatterTags, setFrontMatterTags } from './front-matter-tags';
 import { fuzzyScore } from './link-complete';
@@ -11,18 +12,52 @@ import { frontmatterEnd } from './live-markdown';
 import { titleLine } from './note-title';
 
 class HostWidget extends WidgetType {
+  private layers = new WeakMap<HTMLElement, { host: HTMLElement; size: ResizeObserver }>();
   constructor(readonly onHost: (element: HTMLElement, present: boolean) => void) { super(); }
   eq() { return true; }
-  toDOM() {
+  toDOM(view: EditorView) {
     const host = document.createElement('div');
     host.className = 'cm-tag-row-host';
     host.contentEditable = 'false';
-    queueMicrotask(() => { if (host.isConnected) this.onHost(host, true); });
-    return host;
+    if (!mac || !CSS.supports('top: anchor(top)') || !CSS.supports('width: anchor-size(width)')) {
+      queueMicrotask(() => { if (host.isConnected) this.onHost(host, true); });
+      return host;
+    }
+
+    // WebKit includes controls inside the editable in its IME context queries.
+    // Keep their place in the document and draw the controls in the same scroller.
+    const slot = document.createElement('div');
+    const anchor = '--note-tags-' + (++nextAnchor);
+    slot.style.setProperty('anchor-name', anchor);
+    host.style.setProperty('position-anchor', anchor);
+    host.classList.add('cm-tag-row-layer');
+    const size = new ResizeObserver(([entry]) => {
+      const height = entry.borderBoxSize[0]?.blockSize ?? host.getBoundingClientRect().height;
+      if (slot.style.height !== height + 'px') {
+        slot.style.height = height + 'px';
+        view.requestMeasure();
+      }
+    });
+    this.layers.set(slot, { host, size });
+    queueMicrotask(() => {
+      if (!slot.isConnected) return;
+      view.scrollDOM.append(host);
+      size.observe(host, { box: 'border-box' });
+      this.onHost(host, true);
+    });
+    return slot;
   }
-  destroy(host: HTMLElement) { this.onHost(host, false); }
+  destroy(slot: HTMLElement) {
+    const layer = this.layers.get(slot);
+    if (layer) {
+      layer.size.disconnect();
+      layer.host.remove();
+    }
+    this.onHost(layer?.host ?? slot, false);
+  }
   ignoreEvent() { return true; }
 }
+let nextAnchor = 0;
 
 /** Where the row goes: under the title line, or at the top of the body when the note has no title. */
 function slotAt(state: EditorState) {
