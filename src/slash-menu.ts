@@ -41,13 +41,13 @@ export type InsertCommand = Completion & {
 };
 
 export const insertCommands: InsertCommand[] = [
-  { label: '画板', detail: '/hb', keywords: 'board whiteboard huaban 便签 画布', icon: presentation, section: groups.graph, block: 'board' },
-  { label: '思维导图', detail: '/swdt', keywords: 'mindmap mind map siweidaotu 脑图', icon: network, section: groups.graph, block: 'mind' },
-  { label: '流程图', detail: '/lct', keywords: 'flowchart liuchengtu 流程', icon: workflow, section: groups.graph, block: 'flow' },
-  { label: '数据表', detail: '/sjb', keywords: 'table grid shujubiao 表格', icon: table, section: groups.data, block: 'grid' },
-  { label: '画册', detail: '/hc', keywords: 'gallery album huace 图片', icon: images, section: groups.data, block: 'gallery' },
-  { label: '看板', detail: '/kb', keywords: 'kanban kanbanboard 任务 状态', icon: columns, section: groups.data, block: 'kanban' },
-  { label: '日历', detail: '/rl', keywords: 'calendar rili 日程 日期 排期', icon: calendar, section: groups.data, block: 'calendar' },
+  { label: '画板', detail: '/hb', subtitle: '自由绘制图形、便签与连线', keywords: 'board whiteboard huaban 便签 画布', icon: presentation, section: groups.graph, block: 'board' },
+  { label: '思维导图', detail: '/swdt', subtitle: '梳理层级结构与灵感发散', keywords: 'mindmap mind map siweidaotu 脑图', icon: network, section: groups.graph, block: 'mind' },
+  { label: '流程图', detail: '/lct', subtitle: '绘制步骤、分支与架构流程', keywords: 'flowchart liuchengtu 流程', icon: workflow, section: groups.graph, block: 'flow' },
+  { label: '数据表', detail: '/sjb', subtitle: '结构化表格与多字段管理', keywords: 'table grid shujubiao 表格', icon: table, section: groups.data, block: 'grid' },
+  { label: '画册', detail: '/hc', subtitle: '以卡片网格浏览图文内容', keywords: 'gallery album huace 图片', icon: images, section: groups.data, block: 'gallery' },
+  { label: '看板', detail: '/kb', subtitle: '按状态分列管理任务进度', keywords: 'kanban kanbanboard 任务 状态', icon: columns, section: groups.data, block: 'kanban' },
+  { label: '日历', detail: '/rl', subtitle: '按日期排期与追踪事项', keywords: 'calendar rili 日程 日期 排期', icon: calendar, section: groups.data, block: 'calendar' },
   { label: '代码块', detail: '/dmk', subtitle: '支持多种语言和主题切换', keywords: 'dmk code daima daimakuai 代码块 snippet', icon: code, section: groups.text, text: '\x60\x60\x60ts\n\n\x60\x60\x60\n', cursor: 6 },
   { label: 'TeX 公式', detail: '/gs', subtitle: '支持行内与块级 LaTeX 数学公式', keywords: 'gs tex math latex formula gongshi 公式 数学', icon: sigma, section: groups.text, text: '$$\n\n$$\n', cursor: 3, action: 'math' },
   { label: '二级标题', detail: '/h2', keywords: 'ejbt bt heading biaoti erjibiaoti 标题', icon: heading, section: groups.text, text: '## ' },

@@ -1,3 +1,4 @@
+import { glideTo } from './editor-glide';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Compartment, StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
@@ -75,11 +76,9 @@ export function EditorOutline({ view: editor, header }: { view: () => EditorView
     const heading = list[index]?.text === chosen.text ? list[index]
       : list.find(item => item.text === chosen.text && item.level === chosen.level);
     if (!heading) return;
-    view.dispatch({
-      selection: { anchor: Math.min(heading.to, view.state.doc.length) },
-      effects: EditorView.scrollIntoView(Math.min(heading.from, view.state.doc.length), { y: 'start', yMargin: 18 }),
-    });
-    view.focus();
+    view.dispatch({ selection: { anchor: Math.min(heading.to, view.state.doc.length) } });
+    glideTo(view, Math.min(heading.from, view.state.doc.length));
+    view.contentDOM.focus({ preventScroll: true });
   }
 
   const top = headings.reduce((level, heading) => Math.min(level, heading.level), 6);

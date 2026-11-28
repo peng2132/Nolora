@@ -57,8 +57,10 @@
 
 /* ---------- popovers ---------- */
 .popover {
-  z-index: 60; background: var(--panel); border: 1px solid var(--line-strong); border-radius: 10px;
-  box-shadow: 0 12px 32px #14261a24, 0 2px 6px #18271c12; color: var(--ink); font-size: 13px;
+  z-index: 60; background: var(--glass-bg);
+  backdrop-filter: blur(24px) saturate(180%); -webkit-backdrop-filter: blur(24px) saturate(180%);
+  border: var(--hairline) solid var(--glass-border); border-radius: 10px;
+  box-shadow: var(--shadow-md); color: var(--ink); font-size: 13px;
   transform-origin: var(--radix-popover-content-transform-origin);
 }
 .popover[data-state="open"] { animation: nolora-popover-in var(--dur-fast) var(--ease-out) both; }
@@ -232,7 +234,7 @@
 .grid-keys.editing, .grid-keys.choosing {
   opacity: 1; z-index: 4; color: var(--ink); caret-color: var(--ink); background: var(--panel); white-space: pre-wrap; overflow: auto;
   pointer-events: auto;
-  box-shadow: 0 0 0 2px var(--grid-ring), 0 8px 22px #14261a26; border-radius: 2px; max-height: 220px;
+  box-shadow: 0 0 0 2px var(--grid-ring), var(--shadow-md); border-radius: 2px; max-height: 220px;
   animation: nolora-fade-in 90ms var(--ease-out) both;
 }
 .grid-keys.choosing { height: 100% !important; white-space: nowrap; }
@@ -355,7 +357,7 @@
 /* ---------- record drawer ---------- */
 .record-drawer {
   flex: none; width: min(420px, 46%); margin-inline-start: 14px; display: flex; flex-direction: column; min-height: 0;
-  border: 1px solid var(--grid-line); border-radius: 10px; background: var(--panel); box-shadow: 0 10px 30px #14261a14;
+  border: var(--hairline) solid var(--grid-line); border-radius: 10px; background: var(--panel); box-shadow: var(--shadow-md);
 }
 .record-drawer[data-state="open"] { animation: nolora-slide-right-in var(--dur-base) var(--ease-out) both; }
 .record-drawer[data-state="closed"] { animation: nolora-slide-right-out 150ms var(--ease-in) both; pointer-events: none; }

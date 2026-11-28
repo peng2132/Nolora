@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { isolateHistory } from '@codemirror/commands';
 import { StateField, type EditorState, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
-import { Hash, Plus, X } from 'lucide-react';
+import { Plus } from 'lucide-react';
+import { CloseIcon, TagIcon } from './icons';
 import { watchEditor } from './editor-watch';
 import { frontMatterTags, setFrontMatterTags } from './front-matter-tags';
 import { fuzzyScore } from './link-complete';
@@ -142,10 +143,10 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
   return <div className={'note-tags' + (!shown.length && !adding ? ' is-empty' : '')} role="group" aria-label="标签">
     {shown.map(tag => <span key={tag} className="tag tag-chip">
       <button type="button" className="tag-chip-name" onClick={() => onOpenTag(tag)} title={'查看标签「' + tag + '」的笔记'}>
-        <Hash size={12} />{tag}
+        <TagIcon size={12} />{tag}
       </button>
       {writable && listed.includes(tag) && <button type="button" className="tag-chip-remove" aria-label={'移除标签 ' + tag}
-        onClick={() => write(listed.filter(item => item !== tag))}><X size={11} /></button>}
+        onClick={() => write(listed.filter(item => item !== tag))}><CloseIcon size={11} /></button>}
     </span>)}
     {writable && (adding ? <span className="tag-add">
       <input ref={input} autoFocus value={draft} placeholder="添加标签" aria-label="添加标签" maxLength={60}

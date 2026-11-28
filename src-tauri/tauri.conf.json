@@ -10,10 +10,13 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "macOSPrivateApi": true,
     "windows": [
       { "label": "main", "title": "Nolora", "width": 1350, "height": 880,
         "minWidth": 700, "minHeight": 530, "titleBarStyle": "Overlay", "hiddenTitle": true,
-        "trafficLightPosition": { "x": 13, "y": 17 }, "useHttpsScheme": false, "dragDropEnabled": false }
+        "transparent": true,
+        "windowEffects": { "effects": ["sidebar"], "state": "followsWindowActiveState" },
+        "trafficLightPosition": { "x": 16, "y": 17 }, "useHttpsScheme": false, "dragDropEnabled": false }
     ],
     "security": {
       "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost blob: data:; img-src 'self' data: blob: https: http:; style-src 'self' 'unsafe-inline'; font-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'",

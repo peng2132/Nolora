@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
-import { ArrowUpRight, FileText, LocateFixed, Network, Search, SlidersHorizontal, Sparkles, Tags, X } from 'lucide-react';
+import { ArrowUpRight, LocateFixed, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { desktop, modifier } from './desktop';
+import { CloseIcon, GraphIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
 import { usePresence, useSlidingIndicator } from './motion';
 import { RelationCanvas } from './relation-canvas';
 import { relationJobs } from './relation-jobs';
@@ -203,7 +204,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
     aria-label="关系图谱" data-view={space ? 'stars' : 'classic'} inert={inert}>
     <header className="workspace-toolbar relations-header" data-tauri-drag-region="deep">
       <div className="relations-heading">
-        {space ? <Sparkles aria-hidden="true" /> : <Network aria-hidden="true" />}
+        {space ? <Sparkles aria-hidden="true" /> : <GraphIcon aria-hidden="true" />}
         <h1>关系图谱</h1>
       </div>
       <div className="relations-actions">
@@ -219,7 +220,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
           aria-label={space ? '关闭星空效果' : '开启星空效果'}>
           <Sparkles aria-hidden="true" />{space ? '关闭星空' : '开启星空'}
         </button>
-        <IconButton label="关闭图谱" onClick={onExit}><X /></IconButton>
+        <IconButton label="关闭图谱" onClick={onExit}><CloseIcon /></IconButton>
       </div>
     </header>
     <div className="relation-stage" data-layout-engine={map ? 'stars' : classic?.engine}>
@@ -232,7 +233,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
           if (!event.currentTarget.contains(event.relatedTarget)) setSearchFocused(false);
         }}>
           <label className="relation-search-field">
-            <Search size={16} />
+            <SearchIcon size={16} />
             <input ref={searchField} aria-label={searchLabel} type="text" value={query} placeholder={searchLabel}
               disabled={!shown?.nodes.length} role="combobox" aria-autocomplete="list" aria-expanded={searchOpen}
               aria-controls={searchOpen ? 'relation-results' : undefined}
@@ -251,7 +252,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
                   focusPath(matches[Math.min(searchIndex, matches.length - 1)].path);
                 }
               }} />
-            {query && <IconButton label="清除查找" onMouseDown={event => event.preventDefault()} onClick={() => setQuery('')}><X /></IconButton>}
+            {query && <IconButton label="清除查找" onMouseDown={event => event.preventDefault()} onClick={() => setQuery('')}><CloseIcon /></IconButton>}
             {space && !query && <kbd aria-hidden="true">{modifier} K</kbd>}
           </label>
           {searchOpen && <div id="relation-results" className="relation-results" role="listbox" aria-label="匹配的笔记">
@@ -259,7 +260,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
               aria-selected={index === Math.min(searchIndex, matches.length - 1)}
               onMouseMove={space ? () => setSearchIndex(index) : undefined}
               onMouseDown={event => event.preventDefault()} onClick={() => focusPath(entry.path)}>
-              <FileText size={15} /><span><strong>{entry.title}</strong><small>{entry.path}</small></span>
+              <NoteIcon size={15} /><span><strong>{entry.title}</strong><small>{entry.path}</small></span>
             </div>)}
             {!matches.length && <p>没有匹配的笔记</p>}
           </div>}
@@ -268,7 +269,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
           {space && tagNames.length > 0 && <Menu.Root>
             <Menu.Trigger asChild>
               <button type="button" className="relation-tags" aria-label={tagged ? '标签：' + tag : '标签'}>
-                <Tags aria-hidden="true" /><span>{tagged ? '#' + tag : '标签'}</span>
+                <TagIcon aria-hidden="true" /><span>{tagged ? '#' + tag : '标签'}</span>
               </button>
             </Menu.Trigger>
             <MenuContent className="star-menu star-tag-menu">
@@ -297,7 +298,7 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
       </div>}
       {selectionPresence.mounted && activeSelection && <div className="relation-selection" aria-live="polite"
         data-state={selectionPresence.state} inert={selectionPresence.state === 'closed'}>
-        <span className="relation-note-icon"><FileText size={17} /></span>
+        <span className="relation-note-icon"><NoteIcon size={17} /></span>
         <div className="relation-note-text">
           <strong title={activeSelection.title}>{activeSelection.title}</strong>
           <small title={activeSelection.path}>{folderName(activeSelection.path) || fileName(activeSelection.path)} · {activeSelection.connections} 篇关联笔记</small>

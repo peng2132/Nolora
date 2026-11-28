@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Link2, ListTree, X } from 'lucide-react';
+import { CloseIcon, LinkIcon, OutlineIcon } from './icons';
 import { backlinksTo } from './catalog';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
@@ -15,11 +15,11 @@ export const isPanel = (value: unknown): value is PanelKind | '' => value === 'o
 /** The heading of the side panel: its two tabs and a close button. */
 export function PanelTabs({ kind, onKind }: { kind: PanelKind; onKind: (kind: PanelKind | '') => void }) {
   return <div className="outline-heading panel-tabs" role="tablist" aria-label="侧栏">
-    {([['outline', '大纲', ListTree], ['backlinks', '反向链接', Link2]] as const).map(([value, label, Icon]) =>
+    {([['outline', '大纲', OutlineIcon], ['backlinks', '反向链接', LinkIcon]] as const).map(([value, label, Icon]) =>
       <button type="button" role="tab" key={value} aria-selected={kind === value} onClick={() => onKind(value)}>
         <Icon size={14} />{label}
       </button>)}
-    <IconButton label="关闭侧栏" onClick={() => onKind('')}><X size={15} /></IconButton>
+    <IconButton label="关闭侧栏" onClick={() => onKind('')}><CloseIcon size={15} /></IconButton>
   </div>;
 }
 

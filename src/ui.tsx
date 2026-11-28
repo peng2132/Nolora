@@ -1,9 +1,10 @@
-import { forwardRef, type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode } from 'react';
+import { forwardRef, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Menu from '@radix-ui/react-dropdown-menu';
-import { Check, X } from 'lucide-react';
+import { Check } from 'lucide-react';
+import { CloseIcon } from './icons';
 
 export { ContextMenu, Menu, Dialog };
 export const TooltipProvider = Tooltip.Provider;
@@ -11,20 +12,44 @@ export const TooltipProvider = Tooltip.Provider;
 export const IconButton = forwardRef<HTMLButtonElement, ComponentPropsWithoutRef<'button'> & {
   label: string;
   shortcut?: string;
-}>(({ label, shortcut, className, children, ...props }, ref) => (
-  <Tooltip.Root>
-    <Tooltip.Trigger asChild>
-      <button type="button" aria-label={label} className={'icon-button ' + (className ?? '')} {...props} ref={ref}>
-        {children}
-      </button>
-    </Tooltip.Trigger>
-    <Tooltip.Portal>
-      <Tooltip.Content className="tooltip" sideOffset={7}>
-        {label}{shortcut && <kbd>{shortcut}</kbd>}
-      </Tooltip.Content>
-    </Tooltip.Portal>
-  </Tooltip.Root>
-));
+  tooltipSide?: 'top' | 'right' | 'bottom' | 'left';
+}>(({ label, shortcut, tooltipSide = 'top', className, children, onPointerEnter, onPointerLeave, onPointerDown, ...props }, ref) => {
+  const hovered = useRef(false);
+  const [tipOpen, setTipOpen] = useState(false);
+  return (
+    <Tooltip.Root open={tipOpen} onOpenChange={next => setTipOpen(next && hovered.current)}>
+      <Tooltip.Trigger asChild>
+        <button
+          type="button"
+          aria-label={label}
+          className={'icon-button ' + (className ?? '')}
+          {...props}
+          ref={ref}
+          onPointerEnter={event => {
+            hovered.current = true;
+            onPointerEnter?.(event);
+          }}
+          onPointerLeave={event => {
+            hovered.current = false;
+            onPointerLeave?.(event);
+          }}
+          onPointerDown={event => {
+            hovered.current = false;
+            setTipOpen(false);
+            onPointerDown?.(event);
+          }}
+        >
+          {children}
+        </button>
+      </Tooltip.Trigger>
+      <Tooltip.Portal>
+        <Tooltip.Content className="tooltip" side={tooltipSide} sideOffset={7}>
+          {label}{shortcut && <kbd>{shortcut}</kbd>}
+        </Tooltip.Content>
+      </Tooltip.Portal>
+    </Tooltip.Root>
+  );
+});
 IconButton.displayName = 'IconButton';
 
 export function MenuContent({ children, align = 'end', side = 'bottom', className = '' }: {
@@ -66,11 +91,16 @@ export function Modal({ open, onOpenChange, title, description, children, classN
 }) {
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal><Dialog.Overlay className="modal-overlay" />
-      <Dialog.Content className={'modal ' + className} onOpenAutoFocus={onOpenAutoFocus}
+      <Dialog.Content tabIndex={-1} className={'modal ' + className}
+        onOpenAutoFocus={event => {
+          if (onOpenAutoFocus) { onOpenAutoFocus(event); return; }
+          event.preventDefault();
+          if (event.currentTarget instanceof HTMLElement) event.currentTarget.focus({ preventScroll: true });
+        }}
         {...(description ? {} : { 'aria-describedby': undefined })}>
         <header className="modal-header">
           <Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Close asChild><IconButton label="关闭"><X size={18} /></IconButton></Dialog.Close>
+          <Dialog.Close asChild><IconButton label="关闭"><CloseIcon size={18} /></IconButton></Dialog.Close>
         </header>
         {description && <Dialog.Description className="modal-description">{description}</Dialog.Description>}
         {children}

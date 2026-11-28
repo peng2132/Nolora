@@ -1,21 +1,23 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
-import {
-  ArrowDownAZ, ArrowDownWideNarrow, BookOpen, ChevronDown, ChevronRight, Clock3, FilePlus2, FileText,
-  Folder, FolderOpen, FolderPlus, FolderTree, Hash, Layers, MoreHorizontal, Network, PencilLine, Plus, Search, Settings2, Star, Trash2, X,
-} from 'lucide-react';
+import { ArrowDownAZ, ArrowDownWideNarrow, ChevronDown, ChevronRight } from 'lucide-react';
 import { shapeOf, useSortedNotes } from './catalog';
-import { mac, modifier, native } from './desktop';
+import { mac, modifier } from './desktop';
 import { exampleSession } from './examples';
+import {
+  AllNotesIcon, CloseIcon, CollapseAllIcon, ExpandAllIcon, FavoriteIcon, FolderIcon, FolderOpenIcon,
+  GraphIcon, MoreIcon, NewFolderIcon, NewNoteIcon, NoteIcon, ReadModeIcon, RecentNotesIcon, RenameIcon,
+  RestoreIcon, RevealIcon, SearchIcon, SettingsIcon, SidebarIcon, TagIcon, TrashIcon,
+} from './icons';
 import { draggedNote, NoteActions, noteDropTarget, startNoteDrag, useBusy, type NoteActionOptions } from './note-actions';
-import { isBoolean, isStrings, useStored } from './persisted';
+import { isStrings, useStored } from './persisted';
 import { ContextMenu, ContextMenuContent, IconButton, Menu, MenuContent, MenuItem, openContextFromKeyboard } from './ui';
 import { fileName, folderName, noteName, type Note, type Scope, type Vault } from './types';
 
 const mainScopes = [
-  { kind: 'all', name: '全部笔记', icon: Layers },
-  { kind: 'recent', name: '最近打开', icon: Clock3 },
-  { kind: 'favorites', name: '已收藏', icon: Star },
+  { kind: 'all', name: '全部笔记', icon: AllNotesIcon },
+  { kind: 'recent', name: '最近打开', icon: RecentNotesIcon },
+  { kind: 'favorites', name: '已收藏', icon: FavoriteIcon },
 ] as const;
 
 export function scopeName(scope: Scope) {
@@ -25,7 +27,6 @@ export function scopeName(scope: Scope) {
 }
 
 const revealLabel = mac ? '在访达中显示' : '在文件管理器中显示';
-const macTitlebar = native && mac;
 const compareTitles = new Intl.Collator('zh-CN').compare;
 const compareNotes = (a: Note, b: Note) => compareTitles(a.title || a.path, b.title || b.path);
 const noFolders: string[] = [];
@@ -90,20 +91,20 @@ function FolderActions({ options, onSelect, context = false }: {
   options: NoteActionOptions; onSelect: (action: FolderAction) => void; context?: boolean;
 }) {
   const busy = useBusy(options.busy);
-  const openList = <MenuItem context={context} icon={<FolderOpen />} onSelect={() => onSelect('open')}>在列表中查看</MenuItem>;
+  const openList = <MenuItem context={context} icon={<AllNotesIcon />} onSelect={() => onSelect('open')}>在列表中查看</MenuItem>;
   if (!options.files) return openList;
   const Separator = context ? ContextMenu.Separator : Menu.Separator;
   const locked = busy || !options.writable;
   return <>
     {openList}
     <Separator className="menu-separator" />
-    <MenuItem context={context} icon={<FilePlus2 />} disabled={locked} onSelect={() => onSelect('note')}>新建笔记</MenuItem>
-    <MenuItem context={context} icon={<FolderPlus />} disabled={locked} onSelect={() => onSelect('folder')}>新建子文件夹…</MenuItem>
+    <MenuItem context={context} icon={<NewNoteIcon />} disabled={locked} onSelect={() => onSelect('note')}>新建笔记</MenuItem>
+    <MenuItem context={context} icon={<NewFolderIcon />} disabled={locked} onSelect={() => onSelect('folder')}>新建子文件夹…</MenuItem>
     <Separator className="menu-separator" />
-    <MenuItem context={context} icon={<PencilLine />} disabled={locked} onSelect={() => onSelect('rename')}>重命名…</MenuItem>
-    <MenuItem context={context} icon={<FolderOpen />} onSelect={() => onSelect('reveal')}>{revealLabel}</MenuItem>
+    <MenuItem context={context} icon={<RenameIcon />} disabled={locked} onSelect={() => onSelect('rename')}>重命名…</MenuItem>
+    <MenuItem context={context} icon={<RevealIcon />} onSelect={() => onSelect('reveal')}>{revealLabel}</MenuItem>
     <Separator className="menu-separator" />
-    <MenuItem context={context} icon={<Trash2 />} danger disabled={locked} onSelect={() => onSelect('trash')}>移到废纸篓…</MenuItem>
+    <MenuItem context={context} icon={<TrashIcon />} danger disabled={locked} onSelect={() => onSelect('trash')}>移到废纸篓…</MenuItem>
   </>;
 }
 
@@ -112,13 +113,32 @@ function LibraryActions({ options, onOpenVault, onRevealVault, onDrafts, onExamp
 }) {
   const busy = useBusy(options.busy);
   return <>
-    <MenuItem icon={<FolderOpen />} disabled={busy} onSelect={onOpenVault}>打开笔记库…</MenuItem>
+    <MenuItem icon={<FolderOpenIcon />} disabled={busy} onSelect={onOpenVault}>打开笔记库…</MenuItem>
     {options.files && <>
-      <MenuItem icon={<Folder />} onSelect={onRevealVault}>{revealLabel}</MenuItem>
+      <MenuItem icon={<RevealIcon />} onSelect={onRevealVault}>{revealLabel}</MenuItem>
       <Menu.Separator className="menu-separator" />
-      <MenuItem icon={<FileText />} onSelect={onDrafts}>恢复草稿</MenuItem>
-      <MenuItem icon={<BookOpen />} disabled={busy} onSelect={onExample}>查看示例笔记库</MenuItem>
+      <MenuItem icon={<RestoreIcon />} onSelect={onDrafts}>恢复草稿</MenuItem>
+      <MenuItem icon={<ReadModeIcon />} disabled={busy} onSelect={onExample}>查看示例笔记库</MenuItem>
     </>}
+  </>;
+}
+
+function TreeActions({
+  canNewNote, canNewFolder, hasFolders, expanded, canReveal,
+  onNewNote, onFolder, onToggleAll, onRevealVault, context = false,
+}: {
+  canNewNote: boolean; canNewFolder: boolean; hasFolders: boolean; expanded: boolean; canReveal: boolean;
+  onNewNote: () => void; onFolder: () => void; onToggleAll: () => void; onRevealVault: () => void; context?: boolean;
+}) {
+  const Separator = context ? ContextMenu.Separator : Menu.Separator;
+  return <>
+    <MenuItem context={context} icon={<NewNoteIcon />} disabled={!canNewNote} onSelect={onNewNote}>新建笔记</MenuItem>
+    <MenuItem context={context} icon={<NewFolderIcon />} disabled={!canNewFolder} onSelect={onFolder}>新建文件夹…</MenuItem>
+    {(hasFolders || canReveal) && <Separator className="menu-separator" />}
+    {hasFolders && <MenuItem context={context} icon={expanded ? <CollapseAllIcon /> : <ExpandAllIcon />} onSelect={onToggleAll}>
+      {expanded ? '全部折叠' : '全部展开'}
+    </MenuItem>}
+    {canReveal && <MenuItem context={context} icon={<RevealIcon />} onSelect={onRevealVault}>{revealLabel}</MenuItem>}
   </>;
 }
 
@@ -155,19 +175,18 @@ function duplicateLocations(notes: Note[]) {
  * `notes` is the catalog's shape (see `shapeOf`): it, and so this whole tree, stays as it is while
  * autosaves only move a note's modification time.
  */
-export const Sidebar = memo(function Sidebar({ vault, notes, folders, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onFolderAction, onSettings, onDrafts, onExample, open, drawerState, navigationVisible, swapMotion, onToggle, graphOpen, onGraph }: {
+export const Sidebar = memo(function Sidebar({ vault, notes, folders, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onNewNote, onFolderAction, onSettings, onDrafts, onExample, open, drawerState, navigationVisible, listOpen, onToggle, graphOpen, onGraph }: {
   vault: Vault | null; notes: Note[]; folders: string[]; indexing: boolean; favorites: string[]; scope: Scope; onScope: (scope: Scope) => void;
   activePath?: string; onNote: (path: string, click?: RowClick) => void; actions: NoteActionOptions;
-  onSearch: () => void; onOpenVault: () => void; onFolder: () => void; onSettings: () => void;
+  onSearch: () => void; onOpenVault: () => void; onFolder: () => void; onNewNote: () => void; onSettings: () => void;
   onFolderAction: (action: FolderAction, path: string) => void; onRevealVault: () => void;
-  onDrafts: () => void; onExample: () => void; open: boolean; drawerState?: 'open' | 'closed'; navigationVisible: boolean; swapMotion?: boolean; onToggle: () => void;
+  onDrafts: () => void; onExample: () => void; open: boolean; drawerState?: 'open' | 'closed'; navigationVisible: boolean;
+  listOpen: boolean; onToggle: () => void;
   graphOpen: boolean; onGraph: () => void;
 }) {
   const [expandedPaths, setExpanded] = useStored<string[]>(
     vault && vault.sessionId !== exampleSession ? 'nolora.folders.' + vault.vaultId : null, noFolders, isStrings);
   const expanded = useMemo(() => new Set(expandedPaths), [expandedPaths]);
-  const [showFolders, setShowFolders] = useStored('nolora.sidebar.folders', true, isBoolean);
-  const [showTags, setShowTags] = useStored('nolora.sidebar.tags', true, isBoolean);
   const [libraryMenu, setLibraryMenu] = useState(false);
   // The folder a dragged note would be dropped into ('' is the library itself), or null.
   const [dropFolder, setDropFolder] = useState<string | null>(null);
@@ -246,6 +265,11 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, indexing, 
   const favorites = useMemo(() => new Set(favoritePaths), [favoritePaths]);
   const isExample = vault?.sessionId === exampleSession;
   const rootNotes = folderNotes.get('') ?? noNotes;
+  const hasExpandedFolders = folders.some(path => expanded.has(path));
+
+  function toggleAllFolders() {
+    setExpanded(hasExpandedFolders ? [] : folders.slice(0, 400));
+  }
 
   function toggleFolder(path: string) {
     setExpanded(before => before.includes(path) ? before.filter(item => item !== path) : [...before, path].slice(-400));
@@ -276,9 +300,9 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, indexing, 
             onClick={() => setOpenTags(previous => previous.includes(tag.path) ? previous.filter(item => item !== tag.path) : [...previous, tag.path])}>
             <ChevronRight size={12} className="chevron-indicator" /></button> : <span className="tag-disclosure" aria-hidden="true" />}
           <button type="button" className="tag-row" title={tag.path}
-            aria-current={!graphOpen && scope.kind === 'tag' && scope.value === tag.path ? 'page' : undefined}
+            aria-current={!graphOpen && listOpen && scope.kind === 'tag' && scope.value === tag.path ? 'page' : undefined}
             onClick={() => onScope({ kind: 'tag', value: tag.path })}>
-            <Hash /><span>{tag.name}</span><small>{tag.count}</small>
+            <TagIcon /><span>{tag.name}</span><small>{tag.count}</small>
           </button>
         </div>
         {open && tag.children.length > 0 && tagRows(tag.children, depth + 1)}
@@ -292,33 +316,32 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, indexing, 
       favorite={favorites.has(note.path)} onSelect={onNote} actions={actions} location={locations.get(note.path)} />);
   }
 
-  function rows(parent: string, depth = 0) {
-    const indent = Math.min(depth, 5) * 11;
+  function rows(parent: string): ReactNode[] {
     return (branches.get(parent) ?? []).map(path => {
-      const selected = !graphOpen && scope.kind === 'folder' && scope.value === path;
+      const selected = !graphOpen && listOpen && scope.kind === 'folder' && scope.value === path;
+      const childBranches = branches.get(path);
       const inside = folderNotes.get(path) ?? noNotes;
-      const empty = !indexing && !branches.has(path) && !inside.length;
+      const empty = !indexing && !childBranches?.length && !inside.length;
       const visible = expanded.has(path);
       const currentParent = visible && activePath?.startsWith(path + '/');
-      const FolderIcon = visible ? FolderOpen : Folder;
+      const FolderGlyph = visible ? FolderOpenIcon : FolderIcon;
       const label = '「' + fileName(path) + '」的文件夹操作';
       const selectAction = (action: FolderAction) => onFolderAction(action, path);
-      return <div key={path}>
+      return <div key={path} className="folder-branch">
         <ContextMenu.Root>
           <ContextMenu.Trigger asChild>
             <div className={'folder-row' + (selected ? ' selected' : '')}
               data-current-parent={currentParent || undefined} {...dropProps(path)}>
               <button type="button" className="folder-link" aria-expanded={visible} aria-current={selected ? 'page' : undefined}
-                style={{ paddingInlineStart: indent }}
                 onKeyDown={openContextFromKeyboard} onClick={event => {
                   if (!mac || !event.ctrlKey) toggleFolder(path);
                 }} title={path}>
                 <span className="folder-disclosure" aria-hidden="true"><ChevronRight className="chevron-indicator" /></span>
-                <FolderIcon aria-hidden="true" /><span className="folder-name">{fileName(path)}</span>
+                <FolderGlyph aria-hidden="true" /><span className="folder-name">{fileName(path)}</span>
               </button>
               {actions.files && <Menu.Root>
                 <Menu.Trigger asChild>
-                  <IconButton className="folder-more" label={label} onKeyDown={openContextFromKeyboard}><MoreHorizontal /></IconButton>
+                  <IconButton className="folder-more" label={label} onKeyDown={openContextFromKeyboard}><MoreIcon /></IconButton>
                 </Menu.Trigger>
                 <MenuContent><FolderActions options={actions} onSelect={selectAction} /></MenuContent>
               </Menu.Root>}
@@ -326,90 +349,111 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, indexing, 
           </ContextMenu.Trigger>
           <ContextMenuContent label={label}><FolderActions options={actions} onSelect={selectAction} context /></ContextMenuContent>
         </ContextMenu.Root>
-        {visible && <>
-          {rows(path, depth + 1)}
-          {(inside.length > 0 || empty) && <div className="tree-notes" style={{ marginInlineStart: 19 + indent }}>
-            {noteRows(inside)}
-            {empty && <p className="tree-empty">暂无笔记</p>}
-            {inside.length > 80 && <button type="button" className="text-button tree-more"
-              onClick={() => onScope({ kind: 'folder', value: path })}>查看全部 {inside.length} 篇</button>}
-          </div>}
-        </>}
+        {visible && (!!childBranches?.length || inside.length > 0 || empty) && <div className="tree-children">
+          {childBranches?.length ? rows(path) : null}
+          {noteRows(inside)}
+          {empty && <p className="tree-empty">暂无笔记</p>}
+          {inside.length > 80 && <button type="button" className="text-button tree-more"
+            onClick={() => onScope({ kind: 'folder', value: path })}>查看全部 {inside.length} 篇</button>}
+        </div>}
       </div>;
     });
   }
 
+  const canNewNote = !(vault && !vault.writable && !isExample);
+  const canNewFolder = !!vault?.writable;
+  const treeActionsProps = {
+    canNewNote,
+    canNewFolder,
+    hasFolders: folders.length > 0,
+    expanded: hasExpandedFolders,
+    canReveal: actions.files,
+    onNewNote,
+    onFolder,
+    onToggleAll: toggleAllFolders,
+    onRevealVault,
+  };
+
   return <>
-    {macTitlebar && <div className="window-titlebar" data-tauri-drag-region aria-hidden="true" />}
-    <nav className="app-rail" aria-label="常用导航">
-      <div className="rail-actions">
-        <div className="rail-group">
-          <IconButton label="文件夹和标签" aria-controls={navigationVisible ? 'library-navigation' : undefined}
-            aria-expanded={navigationVisible} onClick={onToggle}
-            // A note dragged from the list has no folder to land on until the folders are showing: resting on this button shows them.
-            onDragOver={event => {
-              if (navigationVisible || springOpen.current || !canDrop || !draggedNote(event)) return;
-              springOpen.current = window.setTimeout(() => { springOpen.current = 0; onToggle(); }, 550);
-            }}
-            onDragLeave={() => { window.clearTimeout(springOpen.current); springOpen.current = 0; }}><FolderTree aria-hidden="true" /></IconButton>
-        </div>
-        <div className="rail-group">
-          {mainScopes.map(({ kind, name, icon: Icon }) => <IconButton key={kind} label={name}
-            aria-current={!navigationVisible && !graphOpen && scope.kind === kind ? 'page' : undefined} onClick={() => onScope({ kind })}>
-            <Icon />
-          </IconButton>)}
-          <IconButton label="关系图谱" aria-current={graphOpen ? 'page' : undefined} disabled={!vault} onClick={onGraph}><Network /></IconButton>
-          {!navigationVisible && <IconButton label="搜索笔记" shortcut={modifier + ' K'} aria-haspopup="dialog" disabled={!vault} onClick={onSearch}><Search /></IconButton>}
-        </div>
-      </div>
-      <div className="rail-footer"><IconButton label="设置" onClick={onSettings}><Settings2 /></IconButton></div>
-    </nav>
     {navigationVisible && <aside id="library-navigation" className={'sidebar' + (open ? ' sidebar-open' : '')}
       data-state={open ? (drawerState ?? 'open') : undefined}
-      data-swap={!open && swapMotion ? 'left' : undefined}
       inert={open && drawerState === 'closed'}
       aria-label="笔记库导航">
-      <header className="sidebar-header" data-tauri-drag-region="deep">
-        <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={onSearch}>
-          <Search aria-hidden="true" /><span>搜索笔记</span><kbd aria-hidden="true">{modifier} K</kbd>
-        </button>
-        <div className="group-header">
-          <button type="button" aria-expanded={showFolders} onClick={() => setShowFolders(!showFolders)}>
-            <ChevronRight size={12} className="chevron-indicator" /><span>文件夹</span>
-          </button>
-          <IconButton label="新建文件夹" onClick={onFolder} disabled={!vault?.writable}><Plus size={14} /></IconButton>
+      <header className="sidebar-top" data-tauri-drag-region="deep" onContextMenu={event => event.preventDefault()}>
+        <div className="sidebar-top-actions">
+          <Menu.Root>
+            <Menu.Trigger asChild>
+              <IconButton className="sidebar-action-btn" label="文件目录操作"><MoreIcon aria-hidden="true" /></IconButton>
+            </Menu.Trigger>
+            <MenuContent><TreeActions {...treeActionsProps} /></MenuContent>
+          </Menu.Root>
+          <IconButton className="sidebar-action-btn" label="收起侧边栏" shortcut={modifier + ' \\'} onClick={onToggle}>
+            <SidebarIcon aria-hidden="true" />
+          </IconButton>
         </div>
       </header>
-      <div className="sidebar-scroll" ref={directoryScroll} onScroll={event => { directoryOffset.current = event.currentTarget.scrollTop; }}
-        onKeyDown={event => walkRows(event, '.note-row, .folder-link, .tag-row')}>
-        {showFolders && <div className="folder-tree">{rows('')}
-          {noteRows(rootNotes)}
-          {rootNotes.length > 80 && <button type="button" className="text-button tree-more"
-            onClick={() => onScope({ kind: 'all' })}>查看全部笔记</button>}
-          {!folders.length && !indexing && vault?.writable &&
-            <button className="folder-link create-folder-link" onClick={onFolder}><FolderPlus size={16} />新建文件夹</button>}
-        </div>}
-        {tags.length > 0 && <section className="tag-group">
-          <div className="group-header"><button type="button" aria-expanded={showTags} onClick={() => setShowTags(!showTags)}>
-            <ChevronRight size={12} className="chevron-indicator" /><span>标签</span>
-          </button></div>
-          {showTags && <div className="tag-nav">{tagRows(tags, 0)}</div>}
-        </section>}
+      <div className="sidebar-search-wrap" onContextMenu={event => event.preventDefault()}>
+        <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={onSearch}>
+          <SearchIcon aria-hidden="true" /><span>搜索笔记</span><kbd aria-hidden="true">{modifier} K</kbd>
+        </button>
       </div>
-      <div className="sidebar-footer">
-        {isExample && <button className="open-vault" type="button" onClick={onOpenVault}><FolderOpen size={16} />打开文件夹</button>}
-        <Menu.Root open={libraryMenu} onOpenChange={setLibraryMenu}>
-          <Menu.Trigger asChild><button type="button" className="workspace-trigger" aria-label={vaultName}
-            onKeyDown={openContextFromKeyboard} onContextMenu={event => {
-              event.preventDefault();
-              setLibraryMenu(true);
-            }} {...dropProps('')}>
-            <span>{vaultName}</span><ChevronDown />
-          </button></Menu.Trigger>
-          <MenuContent align="start" side="top">
-            <LibraryActions options={actions} onOpenVault={onOpenVault} onRevealVault={onRevealVault} onDrafts={onDrafts} onExample={onExample} />
-          </MenuContent>
-        </Menu.Root>
+      <ContextMenu.Root>
+        <ContextMenu.Trigger asChild>
+          <div className="sidebar-scroll" ref={directoryScroll} onScroll={event => { directoryOffset.current = event.currentTarget.scrollTop; }}
+            onKeyDown={event => walkRows(event, '.sidebar-nav-item, .note-row, .folder-link, .tag-row')}
+            onContextMenu={event => {
+              if (event.target instanceof Element && event.target.closest('.folder-row, .note-row-shell, .sidebar-nav-item, .tag-row')) {
+                event.preventDefault();
+              }
+            }}>
+            <nav className="sidebar-nav" aria-label="快捷导航">
+              {mainScopes.map(({ kind, name, icon: Icon }) => (
+                <button type="button" key={kind} className="sidebar-nav-item"
+                  aria-current={!graphOpen && listOpen && scope.kind === kind ? 'page' : undefined}
+                  onClick={() => onScope({ kind })}>
+                  <Icon aria-hidden="true" /><span>{name}</span>
+                </button>
+              ))}
+              <button type="button" className="sidebar-nav-item"
+                aria-current={graphOpen ? 'page' : undefined} disabled={!vault} onClick={onGraph}>
+                <GraphIcon aria-hidden="true" /><span>关系图谱</span>
+              </button>
+            </nav>
+            <div className="sidebar-divider" role="separator" />
+            <div className="folder-tree">{rows('')}
+              {noteRows(rootNotes)}
+              {rootNotes.length > 80 && <button type="button" className="text-button tree-more"
+                onClick={() => onScope({ kind: 'all' })}>查看全部笔记</button>}
+              {!folders.length && !indexing && vault?.writable &&
+                <button className="folder-link create-folder-link" onClick={onFolder}><NewFolderIcon size={16} />新建文件夹</button>}
+            </div>
+            {tags.length > 0 && <section className="sidebar-tags">
+              <div className="sidebar-section-label">标签</div>
+              <div className="tag-nav">{tagRows(tags, 0)}</div>
+            </section>}
+          </div>
+        </ContextMenu.Trigger>
+        <ContextMenuContent label="文件目录操作"><TreeActions {...treeActionsProps} context /></ContextMenuContent>
+      </ContextMenu.Root>
+      <div className="sidebar-footer" onContextMenu={event => {
+        if (!(event.target instanceof Element && event.target.closest('.workspace-trigger'))) event.preventDefault();
+      }}>
+        {isExample && <button className="open-vault" type="button" onClick={onOpenVault}><FolderOpenIcon size={16} />打开文件夹</button>}
+        <div className="sidebar-footer-row">
+          <Menu.Root open={libraryMenu} onOpenChange={setLibraryMenu}>
+            <Menu.Trigger asChild><button type="button" className="workspace-trigger" aria-label={vaultName}
+              onKeyDown={openContextFromKeyboard} onContextMenu={event => {
+                event.preventDefault();
+                setLibraryMenu(true);
+              }} {...dropProps('')}>
+              <span>{vaultName}</span><ChevronDown />
+            </button></Menu.Trigger>
+            <MenuContent align="start" side="top">
+              <LibraryActions options={actions} onOpenVault={onOpenVault} onRevealVault={onRevealVault} onDrafts={onDrafts} onExample={onExample} />
+            </MenuContent>
+          </Menu.Root>
+          <IconButton className="sidebar-settings" label="设置" shortcut={modifier + ' ,'} onClick={onSettings}><SettingsIcon /></IconButton>
+        </div>
       </div>
     </aside>}
   </>;
@@ -439,16 +483,16 @@ const NoteRow = memo(function NoteRow({ note, selected, favorite, actions, onSel
           }}
           onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onSelect(note.path, { middle: true }); } }}
           onKeyDown={openContextFromKeyboard}>
-          <FileText size={15} className="note-row-icon" />
+          <NoteIcon size={15} className="note-row-icon" />
           <span className="note-label">
             <span className="note-title">{title}</span>
             {(location || date) && <span className="note-location">{[date, location].filter(Boolean).join(' · ')}</span>}
           </span>
-          {favorite && <Star size={12} className="note-star" aria-label="已收藏" />}
+          {favorite && <FavoriteIcon size={12} className="note-star" aria-label="已收藏" />}
         </button>
         {reached && <Menu.Root>
           <Menu.Trigger asChild>
-            <IconButton className="note-row-more" label={'「' + title + '」的操作'}><MoreHorizontal size={16} /></IconButton>
+            <IconButton className="note-row-more" label={'「' + title + '」的操作'}><MoreIcon size={16} /></IconButton>
           </Menu.Trigger>
           <MenuContent><NoteActions note={note} favorite={favorite} options={actions} /></MenuContent>
         </Menu.Root>}
@@ -463,13 +507,14 @@ const NoteRow = memo(function NoteRow({ note, selected, favorite, actions, onSel
 const noteRowHeight = 48;
 const overscanRows = 6;
 
-export const NoteList = memo(function NoteList({ notes, scope, activePath, favorites, indexing, skipped, visible, inert, swapMotion, onNew, onSelect, actions, templates, onTemplate, onBulk }: {
+export const NoteList = memo(function NoteList({ notes, scope, activePath, favorites, indexing, skipped, visible, inert, swapMotion, onNew, onSelect, actions, templates, onTemplate, onBulk, onClose, showSidebarToggle, onToggleSidebar }: {
   notes: Note[]; scope: Scope; activePath?: string; favorites: string[]; indexing: boolean; skipped: number; visible: boolean; inert: boolean; swapMotion?: boolean;
   onNew: () => void; onSelect: (path: string, newTab: boolean) => void;
   actions: NoteActionOptions;
   /** Notes in the template folder, offered under 从模板新建. */
   templates: Note[]; onTemplate: (path: string) => void;
   onBulk: (action: BulkAction, paths: string[]) => void;
+  onClose?: () => void; showSidebarToggle?: boolean; onToggleSidebar?: () => void;
 }) {
   const [selection, setSelection] = useState<string[]>([]);
   const anchor = useRef<string | null>(null);
@@ -490,14 +535,20 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
   useLayoutEffect(() => {
     scrollOffset.current = 0;
     setOffset(0);
-    if (list.current) list.current.scrollTop = 0;
+    const area = list.current;
+    if (!area) return;
+    area.scrollTop = 0;
+    // Rows glide to a new place when a note moves within the list; a different list is laid out at once.
+    area.dataset.instant = '';
+    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { delete area.dataset.instant; }); });
+    return () => cancelAnimationFrame(frame);
   }, [scope.kind, scopeValue, sort]);
   useLayoutEffect(() => {
     const area = list.current;
     if (!visible || !area) return;
     area.scrollTop = scrollOffset.current;
-    setOffset(area.scrollTop);
-    const measure = () => setHeight(area.clientHeight);
+    setOffset(previous => previous === area.scrollTop ? previous : area.scrollTop);
+    const measure = () => setHeight(previous => previous === area.clientHeight ? previous : area.clientHeight);
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(area);
@@ -564,6 +615,11 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
       setSelection([]);
     }}>
     <header className="list-header" data-tauri-drag-region="deep">
+      {showSidebarToggle && onToggleSidebar && (
+        <IconButton className="list-sidebar-toggle" label="显示侧边栏" shortcut={modifier + ' \\'} onClick={onToggleSidebar}>
+          <SidebarIcon aria-hidden="true" />
+        </IconButton>
+      )}
       <div className="list-title">
         <h2 title={title}>{title}</h2>
         <div className="list-count">{indexing ? '正在读取笔记…' : notes.length + ' 篇笔记'}
@@ -574,19 +630,20 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
         <Menu.Root>
           <Menu.Trigger asChild><IconButton label="排序"><ArrowDownWideNarrow size={17} /></IconButton></Menu.Trigger>
           <MenuContent>
-            <MenuItem icon={<Clock3 size={16} />} selected={sort === 'date'} onSelect={() => setSort('date')}>按最近修改</MenuItem>
+            <MenuItem icon={<RecentNotesIcon size={16} />} selected={sort === 'date'} onSelect={() => setSort('date')}>按最近修改</MenuItem>
             <MenuItem icon={<ArrowDownAZ size={16} />} selected={sort === 'name'} onSelect={() => setSort('name')}>按笔记名称</MenuItem>
           </MenuContent>
         </Menu.Root>
-        <IconButton label="新建笔记" shortcut={modifier + ' N'} className="new-note" onClick={onNew}><Plus /></IconButton>
+        <IconButton label="新建笔记" shortcut={modifier + ' N'} className="new-note" onClick={onNew}><NewNoteIcon /></IconButton>
         {templates.length > 0 && <Menu.Root>
           <Menu.Trigger asChild><IconButton label="从模板新建…" className="new-note-more"><ChevronDown size={14} /></IconButton></Menu.Trigger>
           <MenuContent>
             <div className="menu-label">从模板新建</div>
-            {templates.map(template => <MenuItem key={template.path} icon={<FilePlus2 size={16} />}
+            {templates.map(template => <MenuItem key={template.path} icon={<NewNoteIcon size={16} />}
               onSelect={() => onTemplate(template.path)}>{noteName(template.path)}</MenuItem>)}
           </MenuContent>
         </Menu.Root>}
+        {onClose && <IconButton label="关闭列表" onClick={onClose}><CloseIcon size={15} /></IconButton>}
       </div>
     </header>
     {chosen.length > 0 && <div className="selection-bar" role="toolbar" aria-label="已选笔记的操作">
@@ -594,28 +651,40 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
       {actions.files && actions.writable && <button type="button" onClick={() => onBulk('move', chosen)}>移动到…</button>}
       <button type="button" onClick={() => onBulk('favorite', chosen)}>收藏</button>
       {actions.files && actions.writable && <button type="button" className="danger" onClick={() => onBulk('trash', chosen)}>移到废纸篓…</button>}
-      <IconButton label="取消选择" shortcut="Esc" onClick={() => setSelection([])}><X size={14} /></IconButton>
+      <IconButton label="取消选择" shortcut="Esc" onClick={() => setSelection([])}><CloseIcon size={14} /></IconButton>
     </div>}
-    <div className="note-rows" ref={list} onScroll={event => {
-      scrollOffset.current = event.currentTarget.scrollTop;
-      setOffset(scrollOffset.current);
-    }} onKeyDown={navigate} onBlurCapture={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined);
-    }}>
-      <div className="note-window" style={{ height: sorted.length * noteRowHeight }}>
-        {indices.map(index => {
-          const note = sorted[index];
-          return <div key={note.path} data-note-index={index} className="note-window-row"
-            style={{ top: index * noteRowHeight, height: noteRowHeight - 2 }} onFocusCapture={() => setFocused(note.path)}>
-            <NoteRow note={note} selected={note.path === activePath} favorite={pinned.has(note.path)} actions={actions}
-              onSelect={pick} location={locations?.get(note.path)} date={modifiedLabel(note.modified, now)} checked={choice.has(note.path)} />
-          </div>;
-        })}
-      </div>
-      {!notes.length && !indexing && <div className="list-empty">
-        <FileText size={24} /><p>{scope.kind === 'favorites' ? '还没有收藏的笔记' : scope.kind === 'recent' ? '还没有打开过笔记' : '这里还没有笔记'}</p>
-        {(scope.kind === 'all' || scope.kind === 'folder') && <button type="button" className="text-button" onClick={onNew}>新建笔记</button>}
-      </div>}
-    </div>
+    <ContextMenu.Root>
+      <ContextMenu.Trigger asChild disabled={!(scope.kind === 'all' || scope.kind === 'folder')}>
+        <div className="note-rows" ref={list} onScroll={event => {
+          scrollOffset.current = event.currentTarget.scrollTop;
+          setOffset(scrollOffset.current);
+        }} onKeyDown={navigate} onBlurCapture={event => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined);
+        }} onContextMenu={event => {
+          if (!(scope.kind === 'all' || scope.kind === 'folder')) { event.preventDefault(); return; }
+          if (event.target instanceof Element && event.target.closest('.note-row-shell')) {
+            event.preventDefault();
+          }
+        }}>
+          <div className="note-window" style={{ height: sorted.length * noteRowHeight }}>
+            {indices.map(index => {
+              const note = sorted[index];
+              return <div key={note.path} data-note-index={index} className="note-window-row"
+                style={{ transform: `translateY(${index * noteRowHeight}px)`, height: noteRowHeight - 2 }} onFocusCapture={() => setFocused(note.path)}>
+                <NoteRow note={note} selected={note.path === activePath} favorite={pinned.has(note.path)} actions={actions}
+                  onSelect={pick} location={locations?.get(note.path)} date={modifiedLabel(note.modified, now)} checked={choice.has(note.path)} />
+              </div>;
+            })}
+          </div>
+          {!notes.length && !indexing && <div className="list-empty">
+            <NoteIcon size={24} /><p>{scope.kind === 'favorites' ? '还没有收藏的笔记' : scope.kind === 'recent' ? '还没有打开过笔记' : '这里还没有笔记'}</p>
+            {(scope.kind === 'all' || scope.kind === 'folder') && <button type="button" className="text-button" onClick={onNew}>新建笔记</button>}
+          </div>}
+        </div>
+      </ContextMenu.Trigger>
+      <ContextMenuContent label={title + '的操作'}>
+        <MenuItem context icon={<NewNoteIcon />} onSelect={onNew}>新建笔记</MenuItem>
+      </ContextMenuContent>
+    </ContextMenu.Root>
   </section>;
 });

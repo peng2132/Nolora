@@ -1,4 +1,3 @@
-import '@fontsource-variable/geist';
 import './motion.css';
 import './code-math.css';
 import { Component, lazy, Suspense, type ErrorInfo, type ReactNode } from 'react';

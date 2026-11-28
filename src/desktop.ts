@@ -350,6 +350,9 @@ export const desktop = {
   },
   reveal: (id: string, path: string) => request<void>('reveal_doc', id, { path }),
   revealFolder: (id: string, path: string) => request<void>('reveal_folder', id, { path }),
+  setWindowTheme: (theme: 'light' | 'dark' | 'system') => native
+    ? invoke<void>('set_window_theme', { theme: theme === 'system' ? null : theme }).catch(() => {})
+    : Promise.resolve(),
   onLibrary: (callback: (id: string) => void) => native
     ? listen<string>('library-changed', event => callback(event.payload)) : Promise.resolve(() => {}),
   onNote: (callback: (update: { sessionId: string; generation: number; index: number; note: Note }) => void) => native

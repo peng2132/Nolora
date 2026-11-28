@@ -271,7 +271,7 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
         ctx.globalAlpha = 1;
       }
 
-      ctx.font = '12px "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif';
+      ctx.font = '12px -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif';
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
       const placed: [number, number, number][] = [];

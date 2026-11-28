@@ -4,6 +4,8 @@ mod backup;
 mod commands;
 mod documents;
 mod files;
+#[cfg(target_os = "macos")]
+mod frame_rate;
 mod history;
 mod library;
 mod markdown;
@@ -13,5 +15,7 @@ mod search;
 mod tests;
 
 fn main() {
+    #[cfg(target_os = "macos")]
+    frame_rate::follow_display_refresh_rate();
     commands::run();
 }

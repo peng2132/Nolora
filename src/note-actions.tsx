@@ -1,6 +1,8 @@
 import { Fragment, useSyncExternalStore, type DragEvent } from 'react';
-import { AppWindow, FolderInput, FolderOpen, Link2, PencilLine, Star, StarOff, Trash2 } from 'lucide-react';
 import { mac } from './desktop';
+import {
+  FavoriteIcon, LinkIcon, MoveFolderIcon, NewTabIcon, RenameIcon, RevealIcon, TrashIcon, UnfavoriteIcon,
+} from './icons';
 import { ContextMenu, Menu, MenuItem } from './ui';
 import { folderName, noteName, type Note } from './types';
 
@@ -54,13 +56,13 @@ export function NoteActions({ note, favorite, options, context = false }: {
   const busy = useBusy(options.busy);
   const Divider = context ? ContextMenu.Separator : Menu.Separator;
   const rows = [
-    { action: 'tab', label: '在新标签页打开', icon: AppWindow },
-    { action: 'favorite', label: favorite ? '取消收藏' : '收藏笔记', icon: favorite ? StarOff : Star },
-    { action: 'link', label: '复制 Markdown 链接', icon: Link2 },
-    { action: 'rename', label: '重命名文件…', icon: PencilLine },
-    { action: 'move', label: '移动到…', icon: FolderInput },
-    { action: 'reveal', label: mac ? '在访达中显示' : '在文件管理器中显示', icon: FolderOpen },
-    { action: 'trash', label: '移到废纸篓…', icon: Trash2 },
+    { action: 'tab', label: '在新标签页打开', icon: NewTabIcon },
+    { action: 'favorite', label: favorite ? '取消收藏' : '收藏笔记', icon: favorite ? UnfavoriteIcon : FavoriteIcon },
+    { action: 'link', label: '复制 Markdown 链接', icon: LinkIcon },
+    { action: 'rename', label: '重命名文件…', icon: RenameIcon },
+    { action: 'move', label: '移动到…', icon: MoveFolderIcon },
+    { action: 'reveal', label: mac ? '在访达中显示' : '在文件管理器中显示', icon: RevealIcon },
+    { action: 'trash', label: '移到废纸篓…', icon: TrashIcon },
   ] as const;
   return rows.slice(0, options.files ? rows.length : 3).map(({ action, label, icon: Icon }) => (
     <Fragment key={action}>

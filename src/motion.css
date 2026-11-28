@@ -224,6 +224,35 @@
     opacity var(--dur-micro) var(--ease-standard);
 }
 
+/*
+ * Moving between notes and views. Only opacity and transforms move, so the compositor runs them and
+ * typing never waits on an animation; each one is short enough that input during it lands at once.
+ */
+@keyframes nolora-document-in {
+  from { opacity: 0; translate: 0 6px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+@keyframes nolora-tab-in {
+  from { opacity: 0; translate: 0 5px; }
+  to { opacity: 1; translate: 0 0; }
+}
+
+/* The next note settles in; the one before is simply gone, as two notes overlapping would read as noise. */
+.document-view { animation: nolora-document-in 220ms var(--ease-out) both; }
+/* Reading and editing are two looks at one note: a fade, without movement (the reading view has its own in styles.css). */
+.editor-shell:not([hidden]) { animation: nolora-fade-in 180ms var(--ease-out) both; }
+/* Side panels come in from the side they live on. */
+:is(.outline-panel.editor-outline, .outline-panel.side-panel, .preview-layout > .outline-panel) {
+  animation: nolora-panel-from-right 220ms var(--ease-out) both;
+}
+.tab { animation: nolora-tab-in 200ms var(--ease-out) both; }
+.mode-toggle { transition: background-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard), transform var(--dur-press) var(--ease-press); }
+.mode-toggle:active, .tab:active { transform: scale(0.97); }
+
+/* Light and dark cross-fade instead of flashing (see use-settings.ts). */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 260ms; animation-timing-function: var(--ease-standard); }
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-press: 0ms;
@@ -244,3 +273,8 @@
     animation: nolora-dot-breathe 1.8s ease-in-out infinite !important;
   }
 }
+
+@keyframes nolora-tab-out {
+  to { opacity: 0; translate: 0 4px; flex-basis: 0; min-width: 0; padding-inline: 0; margin-inline: -1px; }
+}
+.tab.closing { animation: nolora-tab-out 150ms var(--ease-in) both; pointer-events: none; overflow: hidden; }

@@ -77,7 +77,7 @@ export type NoteExportResult = {
   target: ExportTarget | null;
 };
 
-const exportFont = '"Geist Variable", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif';
+const exportFont = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif';
 const monoFont = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 
 const reservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;

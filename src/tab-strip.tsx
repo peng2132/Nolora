@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Pin, X } from 'lucide-react';
 import { modifier } from './desktop';
+import { prefersReducedMotion } from './motion';
 import { ContextMenu, ContextMenuContent, MenuItem } from './ui';
 import type { Tab } from './use-tabs';
 
@@ -13,6 +14,21 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
 }) {
   const strip = useRef<HTMLDivElement>(null);
   const [over, setOver] = useState<number | null>(null);
+  // A tab being closed shrinks away first, then leaves the list, so its neighbours slide over instead of jumping.
+  const [closing, setClosing] = useState<string[]>([]);
+  const latest = useRef(tabs);
+  latest.current = tabs;
+  function close(index: number) {
+    const path = tabs[index]?.path;
+    if (!path || closing.includes(path)) return;
+    if (prefersReducedMotion()) { onClose(index); return; }
+    setClosing(paths => [...paths, path]);
+    window.setTimeout(() => {
+      setClosing(paths => paths.filter(item => item !== path));
+      const at = latest.current.findIndex(tab => tab.path === path);
+      if (at >= 0) onClose(at);
+    }, 150);
+  }
   useEffect(() => {
     strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activePath, tabs.length]);
@@ -32,7 +48,7 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
       const name = title(tab.path);
       return <ContextMenu.Root key={tab.path}>
         <ContextMenu.Trigger asChild>
-          <div className={'tab' + (active ? ' active' : '') + (tab.pinned ? ' pinned' : '') + (over === index ? ' drop' : '')}
+          <div className={'tab' + (active ? ' active' : '') + (tab.pinned ? ' pinned' : '') + (over === index ? ' drop' : '') + (closing.includes(tab.path) ? ' closing' : '')}
             role="tab" aria-selected={active} tabIndex={active ? 0 : -1} title={tab.path}
             draggable onDragStart={event => { event.dataTransfer.setData(tabDrag, String(index)); event.dataTransfer.effectAllowed = 'move'; }}
             onDragOver={event => dragOver(event, index)}
@@ -42,7 +58,7 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
               if (Number.isInteger(from)) { event.preventDefault(); onMove(from, index); }
             }}
             onClick={() => { if (!active) onSelect(index); }}
-            onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onClose(index); } }}
+            onAuxClick={event => { if (event.button === 1) { event.preventDefault(); close(index); } }}
             onKeyDown={event => {
               if (event.nativeEvent.isComposing) return;
               if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
@@ -54,12 +70,12 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
             {tab.pinned && <Pin size={11} className="tab-pin" aria-label="已固定" />}
             <span className="tab-name">{name}</span>
             <button type="button" className="tab-close" aria-label={'关闭「' + name + '」'} tabIndex={-1}
-              onClick={event => { event.stopPropagation(); onClose(index); }}><X size={12} /></button>
+              onClick={event => { event.stopPropagation(); close(index); }}><X size={12} /></button>
           </div>
         </ContextMenu.Trigger>
         <ContextMenuContent label={'「' + name + '」标签页'}>
           <MenuItem context icon={<Pin />} onSelect={() => onPin(index)}>{tab.pinned ? '取消固定' : '固定标签页'}</MenuItem>
-          <MenuItem context icon={<X />} onSelect={() => onClose(index)}>关闭标签页<kbd className="menu-kbd">{modifier} W</kbd></MenuItem>
+          <MenuItem context icon={<X />} onSelect={() => close(index)}>关闭标签页<kbd className="menu-kbd">{modifier} W</kbd></MenuItem>
         </ContextMenuContent>
       </ContextMenu.Root>;
     })}

@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  Archive, CloudUpload, Copy, Eye, EyeOff, FolderOpen, HardDrive,
-  Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, PencilLine, RotateCcw, Sun, Trash2,
+  Archive, CloudUpload, Eye, EyeOff, HardDrive,
+  Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, Sun,
 } from 'lucide-react';
 import { desktop, mac, modifier, native } from './desktop';
 import { exampleSession } from './examples';
+import { CopyIcon, EditIcon, RestoreIcon, RevealIcon, TrashIcon } from './icons';
 import {
   customPresets, defaultImageBedConfig, flushImageBedConfig, previewImageTarget, testImageBedConfig,
   type CustomUploadMode, type ImageBedConfig, type ImageBedProvider,
@@ -14,17 +15,15 @@ import { shortcutGroups } from './shell-commands';
 import { confirmsUpload, setConfirmsUpload } from './upload-confirm';
 import { problem, type BackupResult, type Vault, type VaultStats } from './types';
 import { Modal } from './ui';
-import { fontSizes, useSettings } from './use-settings';
+import { StyleControls } from './style-controls';
+import { useSettings } from './use-settings';
 
 export { useSettings };
 
-const widths = [['compact', '窄版'], ['standard', '标准'], ['wide', '宽版']] as const;
-const spacings = [['compact', '紧凑'], ['standard', '标准'], ['loose', '宽松']] as const;
-const families = [['system', '系统默认'], ['serif', '衬线'], ['mono', '等宽']] as const;
 const modes = [['light', '浅色', Sun], ['dark', '深色', Moon], ['system', '跟随系统', Monitor]] as const;
 const sections = [
   ['appearance', '外观', PaletteIcon],
-  ['editor', '编辑', PencilLine],
+  ['editor', '编辑', EditIcon],
   ['imageBed', '图床', CloudUpload],
   ['storage', '存储与备份', HardDrive],
   ['shortcuts', '快捷键', Keyboard],
@@ -330,89 +329,56 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
       <div id="settings-content" className="settings-content">
         <div key={section} className="settings-content-inner">
           {section === 'appearance' && <>
-            <fieldset>
-              <legend>显示模式</legend>
-              <div className="settings-options" style={{ '--seg-index': Math.max(0, modes.findIndex(([value]) => value === settings.theme)) } as CSSProperties}>
-                {modes.map(([value, label, Icon]) => <label key={value}>
-                  <input type="radio" className="sr-only" name="appearance" checked={settings.theme === value}
-                    onChange={() => settings.setTheme(value)} />
-                  <span><Icon />{label}</span>
-                </label>)}
+            <h3 className="mac-section-title">外观</h3>
+            <div className="mac-group">
+              <div className="mac-row">
+                <span className="mac-row-label">显示模式</span>
+                <div className="settings-options" role="radiogroup" aria-label="显示模式"
+                  style={{ '--seg-index': Math.max(0, modes.findIndex(([value]) => value === settings.theme)), '--seg-count': modes.length } as CSSProperties}>
+                  {modes.map(([value, label, Icon]) => <label key={value}>
+                    <input type="radio" className="sr-only" name="appearance" checked={settings.theme === value}
+                      onChange={() => settings.setTheme(value)} />
+                    <span><Icon />{label}</span>
+                  </label>)}
+                </div>
               </div>
-            </fieldset>
+            </div>
           </>}
           {section === 'editor' && <>
-            <label className="settings-toggle">
-              显示格式栏
-              <input type="checkbox" role="switch" className="sr-only" checked={settings.showFormatBar}
-                onChange={event => settings.setShowFormatBar(event.target.checked)} />
-              <span aria-hidden="true" />
-            </label>
-            <fieldset>
-              <legend>正文宽度</legend>
-              <div className="settings-options" style={{ '--seg-index': Math.max(0, widths.findIndex(([value]) => value === settings.width)) } as CSSProperties}>
-                {widths.map(([value, label]) => <label key={value}>
-                  <input type="radio" className="sr-only" name="document-width" checked={settings.width === value}
-                    onChange={() => settings.setWidth(value)} />
-                  <span>{label}</span>
-                </label>)}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>字号</legend>
-              <div className="settings-range">
-                <input type="range" min={fontSizes.min} max={fontSizes.max} step={0.5} value={settings.fontSize}
-                  aria-label="正文字号" aria-valuetext={settings.fontSize + ' 像素'}
-                  onChange={event => settings.setFontSize(Number(event.target.value))} />
-                <output>{settings.fontSize} px</output>
-                {settings.fontSize !== fontSizes.initial && <button type="button" className="text-button"
-                  onClick={() => settings.setFontSize(fontSizes.initial)}>恢复默认</button>}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>行距</legend>
-              <div className="settings-options" style={{ '--seg-index': Math.max(0, spacings.findIndex(([value]) => value === settings.lineHeight)) } as CSSProperties}>
-                {spacings.map(([value, label]) => <label key={value}>
-                  <input type="radio" className="sr-only" name="line-height" checked={settings.lineHeight === value}
-                    onChange={() => settings.setLineHeight(value)} />
-                  <span>{label}</span>
-                </label>)}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>字体</legend>
-              <div className="settings-options" style={{ '--seg-index': Math.max(0, families.findIndex(([value]) => value === settings.fontFamily)) } as CSSProperties}>
-                {families.map(([value, label]) => <label key={value}>
-                  <input type="radio" className="sr-only" name="font-family" checked={settings.fontFamily === value}
-                    onChange={() => settings.setFontFamily(value)} />
-                  <span>{label}</span>
-                </label>)}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>日记与模板</legend>
-              <div className="settings-field-grid">
-                <label className="settings-field">
-                  <span>日记文件夹 <small>{modifier} ⇧ D 打开今天的日记</small></span>
-                  <input type="text" value={settings.dailyFolder} placeholder="日记" maxLength={120}
-                    onChange={event => settings.setDailyFolder(event.target.value.replace(/^\/+/, ''))} />
-                </label>
-                <label className="settings-field">
-                  <span>模板文件夹</span>
-                  <input type="text" value={settings.templateFolder} placeholder="模板" maxLength={120}
-                    onChange={event => settings.setTemplateFolder(event.target.value.replace(/^\/+/, ''))} />
-                </label>
-              </div>
-              <label className="settings-field settings-field-gap">
-                <span>新日记使用的模板 <small>可用变量：{'{{title}} {{date}} {{time}} {{datetime}} {{weekday}}'}</small></span>
-                <select value={settings.dailyTemplate} onChange={event => settings.setDailyTemplate(event.target.value)}>
+            <div className="mac-group">
+              <label className="mac-row mac-row-toggle">
+                <span className="mac-row-label">显示格式栏</span>
+                <span className="settings-toggle">
+                  <input type="checkbox" role="switch" className="sr-only" checked={settings.showFormatBar}
+                    onChange={event => settings.setShowFormatBar(event.target.checked)} />
+                  <span aria-hidden="true" />
+                </span>
+              </label>
+            </div>
+            <h3 className="mac-section-title">页面样式</h3>
+            <StyleControls settings={settings} name="settings" />
+            <h3 className="mac-section-title">日记与模板</h3>
+            <div className="mac-group">
+              <label className="mac-row">
+                <span className="mac-row-label">日记文件夹<small>{modifier} ⇧ D 打开今天日记</small></span>
+                <input className="mac-row-input" type="text" value={settings.dailyFolder} placeholder="日记" maxLength={120}
+                  onChange={event => settings.setDailyFolder(event.target.value.replace(/^\/+/, ''))} />
+              </label>
+              <label className="mac-row">
+                <span className="mac-row-label">模板文件夹</span>
+                <input className="mac-row-input" type="text" value={settings.templateFolder} placeholder="模板" maxLength={120}
+                  onChange={event => settings.setTemplateFolder(event.target.value.replace(/^\/+/, ''))} />
+              </label>
+              <label className="mac-row">
+                <span className="mac-row-label">新日记模板<small>支持 {'{{title}} {{date}} {{time}}'}</small></span>
+                <select className="mac-row-input" value={settings.dailyTemplate} onChange={event => settings.setDailyTemplate(event.target.value)}>
                   <option value="">不使用模板</option>
                   {settings.dailyTemplate && !templates.includes(settings.dailyTemplate) &&
-                    <option value={settings.dailyTemplate}>{settings.dailyTemplate}（当前笔记库中没有）</option>}
+                    <option value={settings.dailyTemplate}>{settings.dailyTemplate}（当前库中不存在）</option>}
                   {templates.map(path => <option key={path} value={path}>{path}</option>)}
                 </select>
               </label>
-            </fieldset>
+            </div>
           </>}
           {section === 'imageBed' && <div className="settings-image-bed">
             <section className="settings-storage-section">
@@ -640,7 +606,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
               </button>
               <button type="button" className="button" disabled={testingUpload}
                 onClick={() => { if (providerFilled) setConfirmReset(true); else resetCurrentProvider(); }}>
-                <RotateCcw size={14} />恢复默认
+                <RestoreIcon size={14} />恢复默认
               </button>
             </div>}
             {confirmReset && bed.provider !== 'local' && <InlineConfirm text="恢复默认会清空这个图床已填写的地址和密钥"
@@ -660,9 +626,9 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 {stats?.path && !isExample && <>
                   <button type="button" className="button" title="复制路径" onClick={() => {
                     void desktop.copyText(stats.path).then(() => notify?.('已复制笔记库路径'));
-                  }}><Copy size={13} />复制</button>
+                  }}><CopyIcon size={13} />复制</button>
                   {onRevealVault && <button type="button" className="button" onClick={onRevealVault}>
-                    <FolderOpen size={13} />{mac ? '在访达打开' : '打开目录'}
+                    <RevealIcon size={13} />{mac ? '在访达打开' : '打开目录'}
                   </button>}
                 </>}
               </div>
@@ -691,7 +657,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 </button>
                 <button type="button" className="button" disabled={cleaning || backingUp || isExample || !stats?.orphanImages || !!orphans}
                   onClick={() => void reviewCleanup()}>
-                  {cleaning && !orphans ? <LoaderCircle size={14} className="spin" /> : <Trash2 size={14} />}
+                  {cleaning && !orphans ? <LoaderCircle size={14} className="spin" /> : <TrashIcon size={14} />}
                   清理未引用图片{stats ? `（${stats.orphanImages}）` : ''}…
                 </button>
               </div>
@@ -719,9 +685,9 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
               flush={flush ?? (() => Promise.resolve())} notify={notify} onOpenRestored={onOpenRestored} />}
           </div>}
           {section === 'shortcuts' && shortcutGroups.map(group => <section key={group.name} className="settings-shortcut-group">
-            <h3>{group.name}</h3>
-            <dl className="settings-shortcuts">
-              {group.items.map(([label, keys]) => <div key={label}>
+            <h3 className="mac-section-title">{group.name}</h3>
+            <dl className="settings-shortcuts mac-group">
+              {group.items.map(([label, keys]) => <div key={label} className="mac-row">
                 <dt>{label}</dt>
                 <dd><kbd>{keys}</kbd></dd>
               </div>)}

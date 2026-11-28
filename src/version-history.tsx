@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { isolateHistory } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
-import { Copy, History, LoaderCircle, RotateCcw } from 'lucide-react';
+import { LoaderCircle } from 'lucide-react';
+import { CopyIcon, HistoryIcon, RestoreIcon } from './icons';
 import { desktop } from './desktop';
 import { compact, lineDiff } from './line-diff';
 import { problem, type Version } from './types';
@@ -108,12 +109,12 @@ export function VersionHistory({ open, onOpenChange, session, path, view, writab
             {diff?.approximate ? ' · 改动较多，按段落显示' : ''}</span>
           <button type="button" className="button" disabled={text === null}
             onClick={() => void desktop.copyText(text ?? '').then(() => notify('已复制此版本的全文'), failure => notify(problem(failure).message))}>
-            <Copy size={14} />复制全文</button>
+            <CopyIcon size={14} />复制全文</button>
           {writable && <button type="button" className="button primary" disabled={text === null || !changed} onClick={() => void restore()}>
-            <RotateCcw size={14} />恢复此版本</button>}
+            <RestoreIcon size={14} />恢复此版本</button>}
         </div>}
         <pre className="history-diff" aria-label="与当前内容的差异">
-          {text === null ? chosen ? <LoaderCircle size={14} className="spin" /> : <History size={16} />
+          {text === null ? chosen ? <LoaderCircle size={14} className="spin" /> : <HistoryIcon size={16} />
             : !changed ? text : shown.map((line, index) => line === null ? <span key={index} className="diff-gap">⋯</span>
               : <span key={index} className={'diff-' + line.kind}>{line.kind === 'add' ? '+ ' : line.kind === 'remove' ? '− ' : '  '}{line.text}{'\n'}</span>)}
         </pre>

@@ -67,7 +67,7 @@
   color: var(--code-fg);
   overflow: hidden;
   font-family: var(--mono);
-  box-shadow: 0 2px 8px #14261a0a;
+  box-shadow: var(--shadow-sm);
 }
 
 .code-card-header,
@@ -81,7 +81,7 @@
   background: var(--code-header-bg);
   color: var(--code-fg);
   border-bottom: 1px solid var(--code-border);
-  font-family: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--ui-font);
   user-select: none;
 }
 
@@ -223,7 +223,7 @@
   padding: 6px 14px;
   border-top: 1px solid var(--code-border);
   color: var(--code-muted);
-  font: 11.5px/1.5 "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font: 11.5px/1.5 var(--ui-font);
 }
 
 .code-card.is-wrapped .code-card-body { overflow-x: hidden; }
@@ -333,7 +333,7 @@
   margin: 10px 0 14px;
   display: grid;
   gap: 8px;
-  font-family: "Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif;
+  font-family: var(--ui-font);
 }
 
 .cm-math-editor-preview {

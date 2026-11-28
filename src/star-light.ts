@@ -11,7 +11,7 @@ const paperInks: readonly Color[] = [[96, 108, 128], [58, 96, 148], [40, 118, 10
 const paperGold = [184, 104, 36] as const;
 const rgba = (color: Color, alpha: number) => 'rgba(' + color.join(',') + ',' + clamp(alpha) + ')';
 const smooth = (value: number) => { const t = clamp(value); return t * t * (3 - 2 * t); };
-const typeface = '"Geist Variable", "PingFang SC", "Microsoft YaHei", sans-serif';
+const typeface = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", sans-serif';
 const inkStyle = 'rgb(' + ink.join(',') + ')';
 /** Halo size per role (lone, sun, planet, moon), in star radii. */
 const glowReach = [6.0, 10, 7.2, 5.6];

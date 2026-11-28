@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useState } from 'react';
+import { desktop } from './desktop';
+import { prefersReducedMotion } from './motion';
 import { hydrateImageBedSecrets, loadImageBedConfig, saveImageBedConfig, type ImageBedConfig } from './image-bed';
 import type { Theme } from './types';
 
@@ -11,6 +13,8 @@ export const fontFamilies = {
   serif: 'var(--serif)',
   mono: 'var(--mono), "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace',
 } as const;
+export const headingStyles = { sans: '现代', serif: '书卷' } as const;
+export const paragraphGaps = { normal: '常规', loose: '宽松' } as const;
 type LineHeight = keyof typeof lineHeights;
 type FontFamily = keyof typeof fontFamilies;
 
@@ -37,6 +41,9 @@ export function useSettings() {
   });
   const [lineHeight, setLineHeight] = useState<LineHeight>(() => stored('nolora.line-height', lineHeights, 'standard'));
   const [fontFamily, setFontFamily] = useState<FontFamily>(() => stored('nolora.font-family', fontFamilies, 'system'));
+  const [headingStyle, setHeadingStyle] = useState<keyof typeof headingStyles>(() => stored('nolora.heading-style', headingStyles, 'sans'));
+  const [paragraph, setParagraph] = useState<keyof typeof paragraphGaps>(() => stored('nolora.paragraph', paragraphGaps, 'normal'));
+  const [autospace, setAutospace] = useState(() => localStorage.getItem('nolora.autospace') !== 'off');
   // Paths inside the library; the same names are used in every library.
   const [dailyFolder, setDailyFolder] = useState(() => localStorage.getItem('nolora.daily-folder') ?? '日记');
   const [templateFolder, setTemplateFolder] = useState(() => localStorage.getItem('nolora.template-folder') ?? '模板');
@@ -45,10 +52,19 @@ export function useSettings() {
   useLayoutEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');
     function apply() {
-      document.documentElement.dataset.theme = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
+      const root = document.documentElement;
+      const next = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
+      if (root.dataset.theme === next) return;
+      // A whole window turning from light to dark in one frame is a flash; cross-fade it instead.
+      // The first paint sets the theme directly, and reduced motion keeps the instant switch.
+      const fade = root.dataset.theme && !prefersReducedMotion()
+        && (document as Document & { startViewTransition?: (update: () => void) => unknown }).startViewTransition;
+      if (fade) fade.call(document, () => { root.dataset.theme = next; });
+      else root.dataset.theme = next;
     }
     apply();
     localStorage.setItem('nolora.theme', theme);
+    void desktop.setWindowTheme(theme);
     if (theme === 'system') {
       media.addEventListener('change', apply);
       return () => media.removeEventListener('change', apply);
@@ -73,6 +89,15 @@ export function useSettings() {
     localStorage.setItem('nolora.line-height', lineHeight);
     localStorage.setItem('nolora.font-family', fontFamily);
   }, [fontSize, lineHeight, fontFamily]);
+  useLayoutEffect(() => {
+    const root = document.documentElement.dataset;
+    root.headingStyle = headingStyle;
+    root.paragraph = paragraph;
+    root.autospace = autospace ? 'on' : 'off';
+    localStorage.setItem('nolora.heading-style', headingStyle);
+    localStorage.setItem('nolora.paragraph', paragraph);
+    localStorage.setItem('nolora.autospace', autospace ? 'on' : 'off');
+  }, [headingStyle, paragraph, autospace]);
   // Image-bed secrets live in the OS keychain and arrive after the first render.
   useEffect(() => { void hydrateImageBedSecrets().then(setImageBed).catch(() => {}); }, []);
   useEffect(() => {
@@ -87,5 +112,6 @@ export function useSettings() {
 
   return { theme, setTheme, width, setWidth, showFormatBar, setShowFormatBar, imageBed, setImageBed,
     fontSize, setFontSize, lineHeight, setLineHeight, fontFamily, setFontFamily,
+    headingStyle, setHeadingStyle, paragraph, setParagraph, autospace, setAutospace,
     dailyFolder, setDailyFolder, templateFolder, setTemplateFolder, dailyTemplate, setDailyTemplate };
 }

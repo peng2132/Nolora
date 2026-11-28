@@ -1,9 +1,9 @@
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
-  ArrowUpDown, CalendarDays, ChevronDown, Columns3, Copy, Eye, EyeOff, Filter, Image as ImageIcon, LayoutGrid, ListTree, Pencil, Plus, Rows3, Search, Table2,
-  Trash2, X,
+  ArrowUpDown, CalendarDays, ChevronDown, Columns3, Eye, EyeOff, Filter, Image as ImageIcon, LayoutGrid, Plus, Rows3, Table2,
 } from 'lucide-react';
+import { CloseIcon, CopyIcon, OutlineIcon, RenameIcon, SearchIcon, TrashIcon } from './icons';
 import { useCommitOnSave, type BlockImages } from './block-workspace';
 import { composing, FieldIcon } from './data-cells';
 import { today } from './data-formula';
@@ -64,7 +64,7 @@ function FilterPanel({ block, view, updateView }: { block: DataBlock; view: Data
           : <input className="block-control" aria-label="值" type={field.type === 'date' ? 'date' : 'text'} placeholder="输入值"
             value={rule.value ?? ''} onChange={event => set(index, { value: event.target.value }, 'filter-value:' + index)} />)}
         <button type="button" className="rule-remove" aria-label="删除条件"
-          onClick={() => updateView(current => ({ ...current, filters: current.filters.filter((_, i) => i !== index) }))}><X size={14} /></button>
+          onClick={() => updateView(current => ({ ...current, filters: current.filters.filter((_, i) => i !== index) }))}><CloseIcon size={14} /></button>
       </div>;
     })}
     <button type="button" className="text-button rule-add" onClick={() => updateView(current => ({
@@ -84,7 +84,7 @@ function SortPanel({ block, view, updateView }: { block: DataBlock; view: DataVi
         <option value="asc">升序 A → Z</option><option value="desc">降序 Z → A</option>
       </select>
       <button type="button" className="rule-remove" aria-label="删除排序"
-        onClick={() => updateView(current => ({ ...current, sorts: current.sorts.filter((_, i) => i !== index) }))}><X size={14} /></button>
+        onClick={() => updateView(current => ({ ...current, sorts: current.sorts.filter((_, i) => i !== index) }))}><CloseIcon size={14} /></button>
     </div>)}
     <button type="button" className="text-button rule-add" onClick={() => updateView(current => ({
       ...current, sorts: [...current.sorts, { field: block.fields.find(field => !current.sorts.some(rule => rule.field === field.id))?.id ?? block.fields[0].id }],
@@ -143,9 +143,9 @@ function ViewTab({ view, active, onSelect, onRename, onCopy, onDelete, removable
       </button>
     </ContextMenu.Trigger>
     <ContextMenuContent label="视图菜单">
-      <MenuItem context icon={<Pencil size={15} />} onSelect={() => setRenaming(true)}>重命名视图</MenuItem>
-      <MenuItem context icon={<Copy size={15} />} onSelect={onCopy}>复制视图</MenuItem>
-      {removable && <MenuItem context danger icon={<Trash2 size={15} />} onSelect={onDelete}>删除视图</MenuItem>}
+      <MenuItem context icon={<RenameIcon size={15} />} onSelect={() => setRenaming(true)}>重命名视图</MenuItem>
+      <MenuItem context icon={<CopyIcon size={15} />} onSelect={onCopy}>复制视图</MenuItem>
+      {removable && <MenuItem context danger icon={<TrashIcon size={15} />} onSelect={onDelete}>删除视图</MenuItem>}
     </ContextMenuContent>
   </ContextMenu.Root>;
 }
@@ -335,7 +335,7 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
       <ToolButton icon={<Filter size={15} />} label="筛选" count={view.filters.length} width={520}>
         <FilterPanel block={draft} view={view} updateView={updateView} />
       </ToolButton>
-      {view.type === 'grid' && <ToolButton icon={<ListTree size={15} />} label={groupField ? '分组：' + groupField.name : '分组'} count={groupField ? 1 : 0} width={280}>
+      {view.type === 'grid' && <ToolButton icon={<OutlineIcon size={15} />} label={groupField ? '分组：' + groupField.name : '分组'} count={groupField ? 1 : 0} width={280}>
         <div className="rule-panel">
           <p className="rule-title">按字段分组</p>
           <select className="block-control" aria-label="分组字段" value={view.group ?? ''}
@@ -405,10 +405,10 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
         </MenuContent>
       </Menu.Root>}
       <label className="data-search">
-        <Search size={14} />
+        <SearchIcon size={14} />
         <input aria-label="搜索记录" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => { if (event.key === 'Escape' && !composing(event)) setQuery(''); }} />
-        {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}><X size={13} /></button>}
+        {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}><CloseIcon size={13} /></button>}
       </label>
     </div>
     <div className={'data-stage' + (record ? ' with-drawer' : '')}>
@@ -425,7 +425,7 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
         {notice && <div className="data-notice" role="status">
           <span>{notice.text}</span>
           {notice.step === version.current && <button type="button" className="data-notice-undo" onClick={() => { undo(); setNotice(null); }}>撤销</button>}
-          <button type="button" className="data-notice-close" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={13} /></button>
+          <button type="button" className="data-notice-close" aria-label="关闭提示" onClick={() => setNotice(null)}><CloseIcon size={13} /></button>
         </div>}
       </div>
       {drawerPresence.mounted && lastRecord.current && <RecordDrawer

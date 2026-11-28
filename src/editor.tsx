@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting, syntaxTree } from '@codemirror/language';
@@ -27,6 +27,7 @@ import { tagRowSlot } from './tag-row';
 import { blankHint } from './blank-hint';
 import { noteTitle } from './note-title';
 import { smartTab } from './smart-tab';
+import { compactBlankLines } from './blank-lines';
 import { uploadConfirmation } from './upload-confirm';
 import { problem } from './types';
 import './blocks.css';
@@ -178,7 +179,7 @@ const editingKeys = defaultKeymap.flatMap(binding => {
   ];
 });
 
-export function Editor({ text, readOnly, visible, focus, source, session, path, attach, change, onLink, notify, onBlockEditing, save, status, saveIssue, catalog, tagRow }: {
+export const Editor = memo(function Editor({ text, readOnly, visible, focus, source, session, path, attach, change, onLink, notify, onBlockEditing, save, status, saveIssue, catalog, tagRow }: {
   text: string;
   readOnly: boolean;
   visible: boolean;
@@ -263,6 +264,7 @@ export function Editor({ text, readOnly, visible, focus, source, session, path, 
     const startAt = titleText && !initial.current.source ? bodyStart + titleText[0].length : bodyStart;
     presentation.current = [
       noteTitle(),
+      compactBlankLines,
       liveMarkdown({
         loadImage: target => attachmentUrl(initial.current.session, initial.current.path, target),
         follow: (target, wiki) => events.current.onLink(target, wiki),
@@ -484,7 +486,7 @@ export function Editor({ text, readOnly, visible, focus, source, session, path, 
         onSession={onBlockEditing} loadImage={loadImage} pickImage={pickImage} saveImage={saveImage} />
     }
   </>;
-}
+});
 
 type Format = 'bold' | 'italic' | 'strike' | 'heading' | 'list' | 'task' | 'quote' | 'code' | 'link';
 

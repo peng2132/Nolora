@@ -1,7 +1,8 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, CornerDownLeft, FileText, Hash, LoaderCircle, Search, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, CornerDownLeft, LoaderCircle } from 'lucide-react';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
+import { CloseIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
 import { useSlidingIndicator } from './motion';
 import type { Match, Note, Preferences, SearchScope } from './types';
 import { folderName, noteName, problem } from './types';
@@ -167,13 +168,13 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
         onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus(); }} onKeyDown={keydown}>
         <Dialog.Title className="sr-only">搜索笔记</Dialog.Title>
         <div className="search-input-row">
-          <Search size={22} />
+          <SearchIcon size={22} />
           <input ref={input} aria-label="搜索笔记" role="combobox" autoComplete="off" maxLength={240}
             aria-controls="note-search-results" aria-expanded="true" aria-autocomplete="list"
             aria-activedescendant={items[current] ? 'search-option-' + current : undefined}
             placeholder={placeholders[mode]}
             value={query} onChange={event => setQuery(event.target.value)} />
-          {query && <IconButton label="清空搜索" onClick={() => { setQuery(''); input.current?.focus(); }}><X size={17} /></IconButton>}
+          {query && <IconButton label="清空搜索" onClick={() => { setQuery(''); input.current?.focus(); }}><CloseIcon size={17} /></IconButton>}
           <Dialog.Close asChild><button type="button" className="key-close" aria-label="关闭搜索">Esc</button></Dialog.Close>
         </div>
         <div className="search-tabs sliding-indicator-track" aria-label="搜索范围" ref={tabsRef}
@@ -194,7 +195,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
               <div role="option" aria-selected={current === index}
                 id={'search-option-' + index} className={'search-result' + (current === index ? ' current' : '')}
                 onMouseMove={() => setPosition(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(match)}>
-                <span className="result-icon">{match.group === 'tag' && mode === 'all' ? <Hash size={17} /> : <FileText size={17} />}</span>
+                <span className="result-icon">{match.group === 'tag' && mode === 'all' ? <TagIcon size={17} /> : <NoteIcon size={17} />}</span>
                 <span className="result-text" title={match.path}>
                   <strong>{title}</strong>
                   {match.text ? <small className="result-snippet"><Snippet text={match.text} query={term} /></small>

@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { ArchiveRestore, FolderOpen, LoaderCircle, RefreshCw } from 'lucide-react';
+import { ArchiveRestore, LoaderCircle, RefreshCw } from 'lucide-react';
+import { FolderOpenIcon } from './icons';
 import { backupNow, updateBackup, useBackupConfig } from './backups';
 import { desktop } from './desktop';
 import { problem, type Vault } from './types';
@@ -53,7 +54,7 @@ export function BackupSettings({ vault, session, disabled, flush, notify, onOpen
     </label>
     <div className="settings-path-row">
       <code title={config.dir}>{config.dir || '尚未选择备份文件夹'}</code>
-      <button type="button" className="button" disabled={disabled} onClick={() => void pick()}><FolderOpen size={13} />选择…</button>
+      <button type="button" className="button" disabled={disabled} onClick={() => void pick()}><FolderOpenIcon size={13} />选择…</button>
     </div>
     <div className="settings-field-grid">
       <label className="settings-field">

@@ -1819,6 +1819,16 @@ async fn reveal_folder(
 }
 
 #[tauri::command]
+fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Result<()> {
+    let parsed = match theme.as_deref() {
+        Some("light") => Some(tauri::Theme::Light),
+        Some("dark") => Some(tauri::Theme::Dark),
+        _ => None,
+    };
+    window.set_theme(parsed).map_err(|error| Error::new("window", error.to_string()))
+}
+
+#[tauri::command]
 fn drag_titlebar(window: tauri::WebviewWindow) -> Result<()> {
     #[cfg(target_os = "macos")]
     let result = window.with_webview(|webview| {
@@ -2130,6 +2140,7 @@ pub fn run() {
             open_external,
             reveal_doc,
             reveal_folder,
+            set_window_theme,
             drag_titlebar,
             finish_close,
             ack_close,
