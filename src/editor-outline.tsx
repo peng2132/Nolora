@@ -1,5 +1,6 @@
+import { t } from './i18n';
 import { glideTo } from './editor-glide';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Compartment, StateEffect } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { frontmatterEnd } from './live-markdown';
@@ -15,11 +16,11 @@ function read(view: EditorView) {
 }
 
 /** The outline of the note being written, beside the editor. Mounted only while it is open. */
-export function EditorOutline({ view: editor, header }: { view: () => EditorView | null; header: ReactNode }) {
+export function EditorOutline({ view: editor }: { view: () => EditorView | null }) {
   const [headings, setHeadings] = useState<OutlineHeading[]>([]);
   const [active, setActive] = useState(-1);
   const live = useRef({ headings, stale: false });
-  const panel = useRef<HTMLElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const view = editor();
@@ -82,12 +83,11 @@ export function EditorOutline({ view: editor, header }: { view: () => EditorView
   }
 
   const top = headings.reduce((level, heading) => Math.min(level, heading.level), 6);
-  return <aside className="outline-panel editor-outline" aria-label="笔记大纲" ref={panel}>
-    {header}
-    {headings.length ? headings.map((heading, index) => <button type="button" key={index}
+  return <div className="note-outline editor-outline" ref={panel}>
+    {headings.length ? headings.map((heading, index) => <button type="button" key={index} title={heading.text}
       aria-current={active === index ? 'location' : undefined}
       style={{ paddingInlineStart: 10 + (heading.level - top) * 12 }}
       onMouseDown={event => event.preventDefault()} onClick={() => go(index)}>{heading.text}</button>)
-      : <p>暂无小标题</p>}
-  </aside>;
+      : <p>{t('editor.noHeadingsYet')}</p>}
+  </div>;
 }

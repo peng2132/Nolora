@@ -1,8 +1,9 @@
 import { memo, useCallback, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { closeCompletion } from '@codemirror/autocomplete';
 import { defaultKeymap, history, historyKeymap, isolateHistory } from '@codemirror/commands';
 import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting, syntaxTree } from '@codemirror/language';
-import { search, searchKeymap } from '@codemirror/search';
+import { search } from '@codemirror/search';
 import {
   Annotation, Compartment, EditorSelection, EditorState, Transaction, type Extension,
 } from '@codemirror/state';
@@ -13,11 +14,13 @@ import { GFM } from '@lezer/markdown';
 import { attachmentUrl } from './attachment';
 import { BlockWorkspace } from './block-workspace';
 import { desktop, mac, native } from './desktop';
+import { t, type MessageKey } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import { loadImageBedConfig } from './image-bed';
 import { createPortal } from 'react-dom';
 import { frontmatterEnd, liveMarkdown, wikiLinks } from './live-markdown';
 import { blockSource, maxBlockSource, readBlockSource, type NoteBlock } from './note-blocks';
-import { createNoteSearchPanel, editorPhrases } from './editor-search';
+import { createNoteSearchPanel, editorPhrases, noteSearchKeymap } from './editor-search';
 import { uploadField, uploadFiles, type UploadHandlers } from './editor-upload';
 import { htmlToMarkdown } from './html-to-markdown';
 import { linkCompletion, tagCompletion, type CompletionCatalog } from './link-complete';
@@ -28,6 +31,7 @@ import { blankHint } from './blank-hint';
 import { noteTitle } from './note-title';
 import { smartTab } from './smart-tab';
 import { compactBlankLines } from './blank-lines';
+import { nativeTextInput } from './native-text-input';
 import { uploadConfirmation } from './upload-confirm';
 import { problem } from './types';
 import './blocks.css';
@@ -35,7 +39,8 @@ import './blocks.css';
 const highlighting = HighlightStyle.define([
   { tag: tags.heading1, class: 'md-h1' },
   { tag: [tags.heading2, tags.heading3], class: 'md-heading' },
-  { tag: tags.strong, fontWeight: '680' },
+  { tag: [tags.heading4, tags.heading5, tags.heading6], class: 'md-heading-text' },
+  { tag: tags.strong, class: 'md-strong' },
   { tag: tags.emphasis, fontStyle: 'italic' },
   { tag: tags.strikethrough, textDecoration: 'line-through' },
   { tag: [tags.link, tags.url], color: 'var(--accent)' },
@@ -179,6 +184,14 @@ const editingKeys = defaultKeymap.flatMap(binding => {
   ];
 });
 
+function editorLanguage() {
+  return [
+    EditorState.phrases.of(editorPhrases()),
+    blankHint(t('editor.bodyPlaceholder')),
+    EditorView.contentAttributes.of({ 'aria-label': t('editor.bodyLabel'), spellcheck: 'false', autocapitalize: 'off' }),
+  ];
+}
+
 export const Editor = memo(function Editor({ text, readOnly, visible, focus, source, session, path, attach, change, onLink, notify, onBlockEditing, save, status, saveIssue, catalog, tagRow }: {
   text: string;
   readOnly: boolean;
@@ -193,7 +206,7 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
   notify: (message: string) => void;
   onBlockEditing: (finish: (() => boolean) | null) => void;
   save: () => Promise<void>;
-  status: string;
+  status: MessageKey | '';
   saveIssue?: string;
   /** The library, for `[[` and `#` completion. */
   catalog: () => CompletionCatalog | null;
@@ -202,6 +215,9 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
 }) {
   const mount = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
+  const locale = useLocale();
+  const appliedLocale = useRef(locale);
+  const language = useRef(new Compartment());
   const lock = useRef(new Compartment());
   const appearance = useRef(new Compartment());
   const presentation = useRef<Extension | null>(null);
@@ -291,13 +307,13 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
           history({ joinToEvent: (transaction, adjacent) => adjacent || transaction.annotation(blockWrite) === true }),
           indentOnInput(), bracketMatching(), uploadField,
           markdown({ extensions: [GFM, wikiLinks] }),
-          EditorState.phrases.of(editorPhrases),
-          syntaxHighlighting(highlighting), search({ top: true, createPanel: createNoteSearchPanel }), blankHint('写下你的第一个念头…'),
+          language.current.of(editorLanguage()),
+          syntaxHighlighting(highlighting), search({ top: true, createPanel: createNoteSearchPanel }),
           EditorView.lineWrapping,
           lock.current.of(EditorState.readOnly.of(initial.current.readOnly)),
           appearance.current.of(initial.current.source ? sourceAppearance : presentation.current),
-          EditorView.contentAttributes.of({ 'aria-label': '笔记正文', spellcheck: 'false', autocapitalize: 'off' }),
-          keymap.of([...formatKeys, ...editingKeys, ...historyKeymap, ...searchKeymap, smartTab]),
+          nativeTextInput,
+          keymap.of([...formatKeys, ...editingKeys, ...historyKeymap, ...noteSearchKeymap, smartTab]),
           EditorView.updateListener.of(update => {
             if (!update.docChanged) return;
             // Text can change around an open block (an upload finishing above it): follow the block.
@@ -387,6 +403,17 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
   }, []);
 
   useLayoutEffect(() => {
+    const editor = view.current;
+    if (!editor || appliedLocale.current === locale) return;
+    appliedLocale.current = locale;
+    const scroll = editor.scrollSnapshot();
+    // A phrase change redraws CodeMirror's UI using the same document, selection and history.
+    closeCompletion(editor);
+    editor.dispatch({ effects: language.current.reconfigure(editorLanguage()) });
+    editor.dispatch({ effects: scroll });
+  }, [locale]);
+
+  useLayoutEffect(() => {
     view.current?.dispatch({ effects: lock.current.reconfigure(EditorState.readOnly.of(readOnly)) });
   }, [readOnly]);
 
@@ -421,11 +448,11 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
     const editor = view.current;
     const range = blockRange.current;
     if (!editor || !range || editor.state.readOnly || editor.state.sliceDoc(range.from, range.to) !== range.text) {
-      notify('笔记已更新，请重新打开这个块');
+      notify(t('editor.noteChangedReopenBlock'));
       return false;
     }
     const insert = blockSource(block);
-    if (insert.length > maxBlockSource) { notify('这个块已达到大小上限，请先删减内容'); return false; }
+    if (insert.length > maxBlockSource) { notify(t('editor.blockHasReachedItsSizeLimitRemove')); return false; }
     if (insert !== range.text) {
       // Send only the part that differs: the history then keeps a small patch, not a copy of the block.
       const old = range.text;
@@ -474,10 +501,11 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
         dragDepth.current = 0;
         setDragging(null);
       }}>
+      {source && tagRow && <div className="source-tag-row">{tagRow}</div>}
       <div className={'editor-mount' + (source ? '' : ' live-editor')} ref={mount} />
       {dragging && !readOnly && <div className="editor-drop-overlay" aria-hidden="true">
-        <span>{dragging === 'file' ? '松开即可把文件存入笔记库并插入链接'
-          : loadImageBedConfig().provider !== 'local' ? '松开即可上传图片到图床' : '松开即可插入图片'}</span>
+        <span>{dragging === 'file' ? t('editor.dropSaveFileLibraryAndInsertLink')
+          : loadImageBedConfig().provider !== 'local' ? t('editor.dropUploadImage') : t('editor.dropInsertImage')}</span>
       </div>}
     </div>
     {tagHost && tagRow && !source && createPortal(tagRow, tagHost)}

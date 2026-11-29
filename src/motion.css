@@ -243,7 +243,7 @@
 /* Reading and editing are two looks at one note: a fade, without movement (the reading view has its own in styles.css). */
 .editor-shell:not([hidden]) { animation: nolora-fade-in 180ms var(--ease-out) both; }
 /* Side panels come in from the side they live on. */
-:is(.outline-panel.editor-outline, .outline-panel.side-panel, .preview-layout > .outline-panel) {
+.note-side-panel {
   animation: nolora-panel-from-right 220ms var(--ease-out) both;
 }
 .tab { animation: nolora-tab-in 200ms var(--ease-out) both; }

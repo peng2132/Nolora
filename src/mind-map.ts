@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { grownSize, nodeCenter, type Rect } from './graph-geometry';
 import {
   graphEdgeId, nodeSize, type GraphBlock, type GraphEdge, type GraphNode, type MindLayout, type Point, type Port, type Size,
@@ -41,12 +42,12 @@ export type LayoutSpine = {
 };
 
 export const mindLayoutMeta: Record<MindLayout, { label: string; short: string }> = {
-  both: { label: '双侧导图', short: '双侧' },
-  right: { label: '向右逻辑图', short: '向右' },
-  left: { label: '向左逻辑图', short: '向左' },
-  down: { label: '组织架构图', short: '组织图' },
-  tree: { label: '树状缩进图', short: '树状图' },
-  fishbone: { label: '鱼骨图', short: '鱼骨图' },
+  both: { get label() { return t('graph.twoSidedMindMap'); }, get short() { return t('graph.bothSides'); } },
+  right: { get label() { return t('graph.rightFacingLogicMap'); }, get short() { return t('graph.right'); } },
+  left: { get label() { return t('graph.leftFacingLogicMap'); }, get short() { return t('graph.left'); } },
+  down: { get label() { return t('graph.orgChart'); }, get short() { return t('graph.orgChartLabel'); } },
+  tree: { get label() { return t('graph.indentedTree'); }, get short() { return t('graph.tree'); } },
+  fishbone: { get label() { return t('graph.fishboneDiagram'); }, get short() { return t('graph.fishboneDiagram'); } },
 };
 
 const tones = ['#4e896d', '#746db0', '#bc785a', '#478397', '#956e97', '#a18448'] as const;

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import * as Popover from '@radix-ui/react-popover';
@@ -17,20 +18,20 @@ import {
 } from './note-blocks';
 import { IconButton, Menu, MenuContent, MenuItem } from './ui';
 
-const palette = [
-  ['深墨', '#24322a'], ['岩灰', '#667d70'], ['松绿', '#347359'], ['海蓝', '#3e69b2'], ['葡萄紫', '#7957a2'],
-  ['陶橘', '#a65b43'], ['淡灰', '#dce4df'], ['浅绿', '#d9ebdf'], ['浅蓝', '#e0eafa'], ['浅紫', '#ece4f3'],
-  ['暖白', '#ffffff'], ['杏黄', '#f5e4b9'], ['粉桃', '#f6ded5'],
+const palette = () => [
+  [t('graph.darkInk'), '#24322a'], [t('graph.slateGray'), '#667d70'], [t('graph.pineGreen'), '#347359'], [t('graph.oceanBlue'), '#3e69b2'], [t('graph.grapePurple'), '#7957a2'],
+  [t('graph.terracotta'), '#a65b43'], [t('graph.lightGray'), '#dce4df'], [t('graph.lightGreen'), '#d9ebdf'], [t('graph.lightBlue'), '#e0eafa'], [t('graph.lightPurple'), '#ece4f3'],
+  [t('graph.warmWhite'), '#ffffff'], [t('graph.apricotYellow'), '#f5e4b9'], [t('graph.peachPink'), '#f6ded5'],
 ] as const;
 
-const noteColors = [
-  ['麦黄', stickyNoteColor], ['杏橙', '#f6d7b9'], ['雾粉', '#f2d1d8'], ['丁香紫', '#e9dcf1'],
-  ['青柠', '#e6ebc4'], ['薄荷绿', '#d5ebdc'], ['浅青', '#d2e9ec'], ['雾蓝', '#dbe3f7'],
+const noteColors = () => [
+  [t('graph.wheatYellow'), stickyNoteColor], [t('graph.apricotOrange'), '#f6d7b9'], [t('graph.dustyPink'), '#f2d1d8'], [t('graph.lilac'), '#e9dcf1'],
+  [t('graph.lime'), '#e6ebc4'], [t('graph.mintGreen'), '#d5ebdc'], [t('graph.paleCyan'), '#d2e9ec'], [t('graph.dustyBlue'), '#dbe3f7'],
 ];
 
 function NoteColors({ value, onPick }: { value: string; onPick(value: string): void }) {
-  return <div className="canvas-note-colors" role="group" aria-label="便签颜色">
-    {noteColors.map(([name, color]) => <IconButton key={color} label={name} aria-pressed={value === color} onClick={() => onPick(color)}>
+  return <div className="canvas-note-colors" role="group" aria-label={t('graph.stickyNoteColor')}>
+    {noteColors().map(([name, color]) => <IconButton key={color} label={name} aria-pressed={value === color} onClick={() => onPick(color)}>
       <span className="canvas-note-swatch" style={{ backgroundColor: color }} aria-hidden="true">
         {value === color && <Check size={13} />}
       </span>
@@ -43,11 +44,11 @@ export function NotePicker({ open, active, shortcut, value, onOpenChange, onPick
 }) {
   return <Popover.Root open={open} onOpenChange={onOpenChange}>
     <Popover.Trigger asChild>
-      <IconButton label="便签" shortcut={shortcut} aria-pressed={active}><StickyNote size={18} /></IconButton>
+      <IconButton label={t('graph.stickyNote')} shortcut={shortcut} aria-pressed={active}><StickyNote size={18} /></IconButton>
     </Popover.Trigger>
-    <Popover.Content className="canvas-style-panel canvas-note-picker" aria-label="插入便签" side="right" align="start"
+    <Popover.Content className="canvas-style-panel canvas-note-picker" aria-label={t('graph.insertStickyNote')} side="right" align="start"
       sideOffset={12} collisionPadding={12} onOpenAutoFocus={event => event.preventDefault()}>
-      <div className="canvas-note-picker-heading">便签<kbd>{shortcut}</kbd></div>
+      <div className="canvas-note-picker-heading">{t('graph.stickyNote')}<kbd>{shortcut}</kbd></div>
       <NoteColors value={value} onPick={onPick} />
     </Popover.Content>
   </Popover.Root>;
@@ -61,9 +62,9 @@ function Colors({ label, value, onPick, fill }: {
   label: string; value?: string; onPick(value: string | undefined): void; fill?: boolean;
 }) {
   return <div className="canvas-colors" role="group" aria-label={label}>
-    <IconButton label={label + ' · 默认'} aria-pressed={value === undefined} onClick={() => onPick(undefined)}><Swatch /></IconButton>
-    {fill && <IconButton label="无填充" aria-pressed={value === 'transparent'} onClick={() => onPick('transparent')}><Swatch value="transparent" /></IconButton>}
-    {palette.map(([name, color]) => <IconButton key={color} label={label + ' · ' + name} aria-pressed={value === color}
+    <IconButton label={t('graph.default', { label })} aria-pressed={value === undefined} onClick={() => onPick(undefined)}><Swatch /></IconButton>
+    {fill && <IconButton label={t('graph.noFill')} aria-pressed={value === 'transparent'} onClick={() => onPick('transparent')}><Swatch value="transparent" /></IconButton>}
+    {palette().map(([name, color]) => <IconButton key={color} label={label + ' · ' + name} aria-pressed={value === color}
       onClick={() => onPick(color)}><Swatch value={color} /></IconButton>)}
   </div>;
 }
@@ -98,15 +99,15 @@ function LineSettings({ label, style, onChange, allowHidden, ink }: {
   const base = weights[allowHidden || ink ? 1 : 0];
   return <StylePanel label={label} icon={allowHidden ? <Square style={{ strokeWidth: style?.weight ?? 1.65 }} /> : <Swatch value={style?.stroke} />}>
     {() => <>
-      <Colors label={label + '颜色'} value={style?.stroke} onPick={stroke => onChange({ stroke })} />
-      <div className="canvas-style-row" role="group" aria-label="线宽">
-        {weights.map(weight => <IconButton key={weight} label={weight ? '线宽 ' + weight : '无描边'}
+      <Colors label={t('graph.color', { label })} value={style?.stroke} onPick={stroke => onChange({ stroke })} />
+      <div className="canvas-style-row" role="group" aria-label={t('graph.lineWidth')}>
+        {weights.map(weight => <IconButton key={weight} label={weight ? t('graph.lineWidthLabel', { value: weight }) : t('graph.noStroke')}
           aria-pressed={(style?.weight ?? base) === weight}
           onClick={() => onChange({ weight })}>
           {weight ? <Minus style={{ strokeWidth: weight }} /> : <Ban />}
         </IconButton>)}
         <span className="canvas-separator" />
-        <IconButton label={style?.dashed ? '改为实线' : '改为虚线'} aria-pressed={!!style?.dashed} onClick={() => onChange({ dashed: !style?.dashed })}>
+        <IconButton label={style?.dashed ? t('graph.switchSolidLine') : t('graph.switchDashedLine')} aria-pressed={!!style?.dashed} onClick={() => onChange({ dashed: !style?.dashed })}>
           <svg viewBox="0 0 20 16" width="18" height="16" aria-hidden="true"><path d="M2 8h16" stroke="currentColor" strokeWidth="1.5" strokeDasharray="3 3" /></svg>
         </IconButton>
       </div>
@@ -123,18 +124,18 @@ export function PenPicker({ open, active, shortcut, value, onOpenChange, onChang
 }) {
   return <Popover.Root open={open} onOpenChange={onOpenChange}>
     <Popover.Trigger asChild>
-      <IconButton label="画笔" shortcut={shortcut} aria-pressed={active} className="canvas-pen-trigger">
+      <IconButton label={t('graph.pen')} shortcut={shortcut} aria-pressed={active} className="canvas-pen-trigger">
         <Pencil size={18} />
         <span className="canvas-pen-dot" style={{ backgroundColor: value.stroke }} aria-hidden="true" />
       </IconButton>
     </Popover.Trigger>
-    <Popover.Content className="canvas-style-panel canvas-panel canvas-pen-picker" aria-label="画笔颜色与粗细" side="right" align="start"
+    <Popover.Content className="canvas-style-panel canvas-panel canvas-pen-picker" aria-label={t('graph.penColorAndWidth')} side="right" align="start"
       sideOffset={12} collisionPadding={12} onOpenAutoFocus={event => event.preventDefault()}
       onCloseAutoFocus={event => event.preventDefault()}>
-      <div className="canvas-note-picker-heading">画笔<kbd>{shortcut}</kbd></div>
-      <Colors label="画笔颜色" value={value.stroke} onPick={stroke => onChange({ ...value, stroke })} />
-      <div className="canvas-style-row" role="group" aria-label="画笔粗细">
-        {penWeights.map(weight => <IconButton key={weight} label={'粗细 ' + weight}
+      <div className="canvas-note-picker-heading">{t('graph.pen')}<kbd>{shortcut}</kbd></div>
+      <Colors label={t('graph.penColor')} value={value.stroke} onPick={stroke => onChange({ ...value, stroke })} />
+      <div className="canvas-style-row" role="group" aria-label={t('graph.penWidth')}>
+        {penWeights.map(weight => <IconButton key={weight} label={t('graph.width', { value: weight })}
           aria-pressed={(value.weight ?? penWeight) === weight}
           onClick={() => onChange({ ...value, weight: weight === penWeight ? undefined : weight })}>
           <Minus style={{ strokeWidth: weight }} />
@@ -231,49 +232,49 @@ export function NodeActions({ node, change, edit, duplicate, stack, remove, lock
   const shape = isGraphShape(node.shape) ? node.shape : undefined;
   return <>
     {shape && <>
-      <StylePanel label="更换图形" icon={<Shapes size={16} />} wide>{close =>
+      <StylePanel label={t('graph.changeShape')} icon={<Shapes size={16} />} wide>{close =>
         <ShapeChoices current={shape} onPick={next => { change({ shape: next }); close(); }} />}
       </StylePanel>
       <span className="canvas-separator" />
     </>}
-    {shape && <StylePanel label="填充" icon={<Swatch value={node.style?.fill} />}>
-      {close => <Colors label="填充" fill value={node.style?.fill}
+    {shape && <StylePanel label={t('graph.fill')} icon={<Swatch value={node.style?.fill} />}>
+      {close => <Colors label={t('graph.fill')} fill value={node.style?.fill}
         onPick={fill => { change({ style: { ...node.style, fill } }); close(); }} />}
     </StylePanel>}
-    {node.shape === 'note' && <StylePanel label="便签颜色" icon={<Swatch value={node.style?.fill ?? stickyNoteColor} />}>
+    {node.shape === 'note' && <StylePanel label={t('graph.stickyNoteColor')} icon={<Swatch value={node.style?.fill ?? stickyNoteColor} />}>
       {close => <NoteColors value={node.style?.fill ?? stickyNoteColor}
         onPick={fill => { change({ style: { ...node.style, fill } }); close(); }} />}
     </StylePanel>}
-    {shape && <LineSettings label="描边" allowHidden style={node.style}
+    {shape && <LineSettings label={t('graph.stroke')} allowHidden style={node.style}
       onChange={style => change({ style: { ...node.style, ...style } })} />}
-    {node.shape === 'ink' && <LineSettings label="笔迹" ink style={node.style}
+    {node.shape === 'ink' && <LineSettings label={t('graph.ink')} ink style={node.style}
       onChange={style => change({ style: { ...node.style, ...style } })} />}
     {node.shape !== 'image' && node.shape !== 'ink' && <>
       <span className="canvas-separator" />
-      <IconButton label="编辑文字" onClick={edit}><Type size={16} /></IconButton>
+      <IconButton label={t('shortcuts.editText')} onClick={edit}><Type size={16} /></IconButton>
     </>}
     <Menu.Root>
-      <Menu.Trigger asChild><IconButton label="图形操作"><Ellipsis size={17} /></IconButton></Menu.Trigger>
+      <Menu.Trigger asChild><IconButton label={t('graph.shapeActions')}><Ellipsis size={17} /></IconButton></Menu.Trigger>
       <MenuContent align="end">
-        <MenuItem icon={<Copy size={15} />} onSelect={duplicate}>创建副本</MenuItem>
-        <MenuItem icon={<ArrowUpToLine size={15} />} onSelect={() => stack(true)}>移到顶层</MenuItem>
-        <MenuItem icon={<ArrowDownToLine size={15} />} onSelect={() => stack(false)}>移到底层</MenuItem>
-        {lock && <MenuItem icon={<Lock size={15} />} onSelect={lock}>锁定</MenuItem>}
+        <MenuItem icon={<Copy size={15} />} onSelect={duplicate}>{t('note.duplicate')}</MenuItem>
+        <MenuItem icon={<ArrowUpToLine size={15} />} onSelect={() => stack(true)}>{t('graph.bringFront')}</MenuItem>
+        <MenuItem icon={<ArrowDownToLine size={15} />} onSelect={() => stack(false)}>{t('graph.sendBack')}</MenuItem>
+        {lock && <MenuItem icon={<Lock size={15} />} onSelect={lock}>{t('graph.lock')}</MenuItem>}
         {onExport && <>
           <Menu.Separator className="menu-separator" />
-          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download')}>下载为图片</MenuItem>
-          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy')}>复制图片到粘贴板</MenuItem>
+          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download')}>{t('graph.downloadAsImage')}</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy')}>{t('graph.copyImageClipboard')}</MenuItem>
         </>}
         <Menu.Separator className="menu-separator" />
-        <MenuItem icon={<Trash2 size={15} />} danger onSelect={remove}>删除</MenuItem>
+        <MenuItem icon={<Trash2 size={15} />} danger onSelect={remove}>{t('common.delete')}</MenuItem>
       </MenuContent>
     </Menu.Root>
   </>;
 }
 
-const routeNames = { elbow: '折线', straight: '直线', curve: '曲线' };
+const routeNames = { get elbow() { return t('graph.elbow'); }, get straight() { return t('graph.straightLine'); }, get curve() { return t('graph.curve'); } };
 const routeIcons = { elbow: CornerDownRight, straight: Minus, curve: Spline };
-const arrowNames = { none: '无箭头', start: '起点箭头', end: '终点箭头', both: '双向箭头' };
+const arrowNames = { get none() { return t('graph.noArrowheads'); }, get start() { return t('graph.startArrowhead'); }, get end() { return t('graph.endArrowhead'); }, get both() { return t('graph.twoWayArrow'); } };
 const arrowIcons = { none: Minus, start: ArrowLeft, end: ArrowRight, both: ArrowLeftRight };
 
 export function EdgeActions({ edge, change, restyle, edit, remove }: {
@@ -282,7 +283,7 @@ export function EdgeActions({ edge, change, restyle, edit, remove }: {
   const route = edge.route ?? 'elbow', arrows = edge.arrows ?? 'end';
   const Route = routeIcons[route], Arrow = arrowIcons[arrows];
   return <>
-    <StylePanel label="连线走向" icon={<Route size={16} />}>{close =>
+    <StylePanel label={t('graph.connectorStyle')} icon={<Route size={16} />}>{close =>
       <div className="canvas-style-row">
         {edgeRoutes.map(next => {
           const Icon = routeIcons[next];
@@ -291,7 +292,7 @@ export function EdgeActions({ edge, change, restyle, edit, remove }: {
         })}
       </div>}
     </StylePanel>
-    <StylePanel label="箭头" icon={<Arrow size={16} />}>{close =>
+    <StylePanel label={t('graph.arrowheads')} icon={<Arrow size={16} />}>{close =>
       <div className="canvas-style-row">
         {edgeArrows.map(next => {
           const Icon = arrowIcons[next];
@@ -300,27 +301,27 @@ export function EdgeActions({ edge, change, restyle, edit, remove }: {
         })}
       </div>}
     </StylePanel>
-    <LineSettings label="线条" style={edge.style} onChange={restyle} />
+    <LineSettings label={t('graph.line')} style={edge.style} onChange={restyle} />
     <span className="canvas-separator" />
-    <IconButton label="编辑连线文字" onClick={edit}><Type size={16} /></IconButton>
-    <IconButton label="删除连线" onClick={remove}><Trash2 size={15} /></IconButton>
+    <IconButton label={t('graph.editConnectorText')} onClick={edit}><Type size={16} /></IconButton>
+    <IconButton label={t('graph.deleteConnector')} onClick={remove}><Trash2 size={15} /></IconButton>
   </>;
 }
 
-const branchPalette = [
-  ['默认', undefined], ['松绿', '#4e896d'], ['葡萄紫', '#746db0'], ['陶橘', '#bc785a'],
-  ['湖蓝', '#478397'], ['莓紫', '#956e97'], ['琥珀', '#a18448'], ['海蓝', '#3e69b2'],
+const branchPalette = () => [
+  [t('common.default'), undefined], [t('graph.pineGreen'), '#4e896d'], [t('graph.grapePurple'), '#746db0'], [t('graph.terracotta'), '#bc785a'],
+  [t('graph.lakeBlue'), '#478397'], [t('graph.berryPurple'), '#956e97'], [t('graph.amber'), '#a18448'], [t('graph.oceanBlue'), '#3e69b2'],
 ] as const;
 
 export const topicMarkerInfo: Record<TopicMarker, { label: string; color: string; short?: string }> = {
-  p1: { label: '优先级 P1', color: '#cf5246', short: 'P1' },
-  p2: { label: '优先级 P2', color: '#dd7a30', short: 'P2' },
-  p3: { label: '优先级 P3', color: '#4a7fc1', short: 'P3' },
-  star: { label: '星标', color: '#c99a14' },
-  flag: { label: '红旗', color: '#cf5246' },
-  warn: { label: '风险提示', color: '#dd7a30' },
-  idea: { label: '灵感', color: '#4c9a63' },
-  question: { label: '疑问', color: '#8466c4' },
+  p1: { get label() { return t('graph.priorityP1'); }, color: '#cf5246', short: 'P1' },
+  p2: { get label() { return t('graph.priorityP2'); }, color: '#dd7a30', short: 'P2' },
+  p3: { get label() { return t('graph.priorityP3'); }, color: '#4a7fc1', short: 'P3' },
+  star: { get label() { return t('graph.starLabel'); }, color: '#c99a14' },
+  flag: { get label() { return t('graph.redFlag'); }, color: '#cf5246' },
+  warn: { get label() { return t('graph.risk'); }, color: '#dd7a30' },
+  idea: { get label() { return t('graph.idea'); }, color: '#4c9a63' },
+  question: { get label() { return t('graph.question'); }, color: '#8466c4' },
 };
 
 export function TopicMarkerGlyph({ marker, size = 12 }: { marker: TopicMarker; size?: number }) {
@@ -378,17 +379,17 @@ export function MindStructurePicker({ value, inherited, isRoot, onChange }: {
   const choices = isRoot ? mindLayouts : mindLayouts.filter(layout => layout !== 'fishbone');
   return <Popover.Root open={open} onOpenChange={setOpen}>
     <Popover.Trigger asChild>
-      <IconButton label={value ? '导图结构 · ' + mindLayoutMeta[value].label : '分支结构 · 跟随父级（' + mindLayoutMeta[effective].short + '）'} className="canvas-style-trigger">
+      <IconButton label={value ? t('graph.mindMapLayoutLabel', { label: mindLayoutMeta[value].label }) : t('graph.branchLayoutInheritFromParent', { value: mindLayoutMeta[effective].short })} className="canvas-style-trigger">
         <Network size={16} /><ChevronDown size={10} className="canvas-control-chevron" />
       </IconButton>
     </Popover.Trigger>
     <Popover.Content className="canvas-style-panel canvas-panel canvas-structure-popover" side="bottom" align="center"
-      sideOffset={8} collisionPadding={12} aria-label="导图结构" onOpenAutoFocus={event => event.preventDefault()}>
+      sideOffset={8} collisionPadding={12} aria-label={t('graph.mindMapLayout')} onOpenAutoFocus={event => event.preventDefault()}>
       {!isRoot && <button type="button" className="canvas-structure-item is-inherit" aria-pressed={value === undefined}
         onClick={() => { onChange(undefined); setOpen(false); }}>
-        <span>跟随父级（默认）</span>
+        <span>{t('graph.inheritFromParentDefault')}</span>
       </button>}
-      <div className="canvas-structure-grid" role="group" aria-label="选择导图结构">
+      <div className="canvas-structure-grid" role="group" aria-label={t('graph.chooseMindMapLayout')}>
         {choices.map(layout => <button key={layout} type="button" className="canvas-structure-item"
           aria-pressed={value === layout} onClick={() => { onChange(layout); setOpen(false); }}>
           <StructureGlyph layout={layout} />
@@ -452,23 +453,23 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
 
   return <Popover.Root open={open} onOpenChange={syncDrafts}>
     <Popover.Trigger asChild>
-      <IconButton label="标记与属性" className="canvas-style-trigger">
+      <IconButton label={t('graph.markersAndProperties')} className="canvas-style-trigger">
         <TagIcon size={15} /><ChevronDown size={10} className="canvas-control-chevron" />
       </IconButton>
     </Popover.Trigger>
     <Popover.Content className="canvas-style-panel canvas-topic-meta" side="bottom" align="center" sideOffset={8}
-      collisionPadding={12} aria-label="主题标记与属性" onOpenAutoFocus={event => event.preventDefault()}
+      collisionPadding={12} aria-label={t('graph.topicMarkersAndProperties')} onOpenAutoFocus={event => event.preventDefault()}
       onPointerDown={event => event.stopPropagation()}>
       <div className="topic-meta-section">
         <div className="topic-meta-head">
-          <span>标记与任务</span>
+          <span>{t('graph.markersAndTasks')}</span>
           <button type="button" className="topic-meta-toggle" aria-pressed={!!topic?.todo}
             onClick={() => onPatch({ todo: topic?.todo ? undefined : 'open' })}>
-            <CheckSquare size={13} />{topic?.todo ? '取消待办' : '设为待办'}
+            <CheckSquare size={13} />{topic?.todo ? t('graph.removeTaskStatus') : t('graph.markAsTask')}
           </button>
         </div>
-        <div className="topic-meta-markers" role="group" aria-label="主题标记">
-          <IconButton label="无标记" aria-pressed={!topic?.marker} onClick={() => onPatch({ marker: undefined })}>
+        <div className="topic-meta-markers" role="group" aria-label={t('graph.topicMarker')}>
+          <IconButton label={t('graph.noMarker')} aria-pressed={!topic?.marker} onClick={() => onPatch({ marker: undefined })}>
             <Ban size={13} />
           </IconButton>
           {topicMarkers.map(marker => <IconButton key={marker} label={topicMarkerInfo[marker].label}
@@ -479,9 +480,9 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
       </div>
 
       <div className="topic-meta-section">
-        <div className="topic-meta-head"><span>分支配色</span></div>
-        <div className="topic-meta-colors" role="group" aria-label="分支配色">
-          {branchPalette.map(([name, value]) => <IconButton key={name} label={name} aria-pressed={topic?.color === value}
+        <div className="topic-meta-head"><span>{t('graph.branchColor')}</span></div>
+        <div className="topic-meta-colors" role="group" aria-label={t('graph.branchColor')}>
+          {branchPalette().map(([name, value]) => <IconButton key={name} label={name} aria-pressed={topic?.color === value}
             onClick={() => onPatch({ color: value })}>
             <Swatch value={value} />
           </IconButton>)}
@@ -489,32 +490,32 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
       </div>
 
       <div className="topic-meta-section">
-        <div className="topic-meta-head"><span>标签</span></div>
+        <div className="topic-meta-head"><span>{t('common.tags')}</span></div>
         <div className="topic-meta-tags">
           {(topic?.tags ?? []).map(tag => <span key={tag} className="topic-tag is-editable">
             #{tag}
-            <button type="button" aria-label={'移除标签 ' + tag} onClick={() => {
+            <button type="button" aria-label={t('graph.removeTag', { value: tag })} onClick={() => {
               const next = (topic?.tags ?? []).filter(item => item !== tag);
               onPatch({ tags: next.length ? next : undefined });
             }}><X size={10} /></button>
           </span>)}
           <div className="topic-meta-tag-input">
-            <input type="text" value={tagDraft} placeholder="输入标签按回车" maxLength={24}
+            <input type="text" value={tagDraft} placeholder={t('graph.typeTagAndPressEnter')} maxLength={24}
               onChange={event => setTagDraft(event.target.value)}
               onKeyDown={event => {
                 event.stopPropagation();
                 if (composingKey(event)) return;
                 if (event.key === 'Enter') { event.preventDefault(); addTag(); }
               }} />
-            {tagDraft.trim() && <button type="button" className="text-button" onClick={addTag}>添加</button>}
+            {tagDraft.trim() && <button type="button" className="text-button" onClick={addTag}>{t('common.add')}</button>}
           </div>
         </div>
       </div>
 
       <div className="topic-meta-section topic-meta-fields">
         <label>
-          <span>备注</span>
-          <textarea rows={2} value={noteDraft} placeholder="补充说明、细节或会议纪要…" maxLength={600}
+          <span>{t('graph.notes')}</span>
+          <textarea rows={2} value={noteDraft} placeholder={t('graph.addDetailsContextOrMeetingNotes')} maxLength={600}
             onChange={event => setNoteDraft(event.target.value)}
             onBlur={() => {
               const next = noteDraft.trim() || undefined;
@@ -531,7 +532,7 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
             }} />
         </label>
         <label>
-          <span>超链接</span>
+          <span>{t('graph.hyperlink')}</span>
           <input type="url" value={linkDraft} placeholder="https://example.com" maxLength={400}
             onChange={event => setLinkDraft(event.target.value)}
             onBlur={() => {
@@ -552,9 +553,9 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
           <div className="topic-meta-extra-row">
             <button type="button" className="topic-meta-toggle" aria-pressed={!!topic?.boundary}
               onClick={() => onPatch({ boundary: topic?.boundary ? undefined : { label: boundaryDraft.trim() || '重点区域' } })}>
-              {topic?.boundary ? '移除外框' : '添加外框'}
+              {topic?.boundary ? t('graph.removeBoundary') : t('graph.addBoundary')}
             </button>
-            {topic?.boundary && <input type="text" value={boundaryDraft} placeholder="外框名称" maxLength={40}
+            {topic?.boundary && <input type="text" value={boundaryDraft} placeholder={t('graph.boundaryName')} maxLength={40}
               onChange={event => setBoundaryDraft(event.target.value)}
               onBlur={saveBoundary}
               onKeyDown={event => {
@@ -569,9 +570,9 @@ export function TopicMetaPanel({ topic, canSummarize, onPatch }: {
           {canSummarize && <div className="topic-meta-extra-row">
             <button type="button" className="topic-meta-toggle" aria-pressed={!!topic?.summary}
               onClick={() => onPatch({ summary: topic?.summary ? undefined : (summaryDraft.trim() || '阶段小结') })}>
-              {topic?.summary ? '移除概要' : '添加概要'}
+              {topic?.summary ? t('graph.removeSummary') : t('graph.addSummary')}
             </button>
-            {topic?.summary !== undefined && <input type="text" value={summaryDraft} placeholder="概要文案" maxLength={60}
+            {topic?.summary !== undefined && <input type="text" value={summaryDraft} placeholder={t('graph.summaryText')} maxLength={60}
               onChange={event => setSummaryDraft(event.target.value)}
               onBlur={saveSummary}
               onKeyDown={event => {
@@ -595,13 +596,13 @@ export function QuickShapes({ at, onPick, onClose }: {
   return <Popover.Root open onOpenChange={open => { if (!open) onClose(true); }}>
     <Popover.Anchor asChild><span className="canvas-quick-anchor" style={{ left: at.x, top: at.y }} /></Popover.Anchor>
     <Popover.Content className="canvas-shape-picker canvas-quick-picker" side="right" align="start" sideOffset={12}
-      collisionPadding={14} aria-label="插入并连接" onEscapeKeyDown={event => { event.preventDefault(); onClose(false); }}
+      collisionPadding={14} aria-label={t('graph.insertAndConnect')} onEscapeKeyDown={event => { event.preventDefault(); onClose(false); }}
       onCloseAutoFocus={event => event.preventDefault()}>
       <ShapeChoices onPick={onPick} />
       <div className="canvas-quick-actions">
-        <IconButton label="插入便签并连接" onClick={() => onPick('note')}><StickyNote size={15} /></IconButton>
-        <IconButton label="插入文字并连接" onClick={() => onPick('text')}><Type size={15} /></IconButton>
-        <button type="button" className="canvas-quick-keep" onClick={() => onClose(true)}>保留连线</button>
+        <IconButton label={t('graph.insertAndConnectStickyNote')} onClick={() => onPick('note')}><StickyNote size={15} /></IconButton>
+        <IconButton label={t('graph.insertAndConnectText')} onClick={() => onPick('text')}><Type size={15} /></IconButton>
+        <button type="button" className="canvas-quick-keep" onClick={() => onClose(true)}>{t('graph.keepConnector')}</button>
       </div>
     </Popover.Content>
   </Popover.Root>;

@@ -1,18 +1,46 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { flushSync } from 'react-dom';
 import { ArrowDown, ArrowUp, CornerDownLeft, LoaderCircle } from 'lucide-react';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
 import { CloseIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
+import { t } from './i18n';
 import { useSlidingIndicator } from './motion';
 import type { Match, Note, Preferences, SearchScope } from './types';
 import { folderName, noteName, problem } from './types';
 import { Dialog, IconButton } from './ui';
 
-const modes = { all: '全部', name: '标题', body: '正文', tag: '标签' } as const;
-const placeholders = { all: '搜索标题、标签或正文…', name: '搜索标题或文件名…', body: '搜索笔记正文…', tag: '搜索标签…' } as const;
+const modes = { all: 'search.all', name: 'search.title', body: 'search.body', tag: 'common.tags' } as const;
+const placeholders = { all: 'search.allPlaceholder', name: 'search.titlePlaceholder', body: 'search.bodyPlaceholder', tag: 'search.tagsPlaceholder' } as const;
 // In 全部 the title and tag groups are a first look; their own tabs list every match.
 const nameLimit = 30, tagLimit = 12;
-type Item = Match & { group: 'recent' | 'name' | 'tag' | 'body'; tag?: string };
+const resultRowHeight = 44;
+const viewportRows = 10; // The result pane is at most 400px high.
+const overscanRows = 6; // Also covers the group headers above the viewport.
+type Item = Match & { group: 'recent' | 'name' | 'tag' | 'body'; tag?: string; more?: number };
+// Front-matter fields a body hit on a note's first lines is likely to be: the tag group already shows those notes.
+const metadataLine = /^(?:---|tags|tag|title|aliases|alias|date|created|updated|categories|keywords)\s*:?/i;
+
+/**
+ * 全部 lists each note once: a title match, else a tag match, else its first hit in the body (with the
+ * count of the rest). Lines that are only metadata or the note's own title say nothing new and are left out;
+ * the 正文 tab still lists every line.
+ */
+function mergeByNote(names: Item[], tags: Item[], body: Match[], titleOf: (path: string) => string) {
+  const seen = new Set(names.map(item => item.path));
+  const tagged = tags.filter(item => !seen.has(item.path) && (seen.add(item.path), true));
+  const hits = new Map<string, Item>();
+  for (const match of body) {
+    if (seen.has(match.path)) continue;
+    const text = (match.text ?? '').trim();
+    if ((match.line ?? 99) <= 40 && metadataLine.test(text)) continue;
+    if (fold(text.replace(/^#{1,6}\s+/, '')) === fold(titleOf(match.path))) continue;
+    const first = hits.get(match.path);
+    if (first) first.more = (first.more ?? 0) + 1;
+    else hits.set(match.path, { ...match, group: 'body' });
+  }
+  return [...names, ...tagged, ...hits.values()];
+}
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
 
 /** The matching line with the hit emphasised. Body search ignores case, so the lookup does too. */
@@ -48,7 +76,8 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   const [mode, setMode] = useState(initialMode);
   const [results, setResults] = useState<Match[]>([]);
   const [position, setPosition] = useState(0);
-  const [status, setStatus] = useState('');
+  const [scrollRow, setScrollRow] = useState(0);
+  const [status, setStatus] = useState<{ limit?: boolean; indexing?: boolean; skipped?: number; error?: unknown }>({});
   const [running, setRunning] = useState(false);
   const starts = useRef(Promise.resolve());
   const resultsRef = useRef<HTMLDivElement>(null);
@@ -74,8 +103,10 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
 
   useEffect(() => {
     setResults([]);
-    setStatus('');
+    setStatus({});
     setPosition(0);
+    setScrollRow(0);
+    if (resultsRef.current) resultsRef.current.scrollTop = 0;
     setRunning(open && !!term);
     if (!open || !term) return;
     let live = true;
@@ -106,15 +137,13 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
           if (!live || batch.queryId !== id) break;
           setResults(current => [...current, ...batch.matches]);
           if (batch.status !== 'running') {
-            if (batch.status === 'limit') setStatus(mode === 'all' ? '正文已显示前 500 条' : '已显示前 500 条');
-            if (batch.status === 'indexing') setStatus('正在读取标签');
-            if (batch.skipped) setStatus(previous => [previous, batch.skipped + ' 个文件未能读取'].filter(Boolean).join(' · '));
+            setStatus({ limit: batch.status === 'limit', indexing: batch.status === 'indexing', skipped: batch.skipped });
             setRunning(false);
             break;
           }
         }
       } catch (error) {
-        if (live) { setStatus(problem(error).message); setRunning(false); }
+        if (live) { setStatus({ error: problem(error) }); setRunning(false); }
       }
     }, 85);
     return () => {
@@ -128,18 +157,37 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     .filter(path => byPath.has(path)).slice(0, 8).map((path): Item => ({ path, line: null, group: 'recent' })), [byPath, notes, preferences]);
   const items = useMemo((): Item[] => {
     if (!term) return recents;
-    const found = results.map((match): Item => ({ ...match, group: mode === 'all' ? 'body' : mode }));
-    return mode === 'all' && local ? [...local.names.slice(0, nameLimit), ...local.tags.slice(0, tagLimit), ...found] : found;
-  }, [term, recents, results, mode, local]);
-  const total = mode === 'all' && local ? local.names.length + local.tags.length + results.length : results.length;
+    return mode === 'all' && local
+      ? mergeByNote(local.names.slice(0, nameLimit), local.tags.slice(0, tagLimit), results,
+        path => byPath.get(path)?.title || noteName(path))
+      : results.map((match): Item => ({ ...match, group: mode === 'all' ? 'body' : mode }));
+  }, [term, recents, results, mode, local, byPath]);
+  const groups = useMemo(() => {
+    const sections: { group: Item['group']; from: number; to: number }[] = [];
+    items.forEach(({ group }, index) => {
+      const last = sections.at(-1);
+      if (last?.group === group) last.to = index + 1;
+      else sections.push({ group, from: index, to: index + 1 });
+    });
+    return sections;
+  }, [items]);
+  const total = mode === 'all' ? items.length : results.length;
+  const statusText = [
+    status.error ? problem(status.error).message : '',
+    status.limit ? t(mode === 'all' ? 'search.bodyLimit' : 'search.limit', { count: 500 }) : '',
+    status.indexing ? t('search.indexingTags') : '',
+    status.skipped ? t('search.skippedFiles', { count: status.skipped }) : '',
+  ].filter(Boolean).join(' · ');
   const current = Math.min(position, Math.max(0, items.length - 1));
+  const windowStart = Math.max(0, scrollRow - overscanRows);
+  const windowEnd = scrollRow + viewportRows + overscanRows;
 
   function heading(group: Item['group']) {
-    if (group === 'recent') return '最近笔记';
+    if (group === 'recent') return t('search.recentNotes');
     if (mode !== 'all') return '';
-    const cut = (name: string, shown: number, all: number) => all > shown ? `${name} · 前 ${shown} 条，共 ${all} 条` : name;
-    return group === 'name' ? cut('标题', nameLimit, local?.names.length ?? 0)
-      : group === 'tag' ? cut('标签', tagLimit, local?.tags.length ?? 0) : '正文';
+    const cut = (name: string, shown: number, all: number) => all > shown ? t('search.groupLimit', { name, shown, all }) : name;
+    return group === 'name' ? cut(t('search.title'), nameLimit, local?.names.length ?? 0)
+      : group === 'tag' ? cut(t('common.tags'), tagLimit, local?.tags.length ?? 0) : t('search.body');
   }
 
   function choose(match: Item) {
@@ -154,65 +202,91 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       const next = event.key === 'ArrowDown' ? (current + 1) % items.length : (current + items.length - 1) % items.length;
-      setPosition(next);
-      resultsRef.current?.querySelectorAll('[role="option"]')[next]?.scrollIntoView({ block: 'nearest' });
+      // The active option stays mounted even when the arrow key jumps across the list.
+      flushSync(() => setPosition(next));
+      document.getElementById('search-option-' + next)?.scrollIntoView({ block: 'nearest' });
     } else if (event.key === 'Enter') {
       event.preventDefault();
       choose(items[current] ?? items[0]);
     }
   }
 
+  function resultRow(index: number) {
+    const match = items[index];
+    const filename = noteName(match.path);
+    const title = byPath.get(match.path)?.title || filename;
+    return <div key={match.group + ':' + match.path + ':' + (match.line ?? '')} role="option" aria-selected={current === index}
+      aria-posinset={index + 1} aria-setsize={items.length}
+      id={'search-option-' + index} className={'search-result' + (current === index ? ' current' : '')}
+      onMouseMove={() => setPosition(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(match)}>
+      <span className="result-icon">{match.group === 'tag' && mode === 'all' ? <TagIcon size={17} /> : <NoteIcon size={17} />}</span>
+      <span className="result-text" title={match.path}>
+        <strong>{title}</strong>
+        {match.text ? <small className="result-snippet"><Snippet text={match.text} query={term} /></small>
+          : <small>{match.tag ? '#' + match.tag + ' · ' : ''}{title === filename ? folderName(match.path) || t('library.root') : match.path}</small>}
+      </span>
+      {match.line ? <span className="result-line">{match.more
+        ? t('search.lineWithMoreMatches', { line: match.line, count: match.more })
+        : t('search.line', { line: match.line })}</span>
+        : current === index && <CornerDownLeft size={15} />}
+    </div>;
+  }
+
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal><Dialog.Overlay className="modal-overlay" />
       <Dialog.Content className="modal search-dialog" aria-describedby={undefined}
         onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus(); }} onKeyDown={keydown}>
-        <Dialog.Title className="sr-only">搜索笔记</Dialog.Title>
+        <Dialog.Title className="sr-only">{t('search.notes')}</Dialog.Title>
         <div className="search-input-row">
           <SearchIcon size={22} />
-          <input ref={input} aria-label="搜索笔记" role="combobox" autoComplete="off" maxLength={240}
+          <input ref={input} aria-label={t('search.notes')} role="combobox" autoComplete="off" maxLength={240}
             aria-controls="note-search-results" aria-expanded="true" aria-autocomplete="list"
             aria-activedescendant={items[current] ? 'search-option-' + current : undefined}
-            placeholder={placeholders[mode]}
+            placeholder={t(placeholders[mode])}
             value={query} onChange={event => setQuery(event.target.value)} />
-          {query && <IconButton label="清空搜索" onClick={() => { setQuery(''); input.current?.focus(); }}><CloseIcon size={17} /></IconButton>}
-          <Dialog.Close asChild><button type="button" className="key-close" aria-label="关闭搜索">Esc</button></Dialog.Close>
+          {query && <IconButton label={t('search.clear')} onClick={() => { setQuery(''); input.current?.focus(); }}><CloseIcon size={17} /></IconButton>}
+          <Dialog.Close asChild><button type="button" className="key-close" aria-label={t('search.close')}>Esc</button></Dialog.Close>
         </div>
-        <div className="search-tabs sliding-indicator-track" aria-label="搜索范围" ref={tabsRef}
+        <div className="search-tabs sliding-indicator-track" aria-label={t('search.scope')} ref={tabsRef}
           data-indicator-ready={tabIndicator.ready || undefined}>
           <span className="sliding-indicator search-tab-pill" aria-hidden="true"
             data-ready={tabIndicator.ready || undefined} data-animated={tabIndicator.animated || undefined}
             style={tabIndicator.style} />
           {(Object.keys(modes) as SearchScope[]).map(value => <button type="button" key={value} aria-pressed={mode === value}
-            onClick={() => { setMode(value); input.current?.focus(); }}>{modes[value]}</button>)}
+            onClick={() => { setMode(value); input.current?.focus(); }}>{t(modes[value])}</button>)}
         </div>
-        <div id="note-search-results" className="search-results" role="listbox" aria-label="搜索结果" ref={resultsRef}>
-          {items.map((match, index) => {
-            const filename = noteName(match.path);
-            const title = byPath.get(match.path)?.title || filename;
-            const group = match.group !== items[index - 1]?.group ? heading(match.group) : '';
-            return <Fragment key={match.group + ':' + match.path + ':' + (match.line ?? '')}>
-              {group && <div className="search-group" role="presentation">{group}</div>}
-              <div role="option" aria-selected={current === index}
-                id={'search-option-' + index} className={'search-result' + (current === index ? ' current' : '')}
-                onMouseMove={() => setPosition(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(match)}>
-                <span className="result-icon">{match.group === 'tag' && mode === 'all' ? <TagIcon size={17} /> : <NoteIcon size={17} />}</span>
-                <span className="result-text" title={match.path}>
-                  <strong>{title}</strong>
-                  {match.text ? <small className="result-snippet"><Snippet text={match.text} query={term} /></small>
-                    : <small>{match.tag ? '#' + match.tag + ' · ' : ''}{title === filename ? folderName(match.path) || '根目录' : match.path}</small>}
-                </span>
-                {match.line ? <span className="result-line">第 {match.line} 行</span> : current === index && <CornerDownLeft size={15} />}
-              </div>
+        <div id="note-search-results" className="search-results" role="listbox" aria-label={t('search.results')} ref={resultsRef}
+          onScroll={event => setScrollRow(Math.floor(event.currentTarget.scrollTop / resultRowHeight))}>
+          {groups.map(({ group, from, to }) => {
+            const label = heading(group);
+            const start = Math.max(from, windowStart), end = Math.min(to, windowEnd);
+            const indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => i + start);
+            if (current >= from && current < to) {
+              if (current < start) indices.unshift(current);
+              else if (current >= end) indices.push(current);
+            }
+            let next = from;
+            return <Fragment key={group}>
+              {label && <div className="search-group" role="presentation">{label}</div>}
+              {indices.map(index => {
+                const gap = (index - next) * resultRowHeight;
+                next = index + 1;
+                return <Fragment key={index}>
+                  {gap > 0 && <div aria-hidden="true" style={{ height: gap }} />}
+                  {resultRow(index)}
+                </Fragment>;
+              })}
+              {next < to && <div aria-hidden="true" style={{ height: (to - next) * resultRowHeight }} />}
             </Fragment>;
           })}
-          {!items.length && <div className="search-empty">{running ? <><LoaderCircle size={14} className="spin" /><span>正在搜索…</span></> : term ? '没有找到匹配的笔记' : '输入关键词开始搜索'}</div>}
+          {!items.length && <div className="search-empty">{running ? <><LoaderCircle size={14} className="spin" /><span>{t('search.searching')}</span></> : term ? t('search.noMatchingNotes') : t('search.enterKeyword')}</div>}
         </div>
         <div className="search-footer">
-          <span><kbd><ArrowUp size={11} /></kbd><kbd><ArrowDown size={11} /></kbd> 选择</span>
-          <span><kbd><CornerDownLeft size={11} /></kbd> 打开</span>
+          <span><kbd><ArrowUp size={11} /></kbd><kbd><ArrowDown size={11} /></kbd> {t('common.select')}</span>
+          <span><kbd><CornerDownLeft size={11} /></kbd> {t('common.open')}</span>
           <span className="search-total" aria-live="polite">
-            {running && <><LoaderCircle size={12} className="spin" /> 正在搜索…</>}
-            {!running && (status || (term ? total + ' 条结果' : ''))}
+            {running && <><LoaderCircle size={12} className="spin" /> {t('search.searching')}</>}
+            {!running && (statusText || (term ? t(mode === 'all' ? 'note.count' : 'search.resultCount', { count: total }) : ''))}
           </span>
         </div>
       </Dialog.Content>

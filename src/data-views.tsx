@@ -12,6 +12,8 @@ import {
 } from './data-model';
 import { today } from './data-formula';
 import { desktop } from './desktop';
+import { formatDate, formatNumber, t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import { usePresence } from './motion';
 import { IconButton } from './ui';
 
@@ -25,7 +27,7 @@ function Paged<T>({ items, step, children }: { items: T[]; step: number; childre
   return <>
     {(rest > 0 ? items.slice(0, limit) : items).map(children)}
     {rest > 0 && <button type="button" className="data-more" onClick={() => setLimit(limit + step * 2)}>
-      再显示 {Math.min(step * 2, rest)} 条<span>还有 {rest} 条</span>
+      {t('data.showMoreRecords', { count: Math.min(step * 2, rest) })}<span>{t('data.moreRecords', { count: rest })}</span>
     </button>}
   </>;
 }
@@ -35,16 +37,17 @@ const Card = memo(function Card({ fields, hidden, record, load, cover, onOpen, s
   fields: DataField[]; hidden: string[]; record: DataRecord; load: BlockImages['loadImage']; cover?: DataField; onOpen(id: string): void;
   skip?: string; draggable?: boolean; onDragStart?: (id: string) => void; onDragEnd?: () => void;
 }) {
+  useLocale();
   const name = cellText(fields[0], record.values[fields[0].id]);
   const shown = fields.slice(1).filter(field => !hidden.includes(field.id) && field.id !== skip && field.type !== 'image'
     && !isEmpty(record.values[field.id])).slice(0, 4);
   const image = cover && Array.isArray(record.values[cover.id]) ? (record.values[cover.id] as string[])[0] : '';
-  return <article className="data-card" draggable={draggable} tabIndex={0} aria-label={name || '未命名记录'}
+  return <article className="data-card" draggable={draggable} tabIndex={0} aria-label={name || t('data.untitledRecord')}
     onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; event.dataTransfer.setData('application/x-nolora-record', record.id); onDragStart?.(record.id); }}
     onDragEnd={onDragEnd} onClick={() => onOpen(record.id)}
     onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onOpen(record.id); } }}>
     {cover && <div className="data-card-cover">{image ? <BlockImage target={image} alt="" load={load} /> : <ImageIcon size={22} />}</div>}
-    <strong className={name ? '' : 'untitled'}>{name || '未命名记录'}</strong>
+    <strong className={name ? '' : 'untitled'}>{name || t('data.untitledRecord')}</strong>
     {shown.length > 0 && <div className="data-card-fields">
       {shown.map(field => <span key={field.id} title={field.name} className={'data-card-field' + (field.type === 'progress' || field.type === 'text' ? ' wide' : '')}>
         <CellView field={field} value={record.values[field.id]} images={load} />
@@ -65,14 +68,14 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
   if (!stack) {
     const selects = block.fields.filter(field => field.type === 'select');
     return <div className="data-empty">
-      <p>看板按「单选」字段把记录分成几列。</p>
+      <p>{t('data.kanbanViewGroupsRecordsIntoColumnsBy')}</p>
       {selects.length ? <div className="data-empty-actions">{selects.map(field => <button key={field.id} type="button" className="button"
-        onClick={() => updateView(current => ({ ...current, stack: field.id }))}>按「{field.name}」分组</button>)}</div>
+        onClick={() => updateView(current => ({ ...current, stack: field.id }))}>{t('data.groupByNamedField', { name: field.name })}</button>)}</div>
         : <button type="button" className="button primary" onClick={() => {
           const field: DataField = { id: uid(), name: '状态', type: 'select', options: statusOptions() };
           update(current => ({ ...current, fields: [...current.fields, field] }));
           updateView(current => ({ ...current, stack: field.id }));
-        }}>创建「状态」字段</button>}
+        }}>{t('data.createStatusField')}</button>}
     </div>;
   }
   const groups = groupRecords(stack, rows).filter(group => group.option || group.records.length);
@@ -121,9 +124,9 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null); }}
       onDrop={event => { event.preventDefault(); drop(group.key, over?.before ?? null); }}>
       <header>
-        {group.option ? <Tag option={group.option} /> : <span className="kanban-none">未分组</span>}
-        <span className="kanban-count">{group.records.length}</span>
-        <IconButton label={'在「' + group.label + '」中添加记录'} onClick={() => add(group.key)}><Plus size={15} /></IconButton>
+        {group.option ? <Tag option={group.option} /> : <span className="kanban-none">{t('data.ungrouped')}</span>}
+        <span className="kanban-count">{formatNumber(group.records.length)}</span>
+        <IconButton label={t('data.addRecordLabel', { label: group.label })} onClick={() => add(group.key)}><Plus size={15} /></IconButton>
       </header>
       <div className="kanban-cards">
         <Paged items={group.records} step={50}>{record => <div key={record.id} data-card={record.id}
@@ -132,11 +135,11 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
             draggable onDragStart={setDragging} onDragEnd={endDrag} />
         </div>}</Paged>
         {over?.group === group.key && over.before === null && dragging && <div className="kanban-drop-end" />}
-        <button type="button" className="kanban-add" onClick={() => add(group.key)}><Plus size={14} />添加记录</button>
+        <button type="button" className="kanban-add" onClick={() => add(group.key)}><Plus size={14} />{t('data.addRecord')}</button>
       </div>
     </section>)}
     <section className="kanban-lane kanban-new">
-      {newColumn === null ? <button type="button" className="kanban-add" onClick={() => setNewColumn('')}><Plus size={14} />新建分组</button>
+      {newColumn === null ? <button type="button" className="kanban-add" onClick={() => setNewColumn('')}><Plus size={14} />{t('data.newGroup')}</button>
         : <form onSubmit={event => {
           event.preventDefault();
           const name = newColumn.trim();
@@ -146,7 +149,7 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
           }
           setNewColumn(null);
         }}>
-          <input className="block-control" autoFocus placeholder="分组名称" value={newColumn} maxLength={40}
+          <input className="block-control" autoFocus placeholder={t('data.groupName')} value={newColumn} maxLength={40}
             onChange={event => setNewColumn(event.target.value)} onBlur={() => setNewColumn(null)}
             onKeyDown={event => {
               // Keys that end an input-method composition neither submit the name nor cancel it.
@@ -169,7 +172,7 @@ export function DataGallery({ block, view, rows, update, images, onExpand }: {
       const record: DataRecord = { id: uid(), values: {} };
       update(current => ({ ...current, records: [...current.records, record] }));
       onExpand(record.id);
-    }}><Plus size={20} /><span>添加记录</span></button>
+    }}><Plus size={20} /><span>{t('data.addRecord')}</span></button>
   </div>;
 }
 
@@ -197,11 +200,11 @@ function OptionField({ field, value, onChange, onOptions }: {
         onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpen(true); } }}>
         {chosen.length ? chosen.map(item => <Tag key={item.id} option={item} person={field.type === 'person'}
           onRemove={() => onChange(manyOptions(field.type) ? chosen.filter(entry => entry.id !== item.id).map(entry => entry.id) : null)} />)
-          : <span className="record-placeholder">{field.type === 'person' ? '选择成员' : '选择' + (field.type === 'multi' ? '一个或多个' : '一个') + '选项'}</span>}
+          : <span className="record-placeholder">{t(field.type === 'person' ? 'data.selectMembers' : field.type === 'multi' ? 'data.selectMultipleOptions' : 'data.chooseOption')}</span>}
       </div>
     </Popover.Trigger>
     <Popover.Portal><Popover.Content className="popover cell-popover" align="start" sideOffset={4} collisionPadding={12}>
-      <input className="option-search" autoFocus placeholder={field.type === 'person' ? '搜索或添加成员' : '搜索或创建选项'} value={query}
+      <input className="option-search" autoFocus placeholder={field.type === 'person' ? t('data.searchForOrAddMembers') : t('data.searchForOrCreateOptions')} value={query}
         onChange={event => { setQuery(event.target.value); setActive(0); }}
         onKeyDown={event => {
           if (composing(event)) return;
@@ -282,7 +285,7 @@ export function RecordDrawer({ block, record, update, images, state = 'open', st
   const commitText = (field: DataField, text: string, quiet?: boolean) => {
     const parsed = parseCell(field, text);
     if (parsed.invalid) {
-      if (!quiet) notify?.('「' + text.trim() + '」不是' + (field.type === 'date' ? '有效日期' : '数字') + '，已保留原值');
+      if (!quiet) notify?.(t(field.type === 'date' ? 'data.notValidDateOriginalValueWasKept' : 'data.notNumberOriginalValueWasKept', { value: text.trim() }));
       return false;
     }
     set(field, parsed.value, parsed.options);
@@ -293,7 +296,7 @@ export function RecordDrawer({ block, record, update, images, state = 'open', st
     const value = record.values[field.id];
     switch (field.type) {
       case 'formula':
-        return <div className="record-formula"><CellView field={field} value={value} /><span title={field.formula}>公式：{field.formula || '未设置'}</span></div>;
+        return <div className="record-formula"><CellView field={field} value={value} /><span title={field.formula}>{t('data.formulaValue', { formula: field.formula || t('common.notSet') })}</span></div>;
       case 'select': case 'multi': case 'person':
         return <OptionField field={field} value={value} onChange={next => set(field, next)} onOptions={options => update(current => ({
           ...current, fields: current.fields.map(item => item.id === field.id ? { ...item, options } : item),
@@ -320,38 +323,38 @@ export function RecordDrawer({ block, record, update, images, state = 'open', st
           <TextField className="record-input" aria-label={field.name} placeholder="https://" value={typeof value === 'string' ? value : ''}
             onCommit={(text, quiet) => commitText(field, text, quiet)} />
           {typeof value === 'string' && /^https?:\/\//.test(value) &&
-            <IconButton label="打开链接" onClick={() => void desktop.openExternal(value)}><ExternalLink size={14} /></IconButton>}
+            <IconButton label={t('data.openLink')} onClick={() => void desktop.openExternal(value)}><ExternalLink size={14} /></IconButton>}
         </div>;
       case 'number':
-        return <TextField className="record-input" aria-label={field.name} placeholder="输入数字"
+        return <TextField className="record-input" aria-label={field.name} placeholder={t('data.enterNumber')}
           value={typeof value === 'number' ? String(value) : ''} onCommit={(text, quiet) => commitText(field, text, quiet)} />;
       default:
-        return <TextField multiline className="record-input" aria-label={field.name} placeholder="输入内容"
+        return <TextField multiline className="record-input" aria-label={field.name} placeholder={t('data.enterValueLabel')}
           value={cellText(field, value)} onCommit={(text, quiet) => commitText(field, text, quiet)} />;
     }
   }
 
-  return <aside className="record-drawer" data-state={state} inert={state === 'closed'} aria-label="记录详情" onKeyDown={event => {
+  return <aside className="record-drawer" data-state={state} inert={state === 'closed'} aria-label={t('data.recordDetails')} onKeyDown={event => {
     // React also delivers keys from popovers opened inside the drawer; Escape there closes the popover, not the drawer.
     if (event.key !== 'Escape' || composing(event) || event.defaultPrevented || !event.currentTarget.contains(event.target as Node)) return;
     event.stopPropagation();
     onClose();
   }}>
     <header>
-      <IconButton label="上一条记录" disabled={position.index <= 0} onClick={() => onStep(-1)}><ChevronUp size={16} /></IconButton>
-      <IconButton label="下一条记录" disabled={position.index >= position.total - 1} onClick={() => onStep(1)}><ChevronDown size={16} /></IconButton>
-      <span className="record-position">{position.index + 1} / {position.total}</span>
-      <IconButton label="删除记录" onClick={() => {
+      <IconButton label={t('data.previousRecord')} disabled={position.index <= 0} onClick={() => onStep(-1)}><ChevronUp size={16} /></IconButton>
+      <IconButton label={t('data.nextRecord')} disabled={position.index >= position.total - 1} onClick={() => onStep(1)}><ChevronDown size={16} /></IconButton>
+      <span className="record-position">{formatNumber(position.index + 1)} / {formatNumber(position.total)}</span>
+      <IconButton label={t('data.deleteRecord')} onClick={() => {
         update(current => ({ ...current, records: current.records.filter(item => item.id !== record.id) }));
         onClose();
-        notify?.('已删除 1 条记录', true);
+        notify?.(t('data.deletedRecords', { count: 1 }), true);
       }}>
         <Trash2 size={15} />
       </IconButton>
-      <IconButton label="关闭" onClick={onClose}><X size={16} /></IconButton>
+      <IconButton label={t('common.close')} onClick={onClose}><X size={16} /></IconButton>
     </header>
     <div key={record.id} className="record-body" data-step={stepDir ?? undefined}>
-      <TextField multiline className="record-title" aria-label={primary.name} placeholder="未命名记录"
+      <TextField multiline className="record-title" aria-label={primary.name} placeholder={t('data.untitledRecord')}
         value={cellText(primary, record.values[primary.id])} onCommit={(text, quiet) => commitText(primary, text, quiet)} />
       <dl>{block.fields.slice(1).map(field => <div key={field.id} className="record-field">
         <dt><FieldIcon type={field.type} />{field.name}</dt>
@@ -361,7 +364,7 @@ export function RecordDrawer({ block, record, update, images, state = 'open', st
   </aside>;
 }
 
-const weekdays = ['一', '二', '三', '四', '五', '六', '日'];
+const weekdays = Array.from({ length: 7 }, (_, day) => new Date(2026, 0, 5 + day));
 const isoOf = (date: Date) => date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
 
 /** Month calendar keyed on a date field: drag records between days, add on a day, and park undated ones on the side. */
@@ -377,6 +380,7 @@ export function DataCalendar({ block, view, rows, day, update, updateView, onExp
     return { date: new Date(now.getFullYear(), now.getMonth(), 1), dir: null };
   });
   const month = monthState.date;
+  const monthLabel = formatDate(month, { year: 'numeric', month: 'long' });
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [parked, setParked] = useState(true);
@@ -392,14 +396,14 @@ export function DataCalendar({ block, view, rows, day, update, updateView, onExp
     const dates = block.fields.filter(field => field.type === 'date');
     return <div className="data-empty">
       <CalendarDays size={28} />
-      <p>日历按「日期」字段把记录排到每一天。</p>
+      <p>{t('data.calendarPlacesRecordsOnDaysSpecifiedBy')}</p>
       {dates.length ? <div className="data-empty-actions">{dates.map(field => <button key={field.id} type="button" className="button"
-        onClick={() => updateView(current => ({ ...current, date: field.id }))}>使用「{field.name}」</button>)}</div>
+        onClick={() => updateView(current => ({ ...current, date: field.id }))}>{t('data.useNamedField', { name: field.name })}</button>)}</div>
         : <button type="button" className="button primary" onClick={() => {
           const field: DataField = { id: uid(), name: '日期', type: 'date' };
           update(current => ({ ...current, fields: [...current.fields, field] }));
           updateView(current => ({ ...current, date: field.id }));
-        }}>创建「日期」字段</button>}
+        }}>{t('data.createDateField')}</button>}
     </div>;
   }
   const byDay = new Map<string, DataRecord[]>();
@@ -416,7 +420,7 @@ export function DataCalendar({ block, view, rows, day, update, updateView, onExp
   start.setDate(1 - ((month.getDay() + 6) % 7));
   const days = Array.from({ length: 42 }, (_, i) => { const date = new Date(start); date.setDate(start.getDate() + i); return date; });
   const now = day ?? today();
-  const title = (record: DataRecord) => cellText(block.fields[0], record.values[block.fields[0].id]) || '未命名记录';
+  const title = (record: DataRecord) => cellText(block.fields[0], record.values[block.fields[0].id]) || t('data.untitledRecord');
   const color = (record: DataRecord) => tint ? optionsOf(tint, record.values[tint.id])[0]?.color : undefined;
 
   function move(id: string, date: string | null) {
@@ -437,38 +441,39 @@ export function DataCalendar({ block, view, rows, day, update, updateView, onExp
   return <div className="data-calendar">
     <div className="calendar-main">
       <header className="calendar-head">
-        <strong>{month.getFullYear()} 年 {month.getMonth() + 1} 月</strong>
+        <strong>{monthLabel}</strong>
         <div>
-          <button type="button" className="button" onClick={() => { const now = new Date(); goMonth(new Date(now.getFullYear(), now.getMonth(), 1)); }}>今天</button>
-          <IconButton label="上个月" onClick={() => goMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={16} /></IconButton>
-          <IconButton label="下个月" onClick={() => goMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={16} /></IconButton>
+          <button type="button" className="button" onClick={() => { const now = new Date(); goMonth(new Date(now.getFullYear(), now.getMonth(), 1)); }}>{t('data.today')}</button>
+          <IconButton label={t('data.previousMonth')} onClick={() => goMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}><ChevronLeft size={16} /></IconButton>
+          <IconButton label={t('data.nextMonth')} onClick={() => goMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}><ChevronRight size={16} /></IconButton>
           <button type="button" className={'data-tool' + (parked ? ' active' : '')} aria-pressed={parked} onClick={() => setParked(!parked)}>
-            <Inbox size={15} />未安排{undated.length ? <span className="data-tool-count">{undated.length}</span> : null}
+            <Inbox size={15} />{t('data.unscheduled')}{undated.length ? <span className="data-tool-count">{formatNumber(undated.length)}</span> : null}
           </button>
         </div>
       </header>
-      <div className="calendar-weekdays">{weekdays.map(day => <span key={day}>周{day}</span>)}</div>
+      <div className="calendar-weekdays">{weekdays.map((day, index) => <span key={index}>{formatDate(day, { weekday: 'short' })}</span>)}</div>
       <div key={month.getFullYear() + '-' + month.getMonth()} className="calendar-grid" data-dir={monthState.dir ?? undefined}
-        role="grid" aria-label={month.getFullYear() + ' 年 ' + (month.getMonth() + 1) + ' 月'}>
+        role="grid" aria-label={monthLabel}>
         {days.map(date => {
           const iso = isoOf(date);
           const list = byDay.get(iso) ?? [];
           const outside = date.getMonth() !== month.getMonth();
-          return <div key={iso} role="gridcell" aria-label={iso + (list.length ? '，' + list.length + ' 条记录' : '')}
+          const displayDate = formatDate(date, { month: 'short', day: 'numeric' });
+          return <div key={iso} role="gridcell" aria-label={list.length ? t('data.recordsOnDate', { date: displayDate, count: list.length }) : displayDate}
             className={'calendar-day' + (outside ? ' outside' : '') + (iso === now ? ' today' : '') + (over === iso ? ' drag-over' : '')}
             onDragOver={event => { if (dragging) { event.preventDefault(); setOver(iso); } }}
             onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null); }}
             onDrop={event => { event.preventDefault(); if (dragging) move(dragging, iso); }}
             onDoubleClick={event => { if (event.target === event.currentTarget) add(iso); }}>
             <div className="calendar-day-head">
-              <span className="calendar-date">{date.getDate() === 1 ? date.getMonth() + 1 + '月1日' : date.getDate()}</span>
-              <button type="button" className="calendar-add" aria-label={'在 ' + iso + ' 添加记录'} onClick={() => add(iso)}><Plus size={13} /></button>
+              <span className="calendar-date">{date.getDate() === 1 ? displayDate : formatNumber(date.getDate())}</span>
+              <button type="button" className="calendar-add" aria-label={t('data.addRecordOnDate', { date: displayDate })} onClick={() => add(iso)}><Plus size={13} /></button>
             </div>
             {list.slice(0, 3).map(chip)}
             {list.length > 3 && <Popover.Root>
-              <Popover.Trigger asChild><button type="button" className="calendar-more">还有 {list.length - 3} 条</button></Popover.Trigger>
+              <Popover.Trigger asChild><button type="button" className="calendar-more">{t('data.moreRecords', { count: list.length - 3 })}</button></Popover.Trigger>
               <Popover.Portal><Popover.Content className="popover calendar-popover" sideOffset={4} collisionPadding={12}>
-                <strong>{date.getMonth() + 1} 月 {date.getDate()} 日</strong>
+                <strong>{displayDate}</strong>
                 {list.map(chip)}
               </Popover.Content></Popover.Portal>
             </Popover.Root>}
@@ -477,12 +482,12 @@ export function DataCalendar({ block, view, rows, day, update, updateView, onExp
       </div>
     </div>
     {undatedPresence.mounted && <aside className={'calendar-undated' + (over === 'undated' ? ' drag-over' : '')}
-      data-state={undatedPresence.state} inert={undatedPresence.state === 'closed'} aria-label="未安排日期的记录"
+      data-state={undatedPresence.state} inert={undatedPresence.state === 'closed'} aria-label={t('data.unscheduledRecords')}
       onDragOver={event => { if (dragging) { event.preventDefault(); setOver('undated'); } }}
       onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null); }}
       onDrop={event => { event.preventDefault(); if (dragging) move(dragging, null); }}>
-      <strong>未安排日期 <span>{undated.length}</span></strong>
-      <p>把记录拖到日历上安排日期</p>
+      <strong>{t('data.noDateScheduled')} <span>{formatNumber(undated.length)}</span></strong>
+      <p>{t('data.dragRecordsOntoCalendarScheduleThem')}</p>
       <Paged items={undated} step={80}>{chip}</Paged>
     </aside>}
   </div>;

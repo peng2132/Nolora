@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { mac, modifier } from './desktop';
 
 /** What the window can be asked to do from a shortcut or from the native menu (`menu-action`). */
@@ -44,24 +45,24 @@ export function shortcutCommand(event: KeyboardEvent): ShellCommand | null {
 const keys = (...parts: string[]) => [modifier, ...parts].join(' ');
 
 /** Every shortcut, for the list in Settings. */
-export const shortcutGroups: { name: string; items: [label: string, keys: string][] }[] = [
-  { name: '导航', items: [
-    ['搜索笔记', keys('K')], ['搜索正文', keys('⇧', 'F')], ['新建笔记', keys('N')],
-    ['后退', mac ? '⌘ [' : 'Alt ←'], ['前进', mac ? '⌘ ]' : 'Alt →'],
-    ['显示或隐藏侧栏', keys('\\')], ['打开设置', keys(',')], ['今天的日记', keys('⇧', 'D')],
-    ['在新标签页打开', mac ? '⌘ 点击（侧栏）/ 中键点击' : 'Ctrl 点击（侧栏）/ 中键点击'], ['关闭标签页', keys('W')],
-    ['重新打开关闭的标签页', keys('⇧', 'T')], ['切换到第 1–8 个 / 最后一个标签页', keys('1') + ' … ' + keys('9')],
-    ['在列表中多选', (mac ? '⌘' : 'Ctrl') + ' 点击 / ⇧ 点击'],
+export const shortcutGroups = (): { name: string; items: [label: string, keys: string][] }[] => [
+  { name: t('shortcuts.navigation'), items: [
+    [t('search.notes'), keys('K')], [t('shortcuts.searchNoteText'), keys('⇧', 'F')], [t('note.new'), keys('N')],
+    [t('nav.back'), mac ? '⌘ [' : 'Alt ←'], [t('nav.forward'), mac ? '⌘ ]' : 'Alt →'],
+    [t('shortcuts.showOrHideSidebar'), keys('\\')], [t('shortcuts.openSettings'), keys(',')], [t('shortcuts.openTodayNote'), keys('⇧', 'D')],
+    [t('tab.openInNew'), mac ? t('shortcuts.clickSidebarMiddleClick') : t('shortcuts.ctrlClickSidebarMiddleClick')], [t('tab.close'), keys('W')],
+    [t('tab.reopen'), keys('⇧', 'T')], [t('shortcuts.switchTab18OrLastTab'), keys('1') + ' … ' + keys('9')],
+    [t('shortcuts.selectMultipleNotesInList'), t('shortcuts.clickClick', { value: (mac ? '⌘' : 'Ctrl') })],
   ] },
-  { name: '视图', items: [
-    ['切换 Markdown 源码', keys('E')], ['阅读模式', keys('⇧', 'R')], ['大纲', keys('⇧', 'O')],
-    ['专注模式', mac ? '⌘ .' : 'Ctrl ⇧ .'],
+  { name: t('common.view'), items: [
+    [t('native.toggleSource'), keys('E')], [t('editor.readMode'), keys('⇧', 'R')], [t('editor.outline'), keys('⇧', 'O')],
+    [t('editor.focusMode'), mac ? '⌘ .' : 'Ctrl ⇧ .'],
   ] },
-  { name: '编辑', items: [
-    ['保存笔记', keys('S')], ['撤销', keys('Z')], ['重做', mac ? '⌘ ⇧ Z' : 'Ctrl Y'],
-    ['粗体', keys('B')], ['斜体', keys('I')], ['删除线', keys('⇧', 'X')],
-    ['粘贴为纯文本', keys('⇧', 'V')], ['增加或减少缩进', 'Tab / ⇧ Tab'], ['插入块', '/'],
-    ['链接到笔记', '[['], ['插入标签', '#'],
-    ['在笔记中查找', keys('F')], ['查找下一个 / 上一个', keys('G') + ' / ' + keys('⇧', 'G')],
+  { name: t('common.edit'), items: [
+    [t('shortcuts.saveNote'), keys('S')], [t('common.undo'), keys('Z')], [t('common.redo'), mac ? '⌘ ⇧ Z' : 'Ctrl Y'],
+    [t('editor.bold'), keys('B')], [t('editor.italic'), keys('I')], [t('editor.strike'), keys('⇧', 'X')],
+    [t('shortcuts.pasteAsPlainText'), keys('⇧', 'V')], [t('shortcuts.increaseOrDecreaseIndent'), 'Tab / ⇧ Tab'], [t('editor.insertBlock'), '/'],
+    [t('shortcuts.linkNote'), '[['], [t('shortcuts.insertTag'), '#'],
+    [t('editor.findInNote'), keys('F')], [t('shortcuts.findNextPrevious'), keys('G') + ' / ' + keys('⇧', 'G')],
   ] },
 ];

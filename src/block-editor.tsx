@@ -1,3 +1,5 @@
+import { t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
@@ -41,60 +43,60 @@ function FilterPanel({ block, view, updateView }: { block: DataBlock; view: Data
     ...current, filters: current.filters.map((item, i) => i === index ? { ...item, ...rule } : item),
   }), group);
   return <div className="rule-panel">
-    <p className="rule-title">{view.filters.length ? '设置筛选条件' : '还没有筛选条件'}</p>
+    <p className="rule-title">{view.filters.length ? t('data.setFilters') : t('data.noFiltersYet')}</p>
     {view.filters.map((rule, index) => {
       const field = block.fields.find(item => item.id === rule.field)!;
       return <div key={index} className="rule-row">
-        {index === 0 ? <span className="rule-join">当</span> : index === 1
-          ? <select className="block-control rule-join" aria-label="条件关系" value={view.match}
+        {index === 0 ? <span className="rule-join">{t('data.where')}</span> : index === 1
+          ? <select className="block-control rule-join" aria-label={t('data.matchConditions')} value={view.match}
             onChange={event => updateView(current => ({ ...current, match: event.target.value as 'all' | 'any' }))}>
-            <option value="all">且</option><option value="any">或</option>
-          </select> : <span className="rule-join">{view.match === 'all' ? '且' : '或'}</span>}
-        <FieldSelect label="筛选字段" fields={block.fields} value={rule.field}
+            <option value="all">{t('data.and')}</option><option value="any">{t('data.or')}</option>
+          </select> : <span className="rule-join">{view.match === 'all' ? t('data.and') : t('data.or')}</span>}
+        <FieldSelect label={t('data.filterField')} fields={block.fields} value={rule.field}
           onChange={id => set(index, { field: id, operator: operatorsFor(block.fields.find(item => item.id === id)!.type)[0], value: undefined })} />
-        <select className="block-control" aria-label="条件" value={rule.operator}
+        <select className="block-control" aria-label={t('data.condition')} value={rule.operator}
           onChange={event => set(index, { operator: event.target.value as FilterRule['operator'] })}>
           {operatorsFor(field.type).map(operator => <option key={operator} value={operator}>{filterOperators[operator]}</option>)}
         </select>
         {needsValue(rule.operator) && (hasOptions(field.type)
-          ? <select className="block-control" aria-label="值" value={rule.value ?? ''} onChange={event => set(index, { value: event.target.value })}>
-            <option value="">选择选项</option>
+          ? <select className="block-control" aria-label={t('data.value')} value={rule.value ?? ''} onChange={event => set(index, { value: event.target.value })}>
+            <option value="">{t('data.chooseOption')}</option>
             {field.options?.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
           </select>
-          : <input className="block-control" aria-label="值" type={field.type === 'date' ? 'date' : 'text'} placeholder="输入值"
+          : <input className="block-control" aria-label={t('data.value')} type={field.type === 'date' ? 'date' : 'text'} placeholder={t('data.enterValue')}
             value={rule.value ?? ''} onChange={event => set(index, { value: event.target.value }, 'filter-value:' + index)} />)}
-        <button type="button" className="rule-remove" aria-label="删除条件"
+        <button type="button" className="rule-remove" aria-label={t('data.removeCondition')}
           onClick={() => updateView(current => ({ ...current, filters: current.filters.filter((_, i) => i !== index) }))}><CloseIcon size={14} /></button>
       </div>;
     })}
     <button type="button" className="text-button rule-add" onClick={() => updateView(current => ({
       ...current, filters: [...current.filters, { field: block.fields[0].id, operator: operatorsFor(block.fields[0].type)[0] }],
-    }))}><Plus size={14} />添加条件</button>
+    }))}><Plus size={14} />{t('data.addCondition')}</button>
   </div>;
 }
 
 function SortPanel({ block, view, updateView }: { block: DataBlock; view: DataViewConfig; updateView: ViewUpdate }) {
   return <div className="rule-panel">
-    <p className="rule-title">{view.sorts.length ? '排序规则' : '还没有排序规则'}</p>
+    <p className="rule-title">{view.sorts.length ? t('data.sortRules') : t('data.noSortRulesYet')}</p>
     {view.sorts.map((rule, index) => <div key={index} className="rule-row">
-      <FieldSelect label="排序字段" fields={block.fields} value={rule.field}
+      <FieldSelect label={t('data.sortField')} fields={block.fields} value={rule.field}
         onChange={id => updateView(current => ({ ...current, sorts: current.sorts.map((item, i) => i === index ? { ...item, field: id } : item) }))} />
-      <select className="block-control" aria-label="顺序" value={rule.descending ? 'desc' : 'asc'}
+      <select className="block-control" aria-label={t('data.order')} value={rule.descending ? 'desc' : 'asc'}
         onChange={event => updateView(current => ({ ...current, sorts: current.sorts.map((item, i) => i === index ? { ...item, descending: event.target.value === 'desc' } : item) }))}>
-        <option value="asc">升序 A → Z</option><option value="desc">降序 Z → A</option>
+        <option value="asc">{t('data.ascendingZ')}</option><option value="desc">{t('data.descendingZ')}</option>
       </select>
-      <button type="button" className="rule-remove" aria-label="删除排序"
+      <button type="button" className="rule-remove" aria-label={t('data.removeSort')}
         onClick={() => updateView(current => ({ ...current, sorts: current.sorts.filter((_, i) => i !== index) }))}><CloseIcon size={14} /></button>
     </div>)}
     <button type="button" className="text-button rule-add" onClick={() => updateView(current => ({
       ...current, sorts: [...current.sorts, { field: block.fields.find(field => !current.sorts.some(rule => rule.field === field.id))?.id ?? block.fields[0].id }],
-    }))}><Plus size={14} />添加排序</button>
+    }))}><Plus size={14} />{t('data.addSort')}</button>
   </div>;
 }
 
 function FieldsPanel({ block, view, updateView }: { block: DataBlock; view: DataViewConfig; updateView: ViewUpdate }) {
   return <div className="fields-panel">
-    <p className="rule-title">在此视图中显示的字段</p>
+    <p className="rule-title">{t('data.fieldsVisibleInView')}</p>
     {block.fields.map((field, index) => {
       const hidden = view.hidden.includes(field.id);
       return <button key={field.id} type="button" className="fields-panel-row" disabled={index === 0} aria-pressed={!hidden}
@@ -103,8 +105,8 @@ function FieldsPanel({ block, view, updateView }: { block: DataBlock; view: Data
       </button>;
     })}
     <div className="fields-panel-actions">
-      <button type="button" className="text-button" onClick={() => updateView(current => ({ ...current, hidden: [] }))}>全部显示</button>
-      <button type="button" className="text-button" onClick={() => updateView(current => ({ ...current, hidden: block.fields.slice(1).map(field => field.id) }))}>全部隐藏</button>
+      <button type="button" className="text-button" onClick={() => updateView(current => ({ ...current, hidden: [] }))}>{t('data.showAll')}</button>
+      <button type="button" className="text-button" onClick={() => updateView(current => ({ ...current, hidden: block.fields.slice(1).map(field => field.id) }))}>{t('data.hideAll')}</button>
     </div>
   </div>;
 }
@@ -116,7 +118,7 @@ function ViewTab({ view, active, onSelect, onRename, onCopy, onDelete, removable
   const rename = useRef<HTMLInputElement>(null);
   useCommitOnSave(() => { const name = rename.current?.value.trim(); if (name) onRename(name); });
   const Icon = viewIcons[view.type];
-  if (renaming) return <input ref={rename} className="view-tab-rename" autoFocus defaultValue={view.name} maxLength={30} aria-label="视图名称"
+  if (renaming) return <input ref={rename} className="view-tab-rename" autoFocus defaultValue={view.name} maxLength={30} aria-label={t('data.viewName')}
     onFocus={event => event.target.select()}
     onBlur={event => { if (event.target.value.trim()) onRename(event.target.value.trim()); setRenaming(false); }}
     onKeyDown={event => {
@@ -142,10 +144,10 @@ function ViewTab({ view, active, onSelect, onRename, onCopy, onDelete, removable
         <Icon size={15} />{view.name}
       </button>
     </ContextMenu.Trigger>
-    <ContextMenuContent label="视图菜单">
-      <MenuItem context icon={<RenameIcon size={15} />} onSelect={() => setRenaming(true)}>重命名视图</MenuItem>
-      <MenuItem context icon={<CopyIcon size={15} />} onSelect={onCopy}>复制视图</MenuItem>
-      {removable && <MenuItem context danger icon={<TrashIcon size={15} />} onSelect={onDelete}>删除视图</MenuItem>}
+    <ContextMenuContent label={t('data.viewMenu')}>
+      <MenuItem context icon={<RenameIcon size={15} />} onSelect={() => setRenaming(true)}>{t('data.renameView')}</MenuItem>
+      <MenuItem context icon={<CopyIcon size={15} />} onSelect={onCopy}>{t('data.duplicateView')}</MenuItem>
+      {removable && <MenuItem context danger icon={<TrashIcon size={15} />} onSelect={onDelete}>{t('data.deleteView')}</MenuItem>}
     </ContextMenuContent>
   </ContextMenu.Root>;
 }
@@ -219,11 +221,12 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
   draft: DataBlock;
   setDraft(update: (block: DataBlock) => DataBlock): void;
 }) {
+  const locale = useLocale();
   const { update, undo, redo, version } = useHistory(setDraft);
   // Views read formula results; edits always go through `update` on the stored block.
   // Formulas depend on fields, records and the date: switching tabs or resizing a column does not recompute them.
   const day = useToday();
-  const computed = useMemo(() => materialize(draft).records, [draft.fields, draft.records, day]); // eslint-disable-line react-hooks/exhaustive-deps
+  const computed = useMemo(() => materialize(draft).records, [draft.fields, draft.records, day, locale]); // eslint-disable-line react-hooks/exhaustive-deps
   const shown = useMemo(() => computed === draft.records ? draft : { ...draft, records: computed }, [draft, computed]);
   const images = useMemo(() => ({ loadImage, pickImage }), [loadImage, pickImage]);
   const view = draft.views.find(item => item.id === draft.active) ?? draft.views[0];
@@ -276,7 +279,7 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
     setQuery('');
     if (view.type !== 'grid') openRecord(record.id);
     else setFresh(record.id);
-    if (!passesFilters(shown, view, record)) notify('新记录不符合当前筛选条件，已被隐藏。清除筛选后可以看到它');
+    if (!passesFilters(shown, view, record)) notify(t('data.newRecordHiddenByCurrentFiltersClear'));
   }
 
   const imageFields = draft.fields.filter(field => field.type === 'image');
@@ -296,7 +299,7 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
     event.stopPropagation();
     if (event.shiftKey) redo(); else undo();
   }}>
-    <div className="data-views sliding-indicator-track" role="tablist" aria-label="视图" ref={viewsRef}
+    <div className="data-views sliding-indicator-track" role="tablist" aria-label={t('common.view')} ref={viewsRef}
       data-indicator-ready={viewIndicator.ready || undefined}>
       <span className="sliding-indicator view-tab-underline" aria-hidden="true"
         data-ready={viewIndicator.ready || undefined} data-animated={viewIndicator.animated || undefined}
@@ -314,46 +317,46 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
             const views = current.views.filter(entry => entry.id !== item.id);
             return views.length ? { ...current, views, active: current.active === item.id ? views[0].id : current.active } : current;
           });
-          notify('已删除视图「' + item.name + '」', true);
+          notify(t('data.viewDeleted', { name: item.name }), true);
         }} />)}
       <Menu.Root>
-        <Menu.Trigger asChild><button type="button" className="view-add" aria-label="添加视图"><Plus size={15} /></button></Menu.Trigger>
+        <Menu.Trigger asChild><button type="button" className="view-add" aria-label={t('data.addView')}><Plus size={15} /></button></Menu.Trigger>
         <MenuContent align="start">
-          <MenuItem icon={<Table2 size={15} />} onSelect={() => addView('grid')}>表格视图</MenuItem>
-          <MenuItem icon={<Columns3 size={15} />} onSelect={() => addView('kanban')}>看板视图</MenuItem>
-          <MenuItem icon={<LayoutGrid size={15} />} onSelect={() => addView('gallery')}>画册视图</MenuItem>
-          <MenuItem icon={<CalendarDays size={15} />} onSelect={() => addView('calendar')}>日历视图</MenuItem>
+          <MenuItem icon={<Table2 size={15} />} onSelect={() => addView('grid')}>{t('data.tableView')}</MenuItem>
+          <MenuItem icon={<Columns3 size={15} />} onSelect={() => addView('kanban')}>{t('data.kanbanView')}</MenuItem>
+          <MenuItem icon={<LayoutGrid size={15} />} onSelect={() => addView('gallery')}>{t('data.galleryView')}</MenuItem>
+          <MenuItem icon={<CalendarDays size={15} />} onSelect={() => addView('calendar')}>{t('data.calendarView')}</MenuItem>
         </MenuContent>
       </Menu.Root>
     </div>
     <div className="data-toolbar">
-      <button type="button" className="button primary data-add" onClick={addRecord}><Plus size={15} />添加记录</button>
+      <button type="button" className="button primary data-add" onClick={addRecord}><Plus size={15} />{t('data.addRecord')}</button>
       <span className="data-toolbar-divider" />
-      <ToolButton icon={<EyeOff size={15} />} label="字段" count={view.hidden.length} width={260}>
+      <ToolButton icon={<EyeOff size={15} />} label={t('data.fields')} count={view.hidden.length} width={260}>
         <FieldsPanel block={draft} view={view} updateView={updateView} />
       </ToolButton>
-      <ToolButton icon={<Filter size={15} />} label="筛选" count={view.filters.length} width={520}>
+      <ToolButton icon={<Filter size={15} />} label={t('data.filter')} count={view.filters.length} width={520}>
         <FilterPanel block={draft} view={view} updateView={updateView} />
       </ToolButton>
-      {view.type === 'grid' && <ToolButton icon={<OutlineIcon size={15} />} label={groupField ? '分组：' + groupField.name : '分组'} count={groupField ? 1 : 0} width={280}>
+      {view.type === 'grid' && <ToolButton icon={<OutlineIcon size={15} />} label={groupField ? t('data.groupedBy', { name: groupField.name }) : t('data.group')} count={groupField ? 1 : 0} width={280}>
         <div className="rule-panel">
-          <p className="rule-title">按字段分组</p>
-          <select className="block-control" aria-label="分组字段" value={view.group ?? ''}
+          <p className="rule-title">{t('data.groupByField')}</p>
+          <select className="block-control" aria-label={t('data.groupingField')} value={view.group ?? ''}
             onChange={event => updateView(current => ({ ...current, group: event.target.value || undefined }))}>
-            <option value="">不分组</option>
+            <option value="">{t('data.noGrouping')}</option>
             {draft.fields.filter(field => field.type !== 'image').map(field => <option key={field.id} value={field.id}>{field.name}</option>)}
           </select>
         </div>
       </ToolButton>}
-      <ToolButton icon={<ArrowUpDown size={15} />} label="排序" count={view.sorts.length} width={420}>
+      <ToolButton icon={<ArrowUpDown size={15} />} label={t('nav.sort')} count={view.sorts.length} width={420}>
         <SortPanel block={draft} view={view} updateView={updateView} />
       </ToolButton>
       {view.type === 'kanban' && selectFields.length > 0 && <Menu.Root>
         <Menu.Trigger asChild>
-          <button type="button" className="data-tool data-tool-select" aria-label="看板分组字段">
+          <button type="button" className="data-tool data-tool-select" aria-label={t('data.kanbanGroupingField')}>
             <Columns3 size={15} />
-            <span className="data-tool-label">看板分组</span>
-            <strong className="data-tool-value">{stackField?.name ?? '选择字段'}</strong>
+            <span className="data-tool-label">{t('data.kanbanGroups')}</span>
+            <strong className="data-tool-value">{stackField?.name ?? t('data.chooseField')}</strong>
             <ChevronDown size={13} className="data-tool-chevron" />
           </button>
         </Menu.Trigger>
@@ -364,21 +367,21 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
       </Menu.Root>}
       {view.type === 'calendar' && <Menu.Root>
         <Menu.Trigger asChild>
-          <button type="button" className="data-tool data-tool-select" aria-label="日历日期字段">
+          <button type="button" className="data-tool data-tool-select" aria-label={t('data.calendarDateField')}>
             <CalendarDays size={15} />
-            <span className="data-tool-label">日期字段</span>
-            <strong className="data-tool-value">{dateField?.name ?? '选择字段'}</strong>
+            <span className="data-tool-label">{t('data.dateField')}</span>
+            <strong className="data-tool-value">{dateField?.name ?? t('data.chooseField')}</strong>
             <ChevronDown size={13} className="data-tool-chevron" />
           </button>
         </Menu.Trigger>
         <MenuContent align="start">
           {dateFields.length ? dateFields.map(field => <MenuItem key={field.id} selected={view.date === field.id}
             onSelect={() => updateView(current => ({ ...current, date: field.id }))}>{field.name}</MenuItem>)
-            : <MenuItem disabled>暂无日期字段</MenuItem>}
+            : <MenuItem disabled>{t('data.noDateFields')}</MenuItem>}
         </MenuContent>
       </Menu.Root>}
       {view.type === 'grid' && <Menu.Root>
-        <Menu.Trigger asChild><button type="button" className="data-tool"><Rows3 size={15} />行高</button></Menu.Trigger>
+        <Menu.Trigger asChild><button type="button" className="data-tool"><Rows3 size={15} />{t('data.rowHeight')}</button></Menu.Trigger>
         <MenuContent align="start">
           {(Object.entries(rowHeights) as [RowHeight, string][]).map(([value, label]) => <MenuItem key={value}
             selected={(view.rowHeight ?? 'medium') === value} onSelect={() => updateView(current => ({ ...current, rowHeight: value }))}>{label}</MenuItem>)}
@@ -386,29 +389,29 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
       </Menu.Root>}
       {(view.type === 'kanban' || view.type === 'gallery') && <Menu.Root>
         <Menu.Trigger asChild>
-          <button type="button" className="data-tool data-tool-select" aria-label="封面字段">
+          <button type="button" className="data-tool data-tool-select" aria-label={t('data.coverField')}>
             <ImageIcon size={15} />
-            <span className="data-tool-label">封面</span>
-            <strong className="data-tool-value">{coverField?.name ?? '无封面'}</strong>
+            <span className="data-tool-label">{t('data.cover')}</span>
+            <strong className="data-tool-value">{coverField?.name ?? t('data.noCoverLabel')}</strong>
             <ChevronDown size={13} className="data-tool-chevron" />
           </button>
         </Menu.Trigger>
         <MenuContent align="start">
-          <MenuItem selected={!view.cover} onSelect={() => updateView(current => ({ ...current, cover: undefined }))}>无封面</MenuItem>
+          <MenuItem selected={!view.cover} onSelect={() => updateView(current => ({ ...current, cover: undefined }))}>{t('data.noCoverLabel')}</MenuItem>
           {imageFields.map(field => <MenuItem key={field.id} selected={view.cover === field.id}
             onSelect={() => updateView(current => ({ ...current, cover: field.id }))}>{field.name}</MenuItem>)}
           {!imageFields.length && <MenuItem onSelect={() => {
             const field: DataField = { id: uid(), name: '封面', type: 'image' };
             update(current => ({ ...current, fields: [...current.fields, field] }));
             updateView(current => ({ ...current, cover: field.id }));
-          }}>新建图片字段</MenuItem>}
+          }}>{t('data.newImageField')}</MenuItem>}
         </MenuContent>
       </Menu.Root>}
       <label className="data-search">
         <SearchIcon size={14} />
-        <input aria-label="搜索记录" placeholder="搜索" value={query} onChange={event => setQuery(event.target.value)}
+        <input aria-label={t('data.searchRecords')} placeholder={t('data.search')} value={query} onChange={event => setQuery(event.target.value)}
           onKeyDown={event => { if (event.key === 'Escape' && !composing(event)) setQuery(''); }} />
-        {query && <button type="button" aria-label="清除搜索" onClick={() => setQuery('')}><CloseIcon size={13} /></button>}
+        {query && <button type="button" aria-label={t('data.clearSearch')} onClick={() => setQuery('')}><CloseIcon size={13} /></button>}
       </label>
     </div>
     <div className={'data-stage' + (record ? ' with-drawer' : '')}>
@@ -421,11 +424,11 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
           {view.type === 'calendar' && <DataCalendar block={shown} view={view} rows={rows} day={day} update={update} updateView={updateView} onExpand={openRecord} />}
         </div>
         {!rows.length && view.type === 'grid' && (query || view.filters.length > 0) && draft.records.length > 0 &&
-          <p className="data-no-match">没有符合条件的记录</p>}
+          <p className="data-no-match">{t('data.noMatchingRecords')}</p>}
         {notice && <div className="data-notice" role="status">
           <span>{notice.text}</span>
-          {notice.step === version.current && <button type="button" className="data-notice-undo" onClick={() => { undo(); setNotice(null); }}>撤销</button>}
-          <button type="button" className="data-notice-close" aria-label="关闭提示" onClick={() => setNotice(null)}><CloseIcon size={13} /></button>
+          {notice.step === version.current && <button type="button" className="data-notice-undo" onClick={() => { undo(); setNotice(null); }}>{t('common.undo')}</button>}
+          <button type="button" className="data-notice-close" aria-label={t('app.dismissNotification')} onClick={() => setNotice(null)}><CloseIcon size={13} /></button>
         </div>}
       </div>
       {drawerPresence.mounted && lastRecord.current && <RecordDrawer

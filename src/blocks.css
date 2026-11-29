@@ -96,6 +96,11 @@
   transition: border-color var(--dur-fast) var(--ease-standard), box-shadow var(--dur-fast) var(--ease-standard);
 }
 .editor-mount .cm-content > .note-block { margin-inline: 2px; }
+.cm-board-slot { margin: 8px 2px; }
+.note-block.cm-board-preview {
+  position: absolute; top: anchor(top); left: anchor(left); width: anchor-size(width);
+  margin: 0; white-space: pre-wrap; overflow-wrap: anywhere;
+}
 .note-block-heading {
   display: flex; align-items: center; gap: 8px; padding: 8px 11px; min-height: 43px;
   border-bottom: 1px solid var(--line); background: var(--panel);

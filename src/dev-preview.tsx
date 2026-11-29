@@ -394,7 +394,7 @@ export default function DevPreview() {
             return true;
           }}
           save={async () => {}}
-          status="已保存"
+          status="editor.saved"
           onSession={() => {}}
           onReturn={() => openPreview(null)}
           loadImage={async () => ''}

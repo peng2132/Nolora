@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { createDataBlock, readDataBlock, stripFormulas, viewTypes, type DataBlock, type ViewType } from './data-model';
 import { graphShape, isGraphShape, type GraphShape } from './graph-shapes';
 
@@ -8,10 +9,10 @@ const fence = '\x60\x60\x60';
 /** Large enough for a table with tens of thousands of records; graphs stay far below it. */
 export const maxBlockSource = 8 * 1024 * 1024;
 
-export const graphNames = { board: '画板', mind: '思维导图', flow: '流程图' } as const;
+export const graphNames = { get board() { return t('block.board'); }, get mind() { return t('block.mindMap'); }, get flow() { return t('block.flowchart'); } } as const;
 export const dataViews = viewTypes;
 const otherShapes = {
-  note: '便签', image: '图片', text: '文字', ink: '笔迹',
+  get note() { return t('graph.stickyNote'); }, get image() { return t('common.image'); }, get text() { return t('graph.textLabel'); }, get ink() { return t('graph.ink'); },
 } as const;
 
 export type GraphKind = keyof typeof graphNames;
@@ -65,7 +66,7 @@ export type GraphBlock = { version: 1; kind: GraphKind; nodes: GraphNode[]; edge
 export type NoteBlock = GraphBlock | DataBlock;
 
 export function blockName(block: NoteBlock) {
-  return block.kind === 'data' ? '多维表格' : graphNames[block.kind];
+  return block.kind === 'data' ? t('block.multiViewTable') : graphNames[block.kind];
 }
 
 export function createBlock(kind: GraphKind | DataView): NoteBlock {

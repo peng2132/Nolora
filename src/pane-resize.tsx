@@ -1,68 +1,114 @@
-import { useRef, type CSSProperties, type KeyboardEvent, type PointerEvent } from 'react';
+import { t } from './i18n';
+import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { useStored } from './persisted';
 
-export type Pane = 'sidebar' | 'list';
+export type Pane = 'sidebar' | 'list' | 'note';
 const panes = {
-  sidebar: { key: 'nolora.sidebar-width', label: '调整目录栏宽度', min: 184, max: 420 },
-  list: { key: 'nolora.list-width', label: '调整笔记列表宽度', min: 200, max: 480 },
+  sidebar: { key: 'nolora.sidebar-width', variable: '--sidebar-width', get label() { return t('nav.resizeSidebar'); }, min: 184, max: 420, initial: 232 },
+  list: { key: 'nolora.list-width', variable: '--list-width', get label() { return t('nav.resizeNoteList'); }, min: 200, max: 480, initial: 244 },
+  note: { key: 'nolora.note-panel-width', variable: '--note-panel-width', get label() { return t('nav.resizeRightPanel'); }, min: 176, max: 420, initial: 216 },
 } as const;
-const initial = 224;
 const isWidth = (value: unknown): value is number => typeof value === 'number' && value >= 120 && value <= 800;
+const optionalWidth = (value: unknown): value is number | null => value === null || isWidth(value);
 
-/**
- * The widths of the folder sidebar and the note list, which share one column of the window. Returns
- * the style for `.app-shell` that sizes that column for the pane on show, and the separator that drags its edge.
- * `pane` is null when neither is laid out as a column (focus mode, the graph without a sidebar).
- */
-export function usePaneWidths(pane: Pane | null) {
-  const [sidebar, setSidebar] = useStored<number>(panes.sidebar.key, initial, isWidth);
-  const [list, setList] = useStored<number>(panes.list.key, initial, isWidth);
-  const drag = useRef<{ x: number; width: number; last: number } | null>(null);
-  if (!pane) return { style: undefined, separator: null };
-
-  const { label, min } = panes[pane];
+function Separator({ pane, width, commit, reset }: {
+  pane: Pane; width: number; commit: (width: number) => void; reset?: () => void;
+}) {
+  const { label, variable, initial, min } = panes[pane];
+  const right = pane === 'note';
+  const drag = useRef<{ x: number; width: number; last: number; max: number; layout: HTMLElement | null } | null>(null);
   // Never more than half the window, so the note itself always keeps room.
-  const max = Math.max(min, Math.min(panes[pane].max, Math.round(window.innerWidth / 2)));
-  const clamp = (value: number) => Math.round(Math.min(max, Math.max(min, value)));
-  const width = clamp(pane === 'sidebar' ? sidebar : list);
-  const commit = pane === 'sidebar' ? setSidebar : setList;
+  const limit = (available: number) => Math.max(min, Math.min(panes[pane].max,
+    right ? Math.floor(available / 2) : Math.round(available / 2)));
+  const max = limit(window.innerWidth);
+  const clamp = (value: number, upper: number) => Math.round(Math.min(upper, Math.max(min, value)));
+
+  function sizes(element: HTMLElement) {
+    const layout = element.parentElement;
+    const panel = right && layout?.querySelector<HTMLElement>(':scope > .note-side-panel');
+    if (!layout || !panel) return { width, max };
+    const style = getComputedStyle(layout);
+    const available = layout.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+    return { width: panel.offsetWidth, max: limit(available) };
+  }
+
+  useEffect(() => () => {
+    if (right) drag.current?.layout?.style.removeProperty('--note-panel-drag-width');
+  }, [right]);
 
   function move(event: PointerEvent<HTMLDivElement>) {
     if (!drag.current) return;
-    drag.current.last = clamp(drag.current.width + event.clientX - drag.current.x);
-    // Written straight to the shell while dragging: rendering the whole window per pixel would lag behind the pointer.
-    event.currentTarget.closest<HTMLElement>('.app-shell')?.style.setProperty('--sidebar-width', drag.current.last + 'px');
+    const delta = (event.clientX - drag.current.x) * (right ? -1 : 1);
+    drag.current.last = clamp(drag.current.width + delta, drag.current.max);
+    // Update the layout directly while dragging to keep the divider with the pointer.
+    const owner = drag.current.layout;
+    owner?.style.setProperty(right ? '--note-panel-drag-width' : variable, drag.current.last + 'px');
+    event.currentTarget.setAttribute('aria-valuenow', String(drag.current.last));
   }
 
   function finish(event: PointerEvent<HTMLDivElement>) {
     if (!drag.current) return;
-    commit(drag.current.last);
+    if (drag.current.last !== drag.current.width) commit(drag.current.last);
+    if (right) drag.current.layout?.style.removeProperty('--note-panel-drag-width');
     drag.current = null;
     event.currentTarget.removeAttribute('data-dragging');
   }
 
   function keydown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing || event.keyCode === 229 || event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      restore();
+      return;
+    }
+    const size = sizes(event.currentTarget);
     const step = event.shiftKey ? 48 : 12;
-    const next = event.key === 'ArrowLeft' ? width - step : event.key === 'ArrowRight' ? width + step
-      : event.key === 'Home' ? min : event.key === 'End' ? max : event.key === 'Enter' ? initial : null;
+    const offset = right ? -step : step;
+    const next = event.key === 'ArrowLeft' ? size.width - offset : event.key === 'ArrowRight' ? size.width + offset
+      : event.key === 'Home' ? min : event.key === 'End' ? size.max : null;
     if (next === null) return;
     event.preventDefault();
-    commit(clamp(next));
+    commit(clamp(next, size.max));
   }
 
+  function restore() {
+    if (reset) reset();
+    else commit(initial);
+  }
+
+  return <div className={'pane-resizer pane-resizer-' + pane} role="separator" tabIndex={0} aria-orientation="vertical" aria-label={label}
+    aria-valuemin={min} aria-valuemax={max} aria-valuenow={width} title={t('nav.dragResizeDoubleClickReset')}
+    onPointerDown={event => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      event.currentTarget.setAttribute('data-dragging', 'true');
+      const size = sizes(event.currentTarget);
+      const layout = right ? event.currentTarget.parentElement : event.currentTarget.closest<HTMLElement>('.app-shell');
+      drag.current = { x: event.clientX, ...size, last: size.width, layout };
+      event.currentTarget.setAttribute('aria-valuemax', String(size.max));
+      event.currentTarget.setAttribute('aria-valuenow', String(size.width));
+    }}
+    onPointerMove={move} onPointerUp={finish} onPointerCancel={finish} onLostPointerCapture={finish}
+    onDoubleClick={restore} onKeyDown={keydown} />;
+}
+
+/**
+ * The saved widths are shared by the layouts that show each pane.
+ */
+export function usePaneWidths(shown: { sidebar: boolean; list: boolean; note: boolean }) {
+  const [sidebar, setSidebar] = useStored<number>(panes.sidebar.key, panes.sidebar.initial, isWidth);
+  const [list, setList] = useStored<number>(panes.list.key, panes.list.initial, isWidth);
+  const [note, setNote] = useStored<number | null>(panes.note.key, null, optionalWidth);
+  const fit = (pane: Pane, value: number) => Math.round(Math.min(panes[pane].max, Math.max(panes[pane].min, value)));
+  const noteWidth = fit('note', note ?? panes.note.initial);
+  const separators: ReactNode[] = [];
+  if (shown.sidebar) separators.push(<Separator key="sidebar" pane="sidebar" width={fit('sidebar', sidebar)} commit={setSidebar} />);
+  if (shown.list) separators.push(<Separator key="list" pane="list" width={fit('list', list)} commit={setList} />);
   return {
-    style: { '--sidebar-width': width + 'px' } as CSSProperties,
-    separator: <div className="pane-resizer" role="separator" tabIndex={0} aria-orientation="vertical" aria-label={label}
-      aria-valuemin={min} aria-valuemax={max} aria-valuenow={width} title="拖动调整宽度，双击恢复默认"
-      onPointerDown={event => {
-        if (event.button !== 0) return;
-        event.preventDefault();
-        event.currentTarget.setPointerCapture(event.pointerId);
-        event.currentTarget.setAttribute('data-dragging', 'true');
-        drag.current = { x: event.clientX, width, last: width };
-      }}
-      onPointerMove={move} onPointerUp={finish} onPointerCancel={finish}
-      onDoubleClick={() => commit(initial)} onKeyDown={keydown} />,
+    style: { '--sidebar-width': fit('sidebar', sidebar) + 'px', '--list-width': fit('list', list) + 'px',
+      '--note-panel-width': noteWidth + 'px', '--note-panel-min': panes.note.min + 'px' } as CSSProperties,
+    separator: separators,
+    noteSeparator: shown.note && <Separator pane="note" width={noteWidth} commit={setNote} reset={() => setNote(null)} />,
   };
 }

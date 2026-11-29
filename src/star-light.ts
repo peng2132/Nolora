@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { RelationPlot } from './relation-model';
 import { goldenStar, starColors, tilt, type StarEdge, type StarMap, type StarSystem } from './star-map';
 
@@ -482,7 +483,7 @@ export function starLight(
     const inCount = plot.incoming[node];
     const outCount = outgoing[node];
     const nodeTags = noteTags?.()?.get(item.path);
-    const linkSummary = inCount || outCount ? `入链 ${inCount} · 出链 ${outCount}` : '暂无链接 · 孤立笔记';
+    const linkSummary = inCount || outCount ? t('relations.incomingOutgoing', { value: inCount, detail: outCount }) : t('relations.noIncomingOrOutgoingLinks');
     const metaText = nodeTags?.length ? `${linkSummary} · ${nodeTags.slice(0, 2).map(tag => '#' + tag).join(' ')}` : linkSummary;
 
     ctx.textBaseline = 'middle';

@@ -1,8 +1,9 @@
+import { t } from './i18n';
 import { desktop } from './desktop';
 import { LruCache } from './lru';
 
 export const CODE_LANGUAGES: ReadonlyArray<{ id: string; label: string }> = [
-  { id: 'plaintext', label: '纯文本' },
+  { id: 'plaintext', get label() { return t('code.plainText'); } },
   { id: 'typescript', label: 'TypeScript' },
   { id: 'javascript', label: 'JavaScript' },
   { id: 'python', label: 'Python' },
@@ -31,10 +32,10 @@ export const CODE_LANGUAGES: ReadonlyArray<{ id: string; label: string }> = [
 export type CodeTheme = 'auto' | 'github-light' | 'one-dark' | 'solarized';
 
 export const CODE_THEMES: ReadonlyArray<{ id: CodeTheme; label: string }> = [
-  { id: 'auto', label: '跟随外观' },
-  { id: 'github-light', label: '浅色 GitHub' },
-  { id: 'one-dark', label: '深色 One Dark' },
-  { id: 'solarized', label: '暖纸 Solarized' },
+  { id: 'auto', get label() { return t('code.followAppTheme'); } },
+  { id: 'github-light', get label() { return t('code.githubLight'); } },
+  { id: 'one-dark', get label() { return t('code.oneDark'); } },
+  { id: 'solarized', get label() { return t('code.solarizedLight'); } },
 ];
 
 const THEME_STORAGE_KEY = 'nolora.code-theme';
@@ -97,7 +98,7 @@ export function normalizeCodeLang(raw: string): string {
 
 export function codeLangLabel(lang: string): string {
   const norm = normalizeCodeLang(lang);
-  return CODE_LANGUAGES.find(item => item.id === norm)?.label ?? '纯文本';
+  return CODE_LANGUAGES.find(item => item.id === norm)?.label ?? t('code.plainText');
 }
 
 const svgNs = 'http://www.w3.org/2000/svg';
@@ -137,7 +138,7 @@ export function createCodeToolbarControls(options: {
   if (options.editable && options.onChangeLang) {
     const langSelect = document.createElement('select');
     langSelect.className = 'code-card-select';
-    langSelect.setAttribute('aria-label', '选择编程语言');
+    langSelect.setAttribute('aria-label', t('code.chooseProgrammingLanguage'));
     for (const item of CODE_LANGUAGES) {
       const opt = document.createElement('option');
       opt.value = item.id;
@@ -158,7 +159,7 @@ export function createCodeToolbarControls(options: {
 
   const themeSelect = document.createElement('select');
   themeSelect.className = 'code-card-select code-theme-select';
-  themeSelect.setAttribute('aria-label', '代码块主题');
+  themeSelect.setAttribute('aria-label', t('code.codeBlockTheme'));
   const currentTheme = getCodeTheme();
   for (const item of CODE_THEMES) {
     const opt = document.createElement('option');
@@ -178,10 +179,10 @@ export function createCodeToolbarControls(options: {
     wrapBtn.type = 'button';
     wrapBtn.className = 'code-card-btn';
     wrapBtn.setAttribute('aria-pressed', String(wrapped));
-    wrapBtn.title = '切换自动换行';
+    wrapBtn.title = t('code.toggleLineWrapping');
     wrapBtn.append(
       iconSvg([['path', { d: 'M3 6h18' }], ['path', { d: 'M3 12h15a3 3 0 1 1 0 6h-4' }], ['path', { d: 'm16 16-2 2 2 2' }], ['path', { d: 'M3 18h7' }]]),
-      document.createTextNode('换行'),
+      document.createTextNode(t('code.wrapLines')),
     );
     wrapBtn.addEventListener('mousedown', e => e.stopPropagation());
     wrapBtn.addEventListener('click', e => {
@@ -196,13 +197,13 @@ export function createCodeToolbarControls(options: {
   const copyBtn = document.createElement('button');
   copyBtn.type = 'button';
   copyBtn.className = 'code-card-btn';
-  copyBtn.setAttribute('aria-label', '复制代码');
+  copyBtn.setAttribute('aria-label', t('code.copyCode'));
   const setCopyContent = (copied: boolean) => {
     copyBtn.replaceChildren(
       iconSvg(copied
         ? [['path', { d: 'M20 6 9 17l-5-5' }]]
         : [['rect', { width: '14', height: '14', x: '8', y: '8', rx: '2', ry: '2' }], ['path', { d: 'M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2' }]]),
-      document.createTextNode(copied ? '已复制' : '复制'),
+      document.createTextNode(copied ? t('code.copied') : t('code.copy')),
     );
     copyBtn.classList.toggle('is-copied', copied);
   };
@@ -258,11 +259,6 @@ export function renderCodeCard(options: {
   const header = document.createElement('div');
   header.className = 'code-card-header';
 
-  const dots = document.createElement('span');
-  dots.className = 'code-card-dots';
-  dots.setAttribute('aria-hidden', 'true');
-  dots.innerHTML = '<i></i><i></i><i></i>';
-
   const lines = options.code.split('\n');
   // Three elements a line plus a token span for every word is what makes a very long block slow to
   // build, and the editor rebuilds a widget whenever it scrolls back into view.
@@ -276,15 +272,15 @@ export function renderCodeCard(options: {
     onCopy: () => options.code,
     // One number column cannot follow lines that wrap.
     onToggleWrap: plain ? undefined : wrapped => card.classList.toggle('is-wrapped', wrapped),
-    extraAction: options.onEdit ? { label: '编辑', onClick: options.onEdit } : undefined,
+    extraAction: options.onEdit ? { label: t('common.edit'), onClick: options.onEdit } : undefined,
   });
 
-  header.append(dots, bar);
+  header.append(bar);
 
   const body = document.createElement('div');
   body.className = 'code-card-body';
   if (options.onEdit) {
-    body.title = '点击编辑代码';
+    body.title = t('code.clickEditCode');
     body.addEventListener('mousedown', e => e.preventDefault());
     body.addEventListener('click', () => options.onEdit?.());
   }
@@ -322,7 +318,7 @@ export function renderCodeCard(options: {
   if (plain && lang !== 'plaintext') {
     const note = document.createElement('div');
     note.className = 'code-card-note';
-    note.textContent = `代码较长（${lines.length} 行），已按纯文本显示，未做语法高亮`;
+    note.textContent = t('code.codeBlockLongLinesSyntaxHighlightingDisabled', { count: lines.length });
     card.append(note);
   }
 

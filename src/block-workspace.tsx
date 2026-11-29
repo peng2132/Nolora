@@ -1,12 +1,14 @@
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowLeft, CalendarDays, Check, CircleAlert, Columns3, Image, LayoutGrid, LoaderCircle, Network, Presentation, Workflow } from 'lucide-react';
 import { mac, native } from './desktop';
+import { deferredView } from './deferred-view';
+import { t, type MessageKey } from './i18n';
 import { prefersReducedMotion } from './motion';
 import { blockName, type DataBlock, type GraphBlock, type NoteBlock } from './note-blocks';
 import { Dialog } from './ui';
 
-const GraphEditor = lazy(() => import('./graph-workspace').then(module => ({ default: module.GraphEditor })));
-const DataEditor = lazy(() => import('./block-editor').then(module => ({ default: module.DataEditor })));
+const GraphEditor = deferredView(() => import('./graph-workspace').then(module => module.GraphEditor));
+const DataEditor = deferredView(() => import('./block-editor').then(module => module.DataEditor));
 const glyphs = { board: Presentation, mind: Network, flow: Workflow, grid: LayoutGrid, gallery: Image, kanban: Columns3, calendar: CalendarDays };
 
 export type BlockImages = {
@@ -35,7 +37,7 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
   block: NoteBlock;
   write(block: NoteBlock): boolean;
   save(): Promise<void>;
-  status: string;
+  status: MessageKey | '';
   saveIssue?: string;
   onSession(finish: (() => boolean) | null): void;
   onReturn(): void;
@@ -64,7 +66,7 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
       return true;
     }
     if (!actions.current.write(next)) {
-      setWriteIssue('无法更新笔记中的块');
+      setWriteIssue(t('block.couldNotUpdateBlockInNote'));
       return false;
     }
     lastWritten.current = next;
@@ -148,16 +150,17 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
     };
   }, [onSession, returnToNote]);
 
-  const saving = draft !== written || status === '待保存' || status === '正在保存';
-  const failed = !!writeIssue || status === '需要处理';
+  const saving = draft !== written || status === 'editor.unsaved' || status === 'editor.saving';
+  const failed = !!writeIssue || status === 'editor.needsAttention';
   const name = blockName(draft);
   const canvasWorkspace = block.kind !== 'data';
   const Glyph = glyphs[draft.kind === 'data' ? (draft.views.find(view => view.id === draft.active) ?? draft.views[0]).type : draft.kind];
-  const saveState = failed ? '保存失败' : saving ? '正在保存' : status || '已保存';
+  const saveState = failed ? 'editor.saveFailed' : saving ? 'editor.saving' : status || 'editor.saved';
+  const editorFallback = <div className="block-workspace-loading" role="status" aria-label={t('common.opening')}><LoaderCircle size={21} className="spin" /></div>;
   const saveBadge = <span className={'block-save-state' + (failed ? ' failed' : '')} role="status" title={writeIssue ?? saveIssue}>
     {failed ? <CircleAlert size={14} /> : saving ? <LoaderCircle size={14} className="spin" />
-      : saveState === '已保存' ? <Check size={15} className="save-check" /> : null}
-    {saveState}
+      : saveState === 'editor.saved' ? <Check size={15} className="save-check" /> : null}
+    {t(saveState)}
   </span>;
 
   return <Dialog.Root open>
@@ -189,24 +192,23 @@ export function BlockWorkspace({ block, write, save, status, saveIssue, onSessio
           </div>
         </> : <header className="block-workspace-header" data-tauri-drag-region="deep">
           <button type="button" className="block-return" onClick={returnAndSave}>
-            <ArrowLeft size={16} />返回文档
+            <ArrowLeft size={16} />{t('block.backNote')}
           </button>
           <Dialog.Title className="block-workspace-title">
             <Glyph size={17} aria-hidden="true" />{name}
           </Dialog.Title>
           {saveBadge}
         </header>}
-        {stuck && <div className="block-stuck" role="alertdialog" aria-label="无法写回笔记">
+        {stuck && <div className="block-stuck" role="alertdialog" aria-label={t('block.couldNotWriteChangesNote')}>
           <CircleAlert size={16} />
-          <p>这次修改无法写回笔记，可能是内容超过了大小上限，或笔记正文刚被改动。此前的修改已经保存。</p>
-          <button type="button" className="button" onClick={() => setStuck(false)}>继续编辑</button>
-          <button type="button" className="button destructive" onClick={discard}>放弃这次修改并返回</button>
+          <p>{t('block.theseChangesCouldNotBeWrittenNote')}</p>
+          <button type="button" className="button" onClick={() => setStuck(false)}>{t('editor.continueEditing')}</button>
+          <button type="button" className="button destructive" onClick={discard}>{t('block.discardTheseChangesAndGoBack')}</button>
         </div>}
-        <Suspense fallback={<div className="block-workspace-loading" role="status" aria-label="正在打开"><LoaderCircle size={21} className="spin" /></div>}>
-          {block.kind === 'data' && draft.kind === 'data'
-            ? <DataEditor draft={draft} setDraft={changeData} loadImage={loadImage} pickImage={pickImage} />
-            : <GraphEditor initial={block as GraphBlock} onChange={change} onExit={returnAndSave} loadImage={loadImage} pickImage={pickImage} saveImage={saveImage} />}
-        </Suspense>
+        {block.kind === 'data' && draft.kind === 'data'
+          ? <DataEditor fallback={editorFallback} draft={draft} setDraft={changeData} loadImage={loadImage} pickImage={pickImage} />
+          : <GraphEditor fallback={editorFallback} initial={block as GraphBlock} onChange={change} onExit={returnAndSave}
+            loadImage={loadImage} pickImage={pickImage} saveImage={saveImage} />}
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;

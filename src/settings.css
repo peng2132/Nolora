@@ -10,6 +10,7 @@
 .settings-modal .modal-header { margin: 0; padding: 11px 14px 11px 18px; border-bottom: var(--hairline) solid var(--line); }
 .settings-modal .modal-header h2 { font-size: 15px; font-weight: 600; letter-spacing: normal; }
 .settings-layout { display: grid; grid-template-columns: min(148px, 28%) minmax(0, 1fr); min-height: 360px; }
+.settings-layout:is(:lang(de), :lang(ja)) { grid-template-columns: min(168px, 30%) minmax(0, 1fr); }
 .settings-nav {
   padding: 10px 8px; background: color-mix(in srgb, var(--sidebar) 75%, transparent);
   border-inline-end: var(--hairline) solid var(--line);
@@ -21,7 +22,9 @@
   transition: background-color var(--dur-micro) var(--ease-standard), color var(--dur-micro) var(--ease-standard);
 }
 .settings-nav button + button { margin-top: 2px; }
-.settings-nav button > svg { color: var(--sidebar-muted); transition: color var(--dur-micro) var(--ease-standard); }
+.settings-nav button > svg { flex: none; color: var(--sidebar-muted); transition: color var(--dur-micro) var(--ease-standard); }
+.settings-nav button > span { min-width: 0; overflow-wrap: anywhere; }
+.settings-nav:lang(de) button > span { hyphens: auto; }
 .settings-nav button:is(:hover, :focus-visible) { background: var(--sidebar-hover); }
 .settings-nav button:is(:hover, :focus-visible) > svg { color: var(--sidebar-ink); }
 .settings-nav button[aria-pressed="true"] { background: var(--sidebar-active); color: var(--sidebar-highlight); font-weight: 500; }
@@ -46,6 +49,7 @@
 .mac-row-toggle { cursor: pointer; }
 .mac-row-label { display: grid; gap: 1px; min-width: 0; font-weight: 400; color: var(--ink); }
 .mac-row-label small { font-size: 11px; color: var(--ink-muted); font-weight: 400; }
+.settings-modal:lang(ja) { line-break: strict; }
 .mac-row-input {
   width: 170px; max-width: 52%; min-width: 0; height: 26px; padding: 0 8px;
   border: var(--hairline) solid var(--line-strong); border-radius: 6px;
@@ -162,6 +166,8 @@ label.settings-toggle {
 .settings-stat-card strong { font-size: 15px; font-weight: 650; font-variant-numeric: tabular-nums; color: var(--ink); }
 .settings-backup-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .settings-backup-actions .button { min-height: 34px; font-size: 13px; gap: 6px; }
+.settings-backup-actions .button, .dialog-actions .button { max-width: 100%; white-space: normal; }
+.settings-backup-actions .button > svg { flex: none; }
 .settings-storage-status { margin: 0; font-size: 12px; color: var(--accent-strong); word-break: break-all; }
 .settings-note-tip { margin: 0; font-size: 12px; line-height: 1.55; color: var(--ink-muted); }
 .settings-note-tip code { padding: 1px 4px; border-radius: 4px; background: var(--list); font: 11.5px var(--mono); color: var(--ink-secondary); }

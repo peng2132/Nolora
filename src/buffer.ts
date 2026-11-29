@@ -27,7 +27,7 @@ const informational = (issue: Problem | null) => issue?.code === 'format';
 const saveDelay = 2000;
 
 function capture(buffer: Buffer): Snapshot {
-  if (buffer.view?.composing) throw { code: 'composition', message: '请先确认正在输入的文字' };
+  if (buffer.view?.composing) throw { code: 'composition', messageKey: 'error.finishComposition' } satisfies Problem;
   const { path, draftId, baseRevision, format, text } = buffer.document;
   return { path, draftId, baseRevision, format, editSeq: buffer.seq, text: buffer.view?.state.doc.toString() ?? text };
 }
@@ -208,11 +208,11 @@ export function useNoteBuffer() {
     const revision = await desktop.revision(buffer.session, buffer.document.path);
     if (!canReload() || active.current !== buffer || buffer.saving || revision === buffer.document.baseRevision) return false;
     if (buffer.seq !== buffer.saved || buffer.view?.composing) {
-      setBufferIssue(buffer, { code: 'conflict', message: '磁盘笔记已改变，本地编辑已保留' });
+      setBufferIssue(buffer, { code: 'conflict', messageKey: 'error.externalEdit' });
       return false;
     }
     if (!revision) {
-      setBufferIssue(buffer, { code: 'missing', message: '笔记已在外部移动或删除' });
+      setBufferIssue(buffer, { code: 'missing', messageKey: 'error.externalRemoval' });
       return false;
     }
     const document = await desktop.read(buffer.session, buffer.document.path);

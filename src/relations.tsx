@@ -1,3 +1,4 @@
+import { formatMessage, t } from './i18n';
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { ArrowUpRight, LocateFixed, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { desktop, modifier } from './desktop';
@@ -199,28 +200,28 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
     setLocate(null);
   }
 
-  const searchLabel = space ? '搜索笔记或标签' : '在图谱中查找笔记';
+  const searchLabel = space ? t('relations.searchNotesOrTags') : t('relations.findNotesInGraph');
   return <section className={'relations-workspace' + (space ? ' relation-space' : '')}
-    aria-label="关系图谱" data-view={space ? 'stars' : 'classic'} inert={inert}>
+    aria-label={t('relations.title')} data-view={space ? 'stars' : 'classic'} inert={inert}>
     <header className="workspace-toolbar relations-header" data-tauri-drag-region="deep">
       <div className="relations-heading">
         {space ? <Sparkles aria-hidden="true" /> : <GraphIcon aria-hidden="true" />}
-        <h1>关系图谱</h1>
+        <h1>{t('relations.title')}</h1>
       </div>
       <div className="relations-actions">
-        <div className="relations-scope sliding-indicator-track" role="group" aria-label="图谱范围" ref={scopeRef}
+        <div className="relations-scope sliding-indicator-track" role="group" aria-label={t('relations.graphScope')} ref={scopeRef}
           data-indicator-ready={scopeIndicator.ready || undefined}>
           <span className="sliding-indicator relations-scope-pill" aria-hidden="true"
             data-ready={scopeIndicator.ready || undefined} data-animated={scopeIndicator.animated || undefined}
             style={scopeIndicator.style} />
-          <button type="button" aria-pressed={center === null} onClick={() => selectScope(null)}>全库</button>
-          <button type="button" aria-pressed={center !== null} disabled={!localPath} onClick={() => selectScope(localPath)}>局部</button>
+          <button type="button" aria-pressed={center === null} onClick={() => selectScope(null)}>{t('relations.entireLibrary')}</button>
+          <button type="button" aria-pressed={center !== null} disabled={!localPath} onClick={() => selectScope(localPath)}>{t('relations.local')}</button>
         </div>
         <button type="button" className="relation-mode" onClick={toggleSpace}
-          aria-label={space ? '关闭星空效果' : '开启星空效果'}>
-          <Sparkles aria-hidden="true" />{space ? '关闭星空' : '开启星空'}
+          aria-label={space ? t('relations.turnOffStarMap') : t('relations.turnOnStarMap')}>
+          <Sparkles aria-hidden="true" />{space ? t('relations.hideStarMap') : t('relations.showStarMap')}
         </button>
-        <IconButton label="关闭图谱" onClick={onExit}><CloseIcon /></IconButton>
+        <IconButton label={t('relations.closeGraph')} onClick={onExit}><CloseIcon /></IconButton>
       </div>
     </header>
     <div className="relation-stage" data-layout-engine={map ? 'stars' : classic?.engine}>
@@ -252,68 +253,69 @@ export function RelationWorkspace({ session, catalog, indexing, history, center,
                   focusPath(matches[Math.min(searchIndex, matches.length - 1)].path);
                 }
               }} />
-            {query && <IconButton label="清除查找" onMouseDown={event => event.preventDefault()} onClick={() => setQuery('')}><CloseIcon /></IconButton>}
+            {query && <IconButton label={t('relations.clearFind')} onMouseDown={event => event.preventDefault()} onClick={() => setQuery('')}><CloseIcon /></IconButton>}
             {space && !query && <kbd aria-hidden="true">{modifier} K</kbd>}
           </label>
-          {searchOpen && <div id="relation-results" className="relation-results" role="listbox" aria-label="匹配的笔记">
+          {searchOpen && <div id="relation-results" className="relation-results" role="listbox" aria-label={t('relations.matchingNotes')}>
             {matches.map((entry, index) => <div id={'relation-result-' + index} key={entry.path} role="option"
               aria-selected={index === Math.min(searchIndex, matches.length - 1)}
               onMouseMove={space ? () => setSearchIndex(index) : undefined}
               onMouseDown={event => event.preventDefault()} onClick={() => focusPath(entry.path)}>
               <NoteIcon size={15} /><span><strong>{entry.title}</strong><small>{entry.path}</small></span>
             </div>)}
-            {!matches.length && <p>没有匹配的笔记</p>}
+            {!matches.length && <p>{t('relations.noMatchingNotes')}</p>}
           </div>}
         </div>
         <div className="relation-tools-actions">
           {space && tagNames.length > 0 && <Menu.Root>
             <Menu.Trigger asChild>
-              <button type="button" className="relation-tags" aria-label={tagged ? '标签：' + tag : '标签'}>
-                <TagIcon aria-hidden="true" /><span>{tagged ? '#' + tag : '标签'}</span>
+              <button type="button" className="relation-tags" aria-label={tagged ? t('relations.tag', { value: tag }) : t('common.tags')}>
+                <TagIcon aria-hidden="true" /><span>{tagged ? '#' + tag : t('common.tags')}</span>
               </button>
             </Menu.Trigger>
             <MenuContent className="star-menu star-tag-menu">
-              {tagged && <><MenuItem onSelect={() => setTag(null)}>清除标签</MenuItem><Menu.Separator className="menu-separator" /></>}
+              {tagged && <><MenuItem onSelect={() => setTag(null)}>{t('relations.clearTag')}</MenuItem><Menu.Separator className="menu-separator" /></>}
               {tagNames.map(value => <MenuItem key={value} selected={value === tag}
                 onSelect={() => setTag(value === tag ? null : value)}>{value}</MenuItem>)}
             </MenuContent>
           </Menu.Root>}
           <Menu.Root>
-            <Menu.Trigger asChild><IconButton className="relation-options" label="图谱显示选项"><SlidersHorizontal /></IconButton></Menu.Trigger>
+            <Menu.Trigger asChild><IconButton className="relation-options" label={t('relations.graphDisplayOptions')}><SlidersHorizontal /></IconButton></Menu.Trigger>
             <MenuContent className={space ? 'star-menu' : undefined}>
-              {center === null ? <MenuItem selected={isolated} onSelect={() => setIsolated(value => !value)}>显示无链接笔记</MenuItem> : <>
-                {[1, 2, 3].map(value => <MenuItem key={value} selected={depth === value} onSelect={() => setDepth(value)}>关联 {value} 层</MenuItem>)}
+              {center === null ? <MenuItem selected={isolated} onSelect={() => setIsolated(value => !value)}>{t('relations.showNotesWithoutLinks')}</MenuItem> : <>
+                {[1, 2, 3].map(value => <MenuItem key={value} selected={depth === value} onSelect={() => setDepth(value)}>{t('relations.depth', { count: value })}</MenuItem>)}
                 <Menu.Separator className="menu-separator" />
               </>}
-              <MenuItem selected={arrows} onSelect={() => setArrows(value => !value)}>显示链接方向</MenuItem>
+              <MenuItem selected={arrows} onSelect={() => setArrows(value => !value)}>{t('relations.showLinkDirection')}</MenuItem>
             </MenuContent>
           </Menu.Root>
         </div>
       </div>
       {!ready && <div className="relation-feedback" role="status">
-        {error ? <>{error}<button className="button" onClick={() => setRetry(value => value + 1)}>重试</button></>
-          : !data || plot?.nodes.length ? '正在整理笔记关系…'
-          : !data.nodes.length ? '笔记库还没有笔记'
-          : center !== null ? '找不到选中的笔记' : '笔记之间还没有链接'}
+        {error ? <>{error}<button className="button" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button></>
+          : !data || plot?.nodes.length ? t('relations.loadingNoteGraph')
+          : !data.nodes.length ? t('relations.thereNoNotesInLibraryYet')
+          : center !== null ? t('relations.selectedNoteCouldNotBeFound') : t('relations.thereNoLinksBetweenNotesYet')}
       </div>}
       {selectionPresence.mounted && activeSelection && <div className="relation-selection" aria-live="polite"
         data-state={selectionPresence.state} inert={selectionPresence.state === 'closed'}>
         <span className="relation-note-icon"><NoteIcon size={17} /></span>
         <div className="relation-note-text">
           <strong title={activeSelection.title}>{activeSelection.title}</strong>
-          <small title={activeSelection.path}>{folderName(activeSelection.path) || fileName(activeSelection.path)} · {activeSelection.connections} 篇关联笔记</small>
+          <small title={activeSelection.path}>{folderName(activeSelection.path) || fileName(activeSelection.path)} · {t('relations.connectedCount', { count: activeSelection.connections })}</small>
         </div>
-        {center !== activeSelection.path && <IconButton label="查看这篇笔记的局部图谱" onClick={() => selectScope(activeSelection.path)}><LocateFixed /></IconButton>}
-        <IconButton label="打开笔记" onClick={() => onOpen(activeSelection.path)}><ArrowUpRight /></IconButton>
+        {center !== activeSelection.path && <IconButton label={t('relations.showNoteLocalGraph')} onClick={() => selectScope(activeSelection.path)}><LocateFixed /></IconButton>}
+        <IconButton label={t('relations.openNote')} onClick={() => onOpen(activeSelection.path)}><ArrowUpRight /></IconButton>
       </div>}
       {shown && !note && <div className="relation-count">
-        <span>{shown.nodes.length.toLocaleString('zh-CN')} 篇笔记 <span>·</span> {shown.edges.length.toLocaleString('zh-CN')} 条链接</span>
-        {sparse && <p>{shown.edges.length ? '继续用 ' : '在笔记里写 '}<code>[[笔记名]]</code>
-          {shown.edges.length ? ' 链接笔记，星座会慢慢长出来' : ' 链接另一篇笔记，星星之间就会连成星座'}</p>}
+        <span>{t('note.count', { count: shown.nodes.length })} <span>·</span> {t('relations.linkCount', { count: shown.edges.length })}</span>
+        {sparse && <p>{formatMessage(shown.edges.length ? 'relations.keepLinking' : 'relations.startLinking', {
+          example: <code key="example">{t('relations.wikiExample')}</code>,
+        })}</p>}
       </div>}
       {ready && error && <div className="relation-notice" role="status">
-        <span>图谱未能更新：{error}</span>
-        <button type="button" onClick={() => setRetry(value => value + 1)}>重试</button>
+        <span>{t('relations.updateFailed', { detail: error })}</span>
+        <button type="button" onClick={() => setRetry(value => value + 1)}>{t('common.retry')}</button>
       </div>}
     </div>
   </section>;

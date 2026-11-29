@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { StateEffect, StateField } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
 import { desktop } from './desktop';
@@ -16,7 +17,7 @@ interface Upload { label: string; image: boolean; phase: Phase; element?: HTMLEl
 // own element instead of rebuilding the decorations.
 const uploads = new Map<string, Upload>();
 
-const cleanAlt = (alt: string) => alt.replace(/[\[\]\r\n]/g, '').trim() || '图片';
+const cleanAlt = (alt: string) => alt.replace(/[\[\]\r\n]/g, '').trim();
 
 function button(text: string, run: () => void, primary = false) {
   const element = document.createElement('button');
@@ -33,11 +34,12 @@ function draw(upload: Upload) {
   if (!frame) return;
   const label = document.createElement('span');
   label.className = 'cm-live-image-label';
+  const uploadName = upload.label || t(upload.image ? 'common.image' : 'block.attachment');
   if (upload.phase.kind === 'ask') {
     const { choose } = upload.phase;
-    label.textContent = '把「' + upload.label + '」上传到图床？';
-    frame.replaceChildren(label, button('上传到图床', () => choose('remote'), true),
-      button('仅保存到本地', () => choose('local')), button('取消', () => choose('cancel')));
+    label.textContent = t('attachment.uploadImageHost', { label: uploadName });
+    frame.replaceChildren(label, button(t('imageHosting.upload'), () => choose('remote'), true),
+      button(t('attachment.saveLocallyOnly'), () => choose('local')), button(t('common.cancel'), () => choose('cancel')));
     frame.classList.add('asking');
     return;
   }
@@ -45,9 +47,9 @@ function draw(upload: Upload) {
   const spinner = document.createElement('span');
   spinner.className = 'cm-live-image-spin';
   spinner.setAttribute('aria-hidden', 'true');
-  label.textContent = '正在上传 ' + upload.label + '…';
+  label.textContent = t('attachment.uploading', { label: uploadName });
   const { cancel } = upload.phase;
-  frame.replaceChildren(spinner, label, ...cancel ? [button('取消', cancel)] : []);
+  frame.replaceChildren(spinner, label, ...cancel ? [button(t('common.cancel'), cancel)] : []);
 }
 
 class UploadWidget extends WidgetType {
@@ -89,7 +91,7 @@ export const uploadField = StateField.define<DecorationSet>({
 });
 
 /** Shows an upload spinner below the line at `at` (or the cursor) and returns its token. */
-export function insertImageUploadPlaceholder(view: EditorView, alt = '图片', at?: number, image = true): string {
+export function insertImageUploadPlaceholder(view: EditorView, alt = '', at?: number, image = true): string {
   const token = crypto.randomUUID();
   uploads.set(token, { label: cleanAlt(alt), image, phase: { kind: 'busy' } });
   const pos = view.state.doc.lineAt(at ?? view.state.selection.main.to).to;
@@ -154,7 +156,7 @@ export function resolveUpload(view: EditorView, token: string, markdown: string 
   });
 }
 
-export const imageMarkdown = (target: string, alt: string) => `![${cleanAlt(alt)}](${target})`;
+export const imageMarkdown = (target: string, alt: string) => `![${cleanAlt(alt) || '图片'}](${target})`;
 export const fileMarkdown = (target: string, name: string) =>
   '[' + (name.replace(/[\[\]\\\r\n]/g, ' ').trim() || '附件') + '](' + (/[\s()<>]/.test(target) ? '<' + target + '>' : target) + ')';
 
@@ -175,8 +177,8 @@ export function finishUpload(view: EditorView, live: boolean, token: string, mar
   uploads.delete(token);
   if (!markdown) return;
   void desktop.copyText(markdown).then(
-    () => notify('文件已保存，但笔记已切换。链接已复制，可粘贴到笔记中'),
-    () => notify('文件已保存到笔记库，但笔记已切换，未能插入'),
+    () => notify(t('attachment.fileWasSavedYouSwitchedNotesSo')),
+    () => notify(t('attachment.fileWasSavedLibraryYouSwitchedNotes')),
   );
 }
 
@@ -205,7 +207,7 @@ export async function uploadFiles(view: EditorView, files: File[], at: number | 
     const image = file.type.startsWith('image/');
     const name = file.name || (image ? '截图' : '附件');
     const alt = image ? name.replace(/\.[^.]+$/, '') || '截图' : name;
-    return { file, image, alt, token: insertImageUploadPlaceholder(view, alt, at, image) };
+    return { file, image, alt, token: insertImageUploadPlaceholder(view, file.name ? alt : '', at, image) };
   });
   for (const item of items) {
     const { remote, confirm } = handlers.remote();
@@ -221,8 +223,8 @@ export async function uploadFiles(view: EditorView, files: File[], at: number | 
       cancelled = true;
       finishUpload(view, handlers.live(), item.token, null, handlers.notify);
       // The host sends the request in one go and cannot take it back once it has started.
-      handlers.notify(toBed ? '已取消。图片可能已经传到图床，笔记中不会插入它'
-        : '已取消。文件可能已经存入笔记库，笔记中不会插入它');
+      handlers.notify(toBed ? t('attachment.canceledImageMayAlreadyBeOnImage')
+        : t('attachment.canceledFileMayAlreadyBeInLibrary'));
     });
     const target = await (item.image ? handlers.saveImage(item.file, local) : handlers.saveFile(item.file));
     if (cancelled) continue;

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useRef, useState, type DragEvent } from 'react';
 import { Pin, X } from 'lucide-react';
 import { modifier } from './desktop';
@@ -40,7 +41,7 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
     event.dataTransfer.dropEffect = 'move';
     setOver(index);
   };
-  return <div className="tab-strip" role="tablist" aria-label="打开的笔记" ref={strip}
+  return <div className="tab-strip" role="tablist" aria-label={t('tab.openNotes')} ref={strip}
     onWheel={event => { if (event.deltaY && !event.deltaX && strip.current) strip.current.scrollLeft += event.deltaY; }}
     onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node)) setOver(null); }}>
     {tabs.map((tab, index) => {
@@ -67,15 +68,15 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
                 onSelect(next);
               }
             }}>
-            {tab.pinned && <Pin size={11} className="tab-pin" aria-label="已固定" />}
+            {tab.pinned && <Pin size={11} className="tab-pin" aria-label={t('tab.pinned')} />}
             <span className="tab-name">{name}</span>
-            <button type="button" className="tab-close" aria-label={'关闭「' + name + '」'} tabIndex={-1}
+            <button type="button" className="tab-close" aria-label={t('tab.closeNamed', { name })} tabIndex={-1}
               onClick={event => { event.stopPropagation(); close(index); }}><X size={12} /></button>
           </div>
         </ContextMenu.Trigger>
-        <ContextMenuContent label={'「' + name + '」标签页'}>
-          <MenuItem context icon={<Pin />} onSelect={() => onPin(index)}>{tab.pinned ? '取消固定' : '固定标签页'}</MenuItem>
-          <MenuItem context icon={<X />} onSelect={() => close(index)}>关闭标签页<kbd className="menu-kbd">{modifier} W</kbd></MenuItem>
+        <ContextMenuContent label={t('tab.named', { name })}>
+          <MenuItem context icon={<Pin />} onSelect={() => onPin(index)}>{tab.pinned ? t('tab.unpin') : t('tab.pinTab')}</MenuItem>
+          <MenuItem context icon={<X />} onSelect={() => close(index)}>{t('tab.close')}<kbd className="menu-kbd">{modifier} W</kbd></MenuItem>
         </ContextMenuContent>
       </ContextMenu.Root>;
     })}

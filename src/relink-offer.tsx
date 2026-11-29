@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useRef, useState } from 'react';
 import { isolateHistory } from '@codemirror/commands';
 import type { EditorView } from '@codemirror/view';
@@ -53,7 +54,7 @@ export function useRelinkOffer({ open, flush, notify, run }: {
       if (ask !== latest.current) return;
     }
     if (notes.length) setPlan({ session, context, notes, links, drafts });
-    else if (drafts.length) notify(failureSummary([], drafts) + '，其中的链接未更新');
+    else if (drafts.length) notify(t('relink.linksInTheseNotesWereLeftAs', { value: failureSummary([], drafts) }));
   }
 
   async function apply(chosen: Plan) {
@@ -79,19 +80,19 @@ export function useRelinkOffer({ open, flush, notify, run }: {
         } catch (error) { failed.push({ path, error }); }
       }
       const rest = failureSummary(failed, drafts);
-      notify((updated ? `已更新 ${updated} 篇笔记中的链接` : '没有笔记的链接需要更新') + (rest ? '。' + rest : ''));
+      notify([updated ? t('relink.updatedNotes', { count: updated }) : t('relink.noUpdates'), rest].filter(Boolean).join(' '));
     }).catch(error => notify(problem(error).message));
   }
 
-  const dialog = <Modal open={!!plan} onOpenChange={value => { if (!value) setPlan(null); }} title="更新链接"
-    description={plan ? `同时更新 ${plan.notes.length} 篇笔记中的 ${plan.links} 处链接，让它们指向新的位置？` : undefined}>
+  const dialog = <Modal open={!!plan} onOpenChange={value => { if (!value) setPlan(null); }} title={t('relink.updateLinks')}
+    description={plan ? t('relink.confirm', { notes: plan.notes.length, links: plan.links }) : undefined}>
     {plan && <>
       <ul className="dialog-note-list">{plan.notes.slice(0, 8).map(path => <li key={path}>{path}</li>)}
-        {plan.notes.length > 8 && <li>…以及另外 {plan.notes.length - 8} 篇</li>}</ul>
-      {plan.drafts.length > 0 && <p className="modal-description">{plan.drafts.length} 篇有待处理的草稿，不会被修改。</p>}
+        {plan.notes.length > 8 && <li>{t('relink.moreNotes', { count: plan.notes.length - 8 })}</li>}</ul>
+      {plan.drafts.length > 0 && <p className="modal-description">{t('relink.pendingDrafts', { count: plan.drafts.length })}</p>}
       <div className="dialog-actions">
-        <button type="button" className="button" onClick={() => setPlan(null)}>不更新</button>
-        <button type="button" className="button primary" autoFocus onClick={() => void apply(plan)}>更新链接</button>
+        <button type="button" className="button" onClick={() => setPlan(null)}>{t('relink.keepExistingLinks')}</button>
+        <button type="button" className="button primary" autoFocus onClick={() => void apply(plan)}>{t('relink.updateLinks')}</button>
       </div>
     </>}
   </Modal>;

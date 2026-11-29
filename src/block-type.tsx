@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useState } from 'react';
 import * as Menu from '@radix-ui/react-dropdown-menu';
 import type { EditorView } from '@codemirror/view';
@@ -6,8 +7,8 @@ import { watchEditor } from './editor-watch';
 import { MenuContent, MenuItem } from './ui';
 
 type Kind = 'text' | 'h1' | 'h2' | 'h3' | 'quote';
-const kinds: [Kind, string, string][] = [
-  ['text', '正文', ''], ['h1', '标题 1', '# '], ['h2', '标题 2', '## '], ['h3', '标题 3', '### '], ['quote', '引用', '> '],
+const kinds = (): [Kind, string, string][] => [
+  ['text', t('search.body'), ''], ['h1', t('editor.heading1'), '# '], ['h2', t('editor.heading2'), '## '], ['h3', t('editor.heading3'), '### '], ['quote', t('block.quote'), '> '],
 ];
 const prefix = /^(?:#{1,6}[ \t]+|>[ \t]?)/;
 
@@ -22,7 +23,7 @@ function setKind(view: EditorView, kind: Kind) {
   if (view.composing || view.state.readOnly) return;
   const { state } = view;
   const { from, to } = state.selection.main;
-  const mark = kinds.find(([value]) => value === kind)![2];
+  const mark = kinds().find(([value]) => value === kind)![2];
   const changes = [];
   for (let number = state.doc.lineAt(from).number, last = state.doc.lineAt(to).number; number <= last; number++) {
     const line = state.doc.line(number);
@@ -45,15 +46,15 @@ export function BlockTypeMenu({ view, disabled }: { view: () => EditorView | nul
     // The menu belongs to one editor and is remounted with the next.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const label = kinds.find(([value]) => value === kind)![1];
+  const label = kinds().find(([value]) => value === kind)![1];
   return <Menu.Root>
     <Menu.Trigger asChild disabled={disabled}>
-      <button type="button" className="block-type-trigger" aria-label={'段落样式：' + label} onMouseDown={event => event.preventDefault()}>
+      <button type="button" className="block-type-trigger" aria-label={t('editor.paragraphStyle', { label })} onMouseDown={event => event.preventDefault()}>
         <span>{label}</span><ChevronDown size={13} />
       </button>
     </Menu.Trigger>
     <MenuContent align="start">
-      {kinds.map(([value, text]) => <MenuItem key={value} selected={value === kind} onSelect={() => { const editor = view(); if (editor) setKind(editor, value); }}>
+      {kinds().map(([value, text]) => <MenuItem key={value} selected={value === kind} onSelect={() => { const editor = view(); if (editor) setKind(editor, value); }}>
         {text}
       </MenuItem>)}
     </MenuContent>

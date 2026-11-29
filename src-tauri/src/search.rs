@@ -71,19 +71,19 @@ impl SearchSlot {
             .as_ref()
             .filter(|job| job.id == id)
             .map(|job| job.receiver.clone())
-            .ok_or_else(|| Error::new("canceled", "搜索已取消"))?;
+            .ok_or_else(|| Error::new("canceled", "error.searchCanceled"))?;
         let result = receiver
             .try_lock()
-            .map_err(|_| Error::new("search", "上一次搜索请求仍在等待"))?
+            .map_err(|_| Error::new("search", "error.searchPending"))?
             .recv()
-            .map_err(|_| Error::new("canceled", "搜索已取消"));
+            .map_err(|_| Error::new("canceled", "error.searchCanceled"));
         result
     }
 }
 
 pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<()> {
     if query.is_empty() || query.chars().count() > 240 || query.contains(['\r', '\n']) {
-        return Err(Error::new("query", "请输入 1 到 240 个字符"));
+        return Err(Error::new("query", "error.queryLength"));
     }
     let nfc: String = query.nfc().collect();
     let mut variants = vec![nfc.clone(), query.nfd().collect()];
@@ -92,7 +92,7 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
         .fixed_strings(true)
         .case_insensitive(true)
         .build_many(&variants)
-        .map_err(|_| Error::new("query", "无法读取该搜索词"))?;
+        .map_err(|_| Error::new("query", "error.invalidQuery"))?;
     // Case folding can change a character's byte length, so keep a generous tail between reads.
     let overlap = variants.iter().map(String::len).max().unwrap_or(1) * 4;
     let needle = nfc.to_lowercase();

@@ -1,4 +1,4 @@
-import { lazy, startTransition, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { openSearchPanel } from '@codemirror/search';
 import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
@@ -8,23 +8,25 @@ import * as Toolbar from '@radix-ui/react-toolbar';
 import {
   ArrowLeft, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Download, FileCode,
   Globe, Image, ImagePlus, LoaderCircle, Maximize2, Minimize2,
-  PanelTopClose, PanelTopOpen, Printer, Redo2, Undo2,
+  PanelRight, PanelTopClose, PanelTopOpen, Printer, Redo2, Undo2,
   Bold, Italic, List, ListChecks, Quote, Code,
 } from 'lucide-react';
 import {
   CloseIcon, CopyIcon, EditIcon, FolderIcon, FolderOpenIcon, GraphIcon, HistoryIcon, LinkIcon,
-  MoreIcon, NewNoteIcon, NoteIcon, OutlineIcon, ReadModeIcon, RestoreIcon, SearchIcon, SidebarIcon, TagIcon,
+  MoreIcon, NewNoteIcon, NoteIcon, OutlineIcon, ReadModeIcon, RestoreIcon, SearchIcon, SidebarIcon,
 } from './icons';
 import { attachmentUrl, clearAttachmentCache, refreshAttachments } from './attachment';
 import { countWords } from './word-count';
+import { watchEditor } from './editor-watch';
 import { useNoteBuffer } from './buffer';
-import { isPanel, PanelTabs, type PanelKind } from './backlinks-panel';
 import { useAutoBackup } from './backups';
 import { useBulkActions } from './bulk-actions';
 import { noteAt, placeNote, settleCatalog, shapeOf, useScopedNotes } from './catalog';
 import { isFileLink } from './live-markdown';
 import { readHeadings, tagCounts, type CompletionCatalog } from './link-complete';
 import { desktop, mac, modifier, native } from './desktop';
+import { deferredView } from './deferred-view';
+import { t } from './i18n';
 import { applyMarkdown, Editor, finishImageUpload, insertImageUploadPlaceholder, placeOf, restorePlace } from './editor';
 import { exampleSession, exampleWorkspace } from './examples';
 import { InsertMenu } from './insert-menu';
@@ -32,8 +34,8 @@ import { usePresence } from './motion';
 import { useNavHistory, type Place } from './nav-history';
 import { NoteList, Sidebar, type FolderAction, type RowClick } from './navigation';
 import { createUntitled, ensureDailyNote, fillTemplate, readTemplate, templatesIn, untitledText } from './new-note';
-import { NotePanel, showsPanel } from './note-panels';
-import { createBusySignal, markdownLink, NoteActions, type NoteActionOptions, type NoteTarget } from './note-actions';
+import { isPanel, NotePanel, type PanelKind } from './note-panels';
+import { createBusySignal, markdownLink, NoteActions, useSpringOpen, type NoteActionOptions, type NoteTarget } from './note-actions';
 import type { NoteExportFormat } from './note-export';
 import { usePaneWidths } from './pane-resize';
 import { useStored } from './persisted';
@@ -42,14 +44,14 @@ import { applyEdits, relinkEdits } from './relink';
 import type { Moves } from './relink-notes';
 import { useRelinkOffer } from './relink-offer';
 import { TabStrip } from './tab-strip';
-import { addTagEvent, TagRow } from './tag-row';
+import { TagRow } from './tag-row';
 import { StyleButton } from './style-controls';
 import { BlockTypeMenu } from './block-type';
 import { useTabs } from './use-tabs';
 import { VersionHistory } from './version-history';
 import { isShellCommand, shortcutCommand, type ShellCommand } from './shell-commands';
 import { useSettings } from './use-settings';
-import { IconButton, Menu, MenuContent, MenuItem, Modal, TooltipProvider } from './ui';
+import { IconButton, Menu, MenuContent, MenuItem, MenuSubmenu, Modal, TooltipProvider } from './ui';
 import {
   baseFormat, emptyCatalog, emptyPreferences, fileName, folderName, joinPath, noteFromText, noteName, problem,
   type Catalog, type Draft, type ExportTarget, type Match, type NoteDocument, type Preferences, type Scope,
@@ -58,17 +60,17 @@ import {
 import './styles.css';
 import './settings.css';
 
-const Preview = lazy(() => import('./preview').then(module => ({ default: module.Preview })));
-// Fetched once the window has settled, so the first switch to reading mode shows no loading state.
-window.setTimeout(() => { void import('./preview'); }, 2000);
-const RelationWorkspace = lazy(() => import('./relations').then(module => ({ default: module.RelationWorkspace })));
-const SearchDialog = lazy(() => import('./search-dialog').then(module => ({ default: module.SearchDialog })));
-const SettingsDialog = lazy(() => import('./settings').then(module => ({ default: module.SettingsDialog })));
+const Preview = deferredView(() => import('./preview').then(module => module.Preview));
+// Let the window settle before preloading the reading view.
+window.setTimeout(() => { void Preview.preload().catch(() => {}); }, 2000);
+const RelationWorkspace = deferredView(() => import('./relations').then(module => module.RelationWorkspace));
+const SearchDialog = deferredView(() => import('./search-dialog').then(module => module.SearchDialog));
+const SettingsDialog = deferredView(() => import('./settings').then(module => module.SettingsDialog));
 
 const formatGroups = [
-  [['bold', '粗体', Bold, 'B'], ['italic', '斜体', Italic, 'I']],
-  [['list', '列表', List, ''], ['task', '待办', ListChecks, ''], ['quote', '引用', Quote, '']],
-  [['code', '行内代码', Code, ''], ['link', '链接', LinkIcon, '']],
+  [['bold', 'editor.bold', Bold, 'B'], ['italic', 'editor.italic', Italic, 'I']],
+  [['list', 'editor.list', List, ''], ['task', 'block.todo', ListChecks, ''], ['quote', 'block.quote', Quote, '']],
+  [['code', 'editor.inlineCode', Code, ''], ['link', 'common.link', LinkIcon, '']],
 ] as const;
 const all: Scope = { kind: 'all' };
 const compactNavigation = '(max-width: 1080px)';
@@ -90,6 +92,25 @@ function useEvent<Args extends unknown[], Result>(handler: (...args: Args) => Re
   return useCallback((...args: Args) => latest.current(...args), []);
 }
 
+function NoteWordCount({ view, text, mode }: { view: () => EditorView | null; text: string; mode: View }) {
+  const [words, setWords] = useState(0);
+  useEffect(() => {
+    const editor = view();
+    setWords(countWords(editor?.state.doc ?? text));
+    if (!editor) return;
+    let timer = 0;
+    const stop = watchEditor(editor, update => {
+      if (!update.docChanged) return;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!editor.composing) setWords(countWords(editor.state.doc));
+      }, 480);
+    });
+    return () => { stop(); window.clearTimeout(timer); };
+  }, [view, text, mode]);
+  return <span>{t('editor.wordCount', { count: words })}</span>;
+}
+
 export default function App() {
   const buffer = useNoteBuffer();
   const [vault, setVault] = useState<Vault | null>(null);
@@ -102,14 +123,15 @@ export default function App() {
   const settings = useSettings();
   const { showFormatBar, setShowFormatBar } = settings;
   const [preview, setPreview] = useState<Snapshot | null>(null);
-  const [wordCount, setWordCount] = useState(0);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [focusEditor, setFocusEditor] = useState(false);
   const [jump, setJump] = useState<{ line: number; query: string; path: string; column?: number } | null>(null);
   const [panel, setPanel] = useStored<PanelKind | ''>('nolora.side-panel', '', isPanel);
+  const [readOutlineHost, setReadOutlineHost] = useState<HTMLDivElement | null>(null);
   const togglePanel = (kind: PanelKind) => setPanel(value => value === kind ? '' : kind);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const findOnMenuClose = useRef(false);
   const nav = useNavHistory();
   const [focusMode, setFocusMode] = useState(false);
   const [sidebar, setSidebar] = useState(false);
@@ -158,7 +180,6 @@ export default function App() {
   }, []);
   const toastTimer = useRef(0);
   const toastDue = useRef(0);
-  const wordsTimer = useRef(0);
   const refreshSequence = useRef(0);
   const catalogGeneration = useRef(0);
   const doc = buffer.loaded?.document;
@@ -224,7 +245,7 @@ export default function App() {
     if (!doc || !session || exporting) return;
     setExporting(true);
     const cancel = new AbortController();
-    const stop: ToastAction = { label: '取消', run: () => cancel.abort() };
+    const stop: ToastAction = { label: t('common.cancel'), run: () => cancel.abort() };
     try {
       const liveText = buffer.active.current?.view?.state.doc.toString() ?? doc.text;
       const host = document.documentElement;
@@ -255,11 +276,13 @@ export default function App() {
       }
       const target: ExportTarget | null = result.target;
       // A Markdown export is the text alone: its local images stay behind in the library.
-      const missing = !result.skippedImages ? '' : format === 'md' ? `，${result.skippedImages} 张本地图片未随文件导出`
-        : `，${result.skippedImages} 张图片未能载入`;
-      const formulas = result.rawFormulas > 0 && format !== 'html' && format !== 'md' ? `，${result.rawFormulas} 个公式以 TeX 源码导出` : '';
-      notify(`已导出到 ${result.savedPath}${missing}${formulas}`, native && target ? {
-        label: mac ? '在访达中显示' : '打开所在文件夹',
+      const notices = [t('export.savedTo', { path: result.savedPath })];
+      if (result.skippedImages) notices.push(t(format === 'md' ? 'export.localImagesExcluded' : 'export.imagesUnavailable', { count: result.skippedImages }));
+      if (result.rawFormulas > 0 && format !== 'html' && format !== 'md') {
+        notices.push(t('export.rawFormulas', { count: result.rawFormulas }));
+      }
+      notify(notices.join(' '), native && target ? {
+        label: mac ? t('common.revealInFinder') : t('common.openContainingFolder'),
         run: () => void desktop.revealExport(target).catch(error => notify(problem(error).message)),
       } : undefined);
     } catch (error) {
@@ -303,7 +326,7 @@ export default function App() {
     setFocusEditor(!!document?.writable && id !== exampleSession);
     setMode('write');
     buffer.load(id, document);
-    if (workspace.notice) notify(workspace.notice.message);
+    if (workspace.notice) notify(problem(workspace.notice).message);
     void refresh(id).catch(error => notify(problem(error).message));
   }
 
@@ -377,7 +400,7 @@ export default function App() {
   }
 
   async function chooseVault(create = false) {
-    if (!native) { notify('请在 Nolora 桌面版中打开本地文件夹'); return; }
+    if (!native) { notify(t('app.openLocalFolderInNoloraDesktopApp')); return; }
     await run(async () => {
       const workspace = await desktop.openVault();
       if (!workspace?.vault) return;
@@ -397,7 +420,7 @@ export default function App() {
   function newNote(folder?: string, template?: string) {
     if (!vault?.writable || !session) {
       if (sample || !vault) void chooseVault(true);
-      else notify('此笔记库当前为只读');
+      else notify(t('library.readOnly'));
       return;
     }
     const id = session;
@@ -421,7 +444,7 @@ export default function App() {
   function openDaily() {
     if (!session) return;
     const id = session;
-    if (!vault?.writable) { notify(sample ? '示例笔记库只能浏览，打开自己的文件夹后就可以写日记了' : '此笔记库当前为只读'); return; }
+    if (!vault?.writable) { notify(sample ? t('app.exampleLibraryReadOnlyOpenYourOwn') : t('library.readOnly')); return; }
     void run(async () => {
       const template = settings.dailyTemplate;
       const daily = await ensureDailyNote(id, settings.dailyFolder, catalog.folders,
@@ -459,7 +482,7 @@ export default function App() {
     const current = buffer.active.current?.document;
     const revision = current?.path === target.path
       ? current.baseRevision : target.revision ?? await desktop.revision(id, target.path);
-    if (!revision) throw new Error('找不到这篇笔记，请刷新后重试');
+    if (!revision) throw new Error(t('error.noteMissingRefresh'));
     return revision;
   }
 
@@ -469,7 +492,7 @@ export default function App() {
     const folderForm = form.kind === 'folder' || form.kind === 'rename-folder';
     const stem = folderForm ? name.trim() : name.trim().replace(/\.md$/i, '');
     if (!stem || stem === '.' || stem.startsWith('.') || /[<>:"/\\|?*\u0000-\u001f]/.test(stem) || stem.endsWith('.')) {
-      setFormError(folderForm ? '请输入有效的文件夹名称' : '请输入有效的文件名');
+      setFormError(folderForm ? t('error.invalidFolderName') : t('error.invalidFileName'));
       setFormErrorCount(c => c + 1);
       return;
     }
@@ -521,7 +544,7 @@ export default function App() {
         setForm(null);
       } catch (error) {
         const issue = problem(error);
-        setFormError(issue.code === 'conflict' || issue.code === 'exists' ? '这个名称已存在，或文件刚刚发生变化' : issue.message);
+        setFormError(issue.code === 'conflict' || issue.code === 'exists' ? t('error.fileNameConflict') : issue.message);
         setFormErrorCount(c => c + 1);
       }
     }, form.kind === 'note' || (form.kind === 'rename' && form.target.path === buffer.active.current?.document.path)
@@ -542,6 +565,7 @@ export default function App() {
     }) }));
     setPreferences(previous => ({ ...previous, recent: mapPaths(previous.recent),
       favorites: mapPaths(previous.favorites),
+      folderOrder: previous.folderOrder && mapPaths(previous.folderOrder),
       lastPath: previous.lastPath ? mapPath(previous.lastPath) : null,
       draftId: insideFolder(previous.lastPath ?? undefined, from) ? null : previous.draftId,
     }));
@@ -558,8 +582,8 @@ export default function App() {
       else buffer.load(id, null);
       if (!path) setMobileNote(false);
     }
-    if (notice) notify('文件夹已更新，笔记库偏好保存失败。' + notice.message);
-    else if (to === null) notify('已移到废纸篓');
+    if (notice) notify(t('folder.preferencesSaveFailed', { detail: problem(notice).message }));
+    else if (to === null) notify(t('note.trashed'));
   }
 
   /**
@@ -579,7 +603,7 @@ export default function App() {
         revision = await revisionFor(session, target);
       } else {
         const original = await desktop.read(session, from, undefined, true);
-        if (original.recovered || original.problem?.code === 'conflict') throw new Error('这篇笔记有待处理的草稿，请先打开笔记处理');
+        if (original.recovered || original.problem?.code === 'conflict') throw new Error(t('app.noteHasPendingDraftOpenNoteResolve'));
         revision = original.baseRevision ?? await revisionFor(session, target);
       }
       // Move the file first so a conflict (such as an existing note with the same name) never leaves
@@ -621,8 +645,8 @@ export default function App() {
       } catch (error) {
         relinkError = problem(error).message;
       }
-      const place = folder || vault?.name || '笔记库';
-      if (!batch || relinkError) notify(relinkError ? `已移动到「${place}」，但文内相对链接未能自动更新（${relinkError}）` : `已移动到「${place}」`);
+      const place = folder || vault?.name || t('library.name');
+      if (!batch || relinkError) notify(relinkError ? t('note.movedWithLinkError', { path: place, detail: relinkError }) : t('note.movedTo', { path: place }));
       if (batch) batch.set(from, to);
       else void relink.offer(session, before, new Map([[from, to]]));
       void refresh(session).catch(() => {});
@@ -676,7 +700,7 @@ export default function App() {
         buffer.load(session, null);
         setMobileNote(false);
       }
-      if (!quiet) notify('已移到废纸篓');
+      if (!quiet) notify(t('note.trashed'));
     }, open ? 'save' : 'none');
   }
 
@@ -694,7 +718,7 @@ export default function App() {
         await relocateFolder(session, remove.path, null);
       } else if (remove.kind === 'overwrite') {
         await buffer.overwrite();
-        notify('已保留当前内容，磁盘上的版本已存入历史版本');
+        notify(t('app.yourChangesWereKeptDiskVersionWas'));
       } else {
         const snapshot = buffer.capture();
         if (!snapshot) return;
@@ -736,7 +760,7 @@ export default function App() {
           break;
         case 'link':
           void desktop.copyText(markdownLink(target, buffer.active.current?.document.path))
-            .then(() => noteActionHandlers.current.notify('已复制 Markdown 链接'))
+            .then(() => noteActionHandlers.current.notify(t('note.markdownLinkCopied')))
             .catch(error => noteActionHandlers.current.notify(problem(error).message));
           break;
         case 'rename':
@@ -958,14 +982,11 @@ export default function App() {
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('keydown', onKeyboard);
       window.clearTimeout(toastTimer.current);
-      window.clearTimeout(wordsTimer.current);
     };
   }, []);
 
   useEffect(() => {
     if (!doc) { setPreview(null); return; }
-    const current = buffer.active.current;
-    setWordCount(countWords(current?.view?.state.doc ?? current?.document.text ?? doc.text));
     if (mode === 'read') {
       try { setPreview(buffer.capture()); } catch { setPreview(doc); }
     }
@@ -1008,7 +1029,7 @@ export default function App() {
     flush: () => buffer.flush(), notify, run: action => run(action),
   });
   const bulk = useBulkActions({
-    vaultName: vault?.name ?? '笔记库', folders: catalog.folders, notify,
+    vaultName: vault?.name ?? t('library.name'), folders: catalog.folders, notify,
     target: path => noteAt(notesRef.current, path) ?? null,
     move: (target, folder, moves) => moveNote(target, folder, moves), trash: target => trashNote(target, true), favorite,
     favorites: () => preferences.favorites, catalog: () => notesRef.current,
@@ -1053,10 +1074,6 @@ export default function App() {
   function changeText(view: EditorView) {
     updateHistory(view);
     buffer.changed(view);
-    window.clearTimeout(wordsTimer.current);
-    wordsTimer.current = window.setTimeout(() => {
-      if (buffer.active.current?.view === view && !view.composing) setWordCount(countWords(view.state.doc));
-    }, 480);
   }
 
 
@@ -1097,12 +1114,20 @@ export default function App() {
   const onNewFolder = useEvent(() => openForm({ kind: 'folder', parent: '' }));
   const onRevealVault = useEvent(() => revealFolder(''));
   const onFolderAction = useEvent(folderAction);
+  const onFolderOrder = useEvent(async (order: string[]) => {
+    if (!session || sample || !vault?.writable) return false;
+    return run(async () => {
+      const folderOrder = await desktop.setFolderOrder(session, order);
+      if (session === currentSession.current) setPreferences(previous => ({ ...previous, folderOrder }));
+    });
+  });
   const onSettings = useEvent(() => { setSidebar(false); setSettingsMounted(true); setSettingsOpen(true); });
   const onDrafts = useEvent(showDrafts);
   const onExample = useEvent(() => {
     void run(async () => { await desktop.closeVault(); activate(exampleWorkspace()); }, 'allow-draft');
   });
   const onToggleSidebar = useEvent(toggleSidebar);
+  const sidebarSpring = useSpringOpen(onToggleSidebar);
   const onCloseList = useEvent(() => setListOpen(false));
   const onNewNote = useEvent(() => newNote());
   const flushNote = useEvent(() => buffer.flush());
@@ -1115,17 +1140,17 @@ export default function App() {
   const onEditorLink = useEvent((target: string, wiki: boolean) => void follow(target, wiki).catch(error => notify(problem(error).message)));
   const moveTargets = useMemo(() => ['', ...[...catalog.folders].sort((a, b) => a.localeCompare(b, 'zh-CN'))], [catalog.folders]);
 
-  const formTitle = form?.kind === 'folder' ? '新建文件夹' : form?.kind === 'rename-folder' ? '重命名文件夹'
-    : form?.kind === 'rename' ? '重命名文件' : form?.kind === 'copy' ? '另存为笔记' : '新建笔记';
+  const formTitle = form?.kind === 'folder' ? t('note.newFolder') : form?.kind === 'rename-folder' ? t('folder.rename')
+    : form?.kind === 'rename' ? t('note.renameFile') : form?.kind === 'copy' ? t('note.duplicate') : t('note.new');
   const folderForm = form?.kind === 'folder' || form?.kind === 'rename-folder';
   const renameForm = form?.kind === 'rename' || form?.kind === 'rename-folder';
   const hasProblem = buffer.issue && buffer.issue.code !== 'format';
   const isRecovered = !!doc?.recovered && buffer.status !== 'clean';
-  const status = sample || !doc ? '' : buffer.status === 'saving' ? '正在保存' : buffer.status === 'dirty' ? '待保存'
-    : buffer.status === 'error' ? '需要处理' : doc?.writable ? '已保存' : '只读';
+  const status = sample || !doc ? '' : buffer.status === 'saving' ? 'editor.saving' : buffer.status === 'dirty' ? 'editor.unsaved'
+    : buffer.status === 'error' ? 'editor.needsAttention' : doc?.writable ? 'editor.saved' : 'common.readOnly';
 
-  const panes = usePaneWidths(compact || focusMode ? null : navigationVisible ? 'sidebar' : null);
-  const sidePanel = showsPanel(panel, mode === 'read');
+  const sidePanel = !!panel;
+  const panes = usePaneWidths({ sidebar: !compact && !focusMode && navigationVisible, list: !compact && noteListVisible, note: sidePanel });
   const openAt = (path: string, line?: number) => void openNote(path, line ? { line, query: '' } : undefined);
   const knownTags = useMemo(() => tagCounts(shape), [shape]);
   const hasDoc = !!doc;
@@ -1140,8 +1165,9 @@ export default function App() {
       (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '')} style={panes.style}>
       {panes.separator}
       {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
-        tabIndex={-1} aria-label="关闭目录栏" onClick={() => setSidebar(false)} />}
-      <Sidebar vault={vault} notes={shape} folders={catalog.folders} indexing={catalog.indexing} favorites={preferences.favorites} scope={scope} onScope={onScope}
+        tabIndex={-1} aria-label={t('app.closeNavigation')} onClick={() => setSidebar(false)} />}
+      <Sidebar vault={vault} notes={shape} folders={catalog.folders} folderOrder={preferences.folderOrder} onFolderOrder={onFolderOrder}
+        indexing={catalog.indexing} favorites={preferences.favorites} scope={scope} onScope={onScope}
         activePath={graph ? undefined : doc?.path} onNote={onNote} actions={noteActions}
         graphOpen={!!graph} onGraph={onGraph}
         onSearch={onSearch} onOpenVault={onOpenVault} onFolder={onNewFolder}
@@ -1156,18 +1182,18 @@ export default function App() {
         onClose={!compact ? onCloseList : undefined}
         showSidebarToggle={compact || hideSidebar}
         onToggleSidebar={onToggleSidebar} />
-      <main className="work-area" aria-label="笔记" hidden={!!graph} inert={drawerOpen}>
+      <main className="work-area" aria-label={t('common.note')} hidden={!!graph} inert={drawerOpen}>
         <header className="workspace-toolbar" data-tauri-drag-region="deep">
           <div className="breadcrumbs">
-            <IconButton className="back-to-list" label="返回笔记列表" onClick={() => { setMobileNote(false); setFocusMode(false); }}><ArrowLeft size={18} /></IconButton>
+            <IconButton className="back-to-list" label={t('app.backNoteList')} onClick={() => { setMobileNote(false); setFocusMode(false); }}><ArrowLeft size={18} /></IconButton>
             {!navigationVisible && (!noteListVisible || mobileNote) && !focusMode && (
-              <IconButton className="sidebar-reopen" label="显示侧边栏" shortcut={modifier + ' \\'} onClick={onToggleSidebar}>
+              <IconButton className="sidebar-reopen" label={t('nav.showSidebar')} shortcut={modifier + ' \\'} onClick={onToggleSidebar} {...sidebarSpring}>
                 <SidebarIcon />
               </IconButton>
             )}
             <div className="history-buttons">
-              <IconButton label="后退" shortcut={mac ? '⌘ [' : 'Alt ←'} disabled={!nav.canBack} onClick={() => travel(-1)}><ChevronLeft size={17} /></IconButton>
-              <IconButton label="前进" shortcut={mac ? '⌘ ]' : 'Alt →'} disabled={!nav.canForward} onClick={() => travel(1)}><ChevronRight size={17} /></IconButton>
+              <IconButton label={t('nav.back')} shortcut={mac ? '⌘ [' : 'Alt ←'} disabled={!nav.canBack} onClick={() => travel(-1)}><ChevronLeft size={17} /></IconButton>
+              <IconButton label={t('nav.forward')} shortcut={mac ? '⌘ ]' : 'Alt →'} disabled={!nav.canForward} onClick={() => travel(1)}><ChevronRight size={17} /></IconButton>
             </div>
             {doc && currentTarget && <>
               {folderName(doc.path).split('/').filter(Boolean).map((part, index, folders) =>
@@ -1176,69 +1202,69 @@ export default function App() {
                   <ChevronRight size={13} />
                 </span>)}
               {noteActions.files && vault?.writable
-                ? <button type="button" className="current-crumb" title={'重命名「' + doc.path + '」'} disabled={busy}
+                ? <button type="button" className="current-crumb" title={t('note.renameNamed', { path: doc.path })} disabled={busy}
                   onClick={() => noteActions.select('rename', currentTarget)}>{note?.title || noteName(doc.path)}</button>
                 : <span className="current-crumb" title={doc.path}>{note?.title || noteName(doc.path)}</span>}
               {/* Beside the title, where the eye already is, rather than in the corner below. */}
               {status && <span className={'save-status crumb-status ' + buffer.status} aria-live="polite">
                 {buffer.status === 'saving' ? <LoaderCircle size={12} className="spin" /> : buffer.status === 'error' ? <CircleAlert size={12} />
-                  : buffer.status === 'dirty' || !doc?.writable ? <span className="status-dot" /> : <CircleCheck size={12} className="save-check" />}{status}
+                  : buffer.status === 'dirty' || !doc?.writable ? <span className="status-dot" /> : <CircleCheck size={12} className="save-check" />}{t(status)}
               </span>}
             </>}
           </div>
           {doc && currentTarget && <div className="workspace-actions">
             {/* One button flips between reading and editing, and says which one it leads to. */}
-            <IconButton className="mode-toggle" label={mode === 'read' ? '回到编辑' : '阅读模式'} shortcut={modifier + ' ⇧ R'}
+            <IconButton className="mode-toggle" label={mode === 'read' ? t('editor.backToEditing') : t('editor.readMode')} shortcut={modifier + ' ⇧ R'}
               aria-pressed={mode === 'read'} onMouseDown={event => event.preventDefault()}
               onClick={() => changeMode(mode === 'read' ? editMode.current : 'read')}>
               {mode === 'read' ? <EditIcon key="edit" className="icon-swap" /> : <ReadModeIcon key="read" className="icon-swap" />}
             </IconButton>
             <StyleButton settings={settings} />
-            {canFormat && <IconButton label={showFormatBar ? '收起格式栏' : '展开格式栏'} aria-expanded={showFormatBar}
+            {canFormat && <IconButton label={showFormatBar ? t('app.hideFormattingToolbar') : t('app.showFormattingToolbar')} aria-expanded={showFormatBar}
               aria-controls="markdown-format-toolbar" onMouseDown={event => event.preventDefault()}
               onClick={() => setShowFormatBar(value => !value)}>
               {showFormatBar ? <PanelTopClose key="close" className="icon-swap" /> : <PanelTopOpen key="open" className="icon-swap" />}
             </IconButton>}
-            <IconButton label={focusMode ? '退出专注' : '专注模式'} className="focus-button" onClick={() => setFocusMode(!focusMode)}>
+            <IconButton label={focusMode ? t('app.exitFocusMode') : t('editor.focusMode')} className="focus-button" onClick={() => setFocusMode(!focusMode)}>
               {focusMode ? <Minimize2 key="min" className="icon-swap" /> : <Maximize2 key="max" className="icon-swap" />}
             </IconButton>
             <Menu.Root>
-              <Menu.Trigger asChild><IconButton label="更多笔记操作"><MoreIcon /></IconButton></Menu.Trigger>
-              <MenuContent>
-                <MenuItem icon={<Code size={16} />} selected={mode === 'source'} onSelect={() => changeMode(mode === 'source' ? 'write' : 'source')}>Markdown 源码</MenuItem>
-                <MenuItem icon={<OutlineIcon size={16} />} selected={panel === 'outline'} onSelect={() => togglePanel('outline')}>大纲</MenuItem>
-                <MenuItem icon={<LinkIcon size={16} />} selected={panel === 'backlinks'} onSelect={() => togglePanel('backlinks')}>反向链接</MenuItem>
-                {doc.writable && !sample && <MenuItem icon={<TagIcon size={16} />} onSelect={() => {
-                  if (mode === 'source') changeMode('write');
-                  // After the menu has closed and handed focus back, or the field would lose it at once.
-                  window.setTimeout(() => window.dispatchEvent(new Event(addTagEvent)), 60);
-                }}>添加标签</MenuItem>}
-                {!sample && <MenuItem icon={<HistoryIcon size={16} />} onSelect={() => setHistoryOpen(true)}>历史版本…</MenuItem>}
-                <MenuItem icon={<GraphIcon />} onSelect={() => openGraph(doc.path)}>查看局部图谱</MenuItem>
-                <MenuItem icon={<SearchIcon size={16} />} onSelect={findInNote}>在笔记中查找</MenuItem>
-                {!sample && <MenuItem icon={<CopyIcon size={16} />} disabled={!vault?.writable || busy}
-                  onSelect={() => openForm({ kind: 'copy', initial: noteName(doc.path) + ' 副本' })}>另存为…</MenuItem>}
-                <Menu.Sub>
-                  <Menu.SubTrigger className="menu-item" disabled={exporting || !doc}>
-                    <Download size={16} /><span>导出笔记</span><ChevronRight className="menu-sub-chevron" />
-                  </Menu.SubTrigger>
-                  <Menu.Portal>
-                    <Menu.SubContent className="menu" sideOffset={2} alignOffset={-5} collisionPadding={10}
-                      onFocusOutside={event => {
-                        if (event.target instanceof Element && event.target.hasAttribute('data-radix-menu-content')) {
-                          event.preventDefault();
-                        }
-                      }}>
-                      <MenuItem icon={<NoteIcon size={16} />} onSelect={() => void handleExport('docx')}>Word 文档 (.docx)</MenuItem>
-                      <MenuItem icon={<Printer size={16} />} onSelect={() => void handleExport('pdf')}>PDF 文档 (.pdf)</MenuItem>
-                      <MenuItem icon={<Globe size={16} />} onSelect={() => void handleExport('html')}>HTML 网页 (.html)</MenuItem>
-                      <MenuItem icon={<FileCode size={16} />} onSelect={() => void handleExport('md')}>Markdown (.md)</MenuItem>
-                      <MenuItem icon={<Image size={16} />} onSelect={() => void handleExport('png')}>照片 / 长图 (.png)</MenuItem>
-                    </Menu.SubContent>
-                  </Menu.Portal>
-                </Menu.Sub>
+              <Menu.Trigger asChild><IconButton label={t('app.moreNoteActions')}><MoreIcon /></IconButton></Menu.Trigger>
+              <MenuContent onCloseAutoFocus={event => {
+                if (!findOnMenuClose.current) return;
+                findOnMenuClose.current = false;
+                event.preventDefault();
+                findInNote();
+              }}>
+                <MenuItem icon={<SearchIcon size={16} />} shortcut={modifier + ' F'}
+                  onSelect={() => { findOnMenuClose.current = true; }}>{t('editor.findInNote')}</MenuItem>
+                <NoteActions note={currentTarget} favorite={liked} options={noteActions} actions={['favorite', 'link']} />
                 <Menu.Separator className="menu-separator" />
-                <NoteActions note={currentTarget} favorite={liked} options={noteActions} />
+                <MenuSubmenu label={t('app.viewAndSidebars')} icon={<PanelRight size={16} />}>
+                  <MenuItem icon={<OutlineIcon size={16} />} shortcut={modifier + ' ⇧ O'} selected={panel === 'outline'}
+                    onSelect={() => setPanel('outline')}>{t('editor.outline')}</MenuItem>
+                  <MenuItem icon={<LinkIcon size={16} />} selected={panel === 'backlinks'} onSelect={() => setPanel('backlinks')}>{t('editor.backlinks')}</MenuItem>
+                  <MenuItem icon={<Code size={16} />} shortcut={modifier + ' E'} selected={mode === 'source'}
+                    onSelect={() => changeMode(mode === 'source' ? 'write' : 'source')}>{t('editor.markdownSource')}</MenuItem>
+                  <MenuItem icon={<GraphIcon />} onSelect={() => openGraph(doc.path)}>{t('app.viewLocalGraph')}</MenuItem>
+                </MenuSubmenu>
+                {!sample && <MenuItem icon={<HistoryIcon size={16} />} onSelect={() => setHistoryOpen(true)}>{t('native.history')}</MenuItem>}
+                <MenuSubmenu label={t('export.note')} icon={<Download size={16} />} disabled={exporting}>
+                  <MenuItem icon={<NoteIcon size={16} />} onSelect={() => void handleExport('docx')}>{t('app.wordDocumentDocx')}</MenuItem>
+                  <MenuItem icon={<Printer size={16} />} onSelect={() => void handleExport('pdf')}>{t('app.pdfDocumentPdf')}</MenuItem>
+                  <MenuItem icon={<Globe size={16} />} onSelect={() => void handleExport('html')}>{t('app.htmlPageHtml')}</MenuItem>
+                  <MenuItem icon={<FileCode size={16} />} onSelect={() => void handleExport('md')}>Markdown (.md)</MenuItem>
+                  <MenuItem icon={<Image size={16} />} onSelect={() => void handleExport('png')}>{t('app.imagePng')}</MenuItem>
+                </MenuSubmenu>
+                {!sample && <MenuSubmenu label={t('app.fileActions')} icon={<FolderIcon size={16} />}>
+                  <MenuItem icon={<CopyIcon size={16} />} disabled={!vault?.writable || busy}
+                    onSelect={() => openForm({ kind: 'copy', initial: noteName(doc.path) + ' 副本' })}>{t('note.duplicateAction')}</MenuItem>
+                  <NoteActions note={currentTarget} favorite={liked} options={noteActions} actions={['rename', 'move', 'reveal']} />
+                </MenuSubmenu>}
+                {noteActions.files && <>
+                  <Menu.Separator className="menu-separator" />
+                  <NoteActions note={currentTarget} favorite={liked} options={noteActions} actions={['trash']} />
+                </>}
               </MenuContent>
             </Menu.Root>
           </div>}
@@ -1249,28 +1275,28 @@ export default function App() {
           onSelect={tabs.select} onClose={index => { tabs.close(index); }} onPin={tabs.pin} onMove={tabs.move} />}
         {(buffer.issue || isRecovered) && doc && <div className={'document-notice' + (hasProblem ? ' warning' : '')}>
           {hasProblem ? <CircleAlert size={16} /> : <RestoreIcon size={16} />}
-          <span>{buffer.issue?.message ?? '已恢复上次的编辑'}</span>
+          <span>{buffer.issue ? problem(buffer.issue).message : t('editor.recovered')}</span>
           {vault?.writable && <div>
-            {doc.writable && !hasProblem && <button onClick={() => void buffer.flush().catch(error => notify(problem(error).message))}>保存</button>}
-            {hasProblem && buffer.issue?.code !== 'conflict' && <button onClick={() => void buffer.flush().catch(error => notify(problem(error).message))}>重试</button>}
-            {buffer.issue && <button onClick={() => openForm({ kind: 'copy', initial: noteName(doc.path) + ' 副本' })}>另存为</button>}
-            {buffer.issue?.code === 'conflict' && doc.writable && <button onClick={() => setRemove({ kind: 'overwrite' })}>保留我的版本</button>}
-            {(buffer.issue?.code === 'conflict' || isRecovered) && <button onClick={() => setRemove({ kind: 'discard' })}>载入磁盘版本</button>}
+            {doc.writable && !hasProblem && <button onClick={() => void buffer.flush().catch(error => notify(problem(error).message))}>{t('common.save')}</button>}
+            {hasProblem && buffer.issue?.code !== 'conflict' && <button onClick={() => void buffer.flush().catch(error => notify(problem(error).message))}>{t('common.retry')}</button>}
+            {buffer.issue && <button onClick={() => openForm({ kind: 'copy', initial: noteName(doc.path) + ' 副本' })}>{t('note.saveAs')}</button>}
+            {buffer.issue?.code === 'conflict' && doc.writable && <button onClick={() => setRemove({ kind: 'overwrite' })}>{t('note.keepMyVersion')}</button>}
+            {(buffer.issue?.code === 'conflict' || isRecovered) && <button onClick={() => setRemove({ kind: 'discard' })}>{t('note.loadDiskVersion')}</button>}
           </div>}
         </div>}
         {sample && doc && <div className="document-notice">
           <ReadModeIcon size={16} />
-          <span>示例笔记库只能浏览。打开自己的文件夹后就可以写笔记了。</span>
-          <div><button onClick={() => void chooseVault()}>打开文件夹</button></div>
+          <span>{t('library.exampleReadOnly')}</span>
+          <div><button onClick={() => void chooseVault()}>{t('library.openFolder')}</button></div>
         </div>}
         {doc ? <>
           {canFormat && <div className="format-bar-wrap" data-open={showFormatBar} inert={!showFormatBar}>
             <div className="format-bar-inner">
-              <Toolbar.Root id="markdown-format-toolbar" className="format-bar" aria-label="Markdown 格式">
+              <Toolbar.Root id="markdown-format-toolbar" className="format-bar" aria-label={t('app.markdownFormatting')}>
                 <div className="format-group">
                   {mode === 'write' && <InsertMenu view={() => buffer.active.current?.view ?? null} notify={notify} disabled={busy} />}
                   {mode === 'write' && <Toolbar.Button asChild disabled={busy || !doc?.writable}>
-                    <IconButton label="插入图片" onMouseDown={event => event.preventDefault()} onClick={() => {
+                    <IconButton label={t('editor.insertImage')} onMouseDown={event => event.preventDefault()} onClick={() => {
                       const editorView = buffer.active.current?.view;
                       if (!editorView || !session || !doc) return;
                       void desktop.pickImage(session, doc.path, notify, pickedName => {
@@ -1282,11 +1308,11 @@ export default function App() {
                     }}><ImagePlus size={16} /></IconButton>
                   </Toolbar.Button>}
                   <Toolbar.Button asChild disabled={busy || !canUndo}>
-                    <IconButton label="撤销" shortcut={modifier + ' Z'} onMouseDown={event => event.preventDefault()}
+                    <IconButton label={t('common.undo')} shortcut={modifier + ' Z'} onMouseDown={event => event.preventDefault()}
                       onClick={() => changeHistory(undo)}><Undo2 size={16} /></IconButton>
                   </Toolbar.Button>
                   <Toolbar.Button asChild disabled={busy || !canRedo}>
-                    <IconButton label="重做" shortcut={modifier + ' ⇧ Z'} onMouseDown={event => event.preventDefault()}
+                    <IconButton label={t('common.redo')} shortcut={modifier + ' ⇧ Z'} onMouseDown={event => event.preventDefault()}
                       onClick={() => changeHistory(redo)}><Redo2 size={16} /></IconButton>
                   </Toolbar.Button>
                 </div>
@@ -1297,61 +1323,62 @@ export default function App() {
                 {formatGroups.map(group => <div className="format-group" key={group[0][0]}>
                   <Toolbar.Separator className="format-divider" />
                   {group.map(([kind, label, Icon, key]) => <Toolbar.Button key={kind} asChild disabled={busy}>
-                    <IconButton label={label} shortcut={key ? modifier + ' ' + key : undefined} onMouseDown={event => event.preventDefault()}
+                    <IconButton label={t(label)} shortcut={key ? modifier + ' ' + key : undefined} onMouseDown={event => event.preventDefault()}
                       onClick={() => applyMarkdown(buffer.active.current?.view ?? null, kind)}><Icon size={16} /></IconButton>
                   </Toolbar.Button>)}
                 </div>)}
               </Toolbar.Root>
             </div>
           </div>}
-          <div className={'document-view' + (sidePanel ? ' with-outline' : '')} key={buffer.loaded!.version}>
+          <div className={'document-view' + (sidePanel ? ' with-note-panel' : '')} key={buffer.loaded!.version}>
+            {sidePanel && panes.noteSeparator}
             {session && <Editor text={doc.text} readOnly={!doc.writable || locked} visible={mode !== 'read'} focus={focusEditor}
               source={mode === 'source'} session={session} path={doc.path} attach={onAttachEditor} change={onChangeText}
               notify={onNotify} onBlockEditing={onBlockEditing} save={onSaveNote} status={status}
-              saveIssue={buffer.issue?.message} catalog={completions} tagRow={tagRow}
+              saveIssue={buffer.issue ? problem(buffer.issue).message : undefined} catalog={completions} tagRow={tagRow}
               onLink={onEditorLink} />}
             {mode === 'read' && preview?.draftId === doc.draftId && session && <div className="preview-scroller">
-              <Suspense fallback={<div className="preview-loading" role="status" aria-label="正在载入阅读模式"><LoaderCircle size={20} className="spin" /></div>}>
-                <Preview session={session} snapshot={preview} note={note} outline={panel === 'outline'}
-                  onOutline={value => setPanel(value ? 'outline' : '')} tagRow={tagRow}
-                  outlineHeader={<PanelTabs kind="outline" onKind={setPanel} />}
-                  onTag={tag => selectScope({ kind: 'tag', value: tag })} onLink={follow} notify={notify} />
-              </Suspense>
+              <Preview session={session} snapshot={preview} note={note} outlineHost={panel === 'outline' ? readOutlineHost : null}
+                fallback={<div className="preview-loading" role="status" aria-label={t('app.loadingReadingMode')}><LoaderCircle size={20} className="spin" /></div>}
+                tagRow={tagRow}
+                onTag={tag => selectScope({ kind: 'tag', value: tag })} onLink={follow} notify={notify} />
             </div>}
-            {session && <NotePanel kind={panel} onKind={setPanel} reading={mode === 'read'} session={session} path={doc.path}
+            {session && <NotePanel kind={panel} onClose={() => setPanel('')} reading={mode === 'read'} session={session} path={doc.path}
+              onReadOutlineHost={setReadOutlineHost}
               notes={shape} title={note?.title || noteName(doc.path)} writable={!!vault?.writable && !sample}
               view={() => buffer.active.current?.view ?? null} onOpen={openAt} notify={notify} />}
           </div>
         </> : <div className="empty-document">
-          <h1>{vault ? '选择一篇笔记' : '打开笔记库'}</h1>
+          <h1>{vault ? t('note.select') : t('library.open')}</h1>
           <div className="empty-document-actions">
             {(sample || vault?.writable) && <button type="button" className="button" onClick={() => newNote()}>
-              <NewNoteIcon size={15} />新建笔记
+              <NewNoteIcon size={15} />{t('note.new')}
             </button>}
             {vault ? <button type="button" className="button" onClick={() => openSearch()}>
-              <SearchIcon size={15} />搜索笔记
+              <SearchIcon size={15} />{t('search.notes')}
             </button> : <button type="button" className="button" onClick={() => void chooseVault()}>
-              <FolderOpenIcon size={15} />打开文件夹
+              <FolderOpenIcon size={15} />{t('library.openFolder')}
             </button>}
           </div>
         </div>}
         {doc && <footer className="status-bar">
-          <span>{wordCount} 字</span>
+          <NoteWordCount key={buffer.loaded?.version} view={getEditorView} text={doc.text} mode={mode} />
         </footer>}
       </main>
-      {graph && session && <Suspense fallback={<div className="preview-loading" role="status" aria-label="正在打开关系图谱"><LoaderCircle size={20} className="spin" /></div>}><RelationWorkspace key={session} session={session} catalog={shape}
+      {graph && session && <RelationWorkspace key={session} session={session} catalog={shape}
+        fallback={<div className="preview-loading" role="status" aria-label={t('app.openingNoteGraph')}><LoaderCircle size={20} className="spin" /></div>}
         indexing={catalog.indexing} history={relationHistory} center={graph.center} activePath={doc?.path}
         inert={drawerOpen} onCenter={center => setGraph({ center })} onExit={() => setGraph(null)}
-        onOpen={path => void openNote(path)} /></Suspense>}
+        onOpen={path => void openNote(path)} />}
     </div>
     {toastPresence.mounted && <div className="toast" data-state={toastPresence.state} role="status"
       onMouseEnter={() => holdToast(true)} onMouseLeave={() => holdToast(false)}>
       <span>{message || toastText}</span>
       {toastAction && <button type="button" className="toast-action" onClick={() => { toastAction.run(); setMessage(''); }}>{toastAction.label}</button>}
-      <IconButton label="关闭提示" onClick={() => setMessage('')}><CloseIcon size={16} /></IconButton>
+      <IconButton label={t('app.dismissNotification')} onClick={() => setMessage('')}><CloseIcon size={16} /></IconButton>
     </div>}
-    {session && (search || searchMounted) && <Suspense fallback={null}><SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
-      initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} /></Suspense>}
+    {session && (search || searchMounted) && <SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
+      initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} />}
     <Modal open={!!form} onOpenChange={value => { if (!value && !busy) setForm(null); }} title={formTitle}
       description={form?.kind === 'rename' ? form.target.path : form?.kind === 'rename-folder' ? form.path : form?.parent || undefined}
       onOpenAutoFocus={event => {
@@ -1361,54 +1388,54 @@ export default function App() {
         if (form?.initial) nameInput.current.select();
       }}>
       <form className="dialog-form" onSubmit={submitName}>
-        <label htmlFor="item-name">{folderForm ? '文件夹名称' : '文件名'}</label>
-        <div className="name-input" ref={nameFieldBox}><input id="item-name" ref={nameInput} value={name} placeholder={folderForm ? '新文件夹' : '未命名'}
+        <label htmlFor="item-name">{folderForm ? t('note.folderName') : t('note.fileName')}</label>
+        <div className="name-input" ref={nameFieldBox}><input id="item-name" ref={nameInput} value={name} placeholder={folderForm ? t('app.newFolder') : t('note.untitled')}
           maxLength={180}
           onChange={event => { setName(event.target.value); setFormError(''); }} />
           {!folderForm && <span>{form?.kind === 'rename' ? fileName(form.target.path).slice(-3) : '.md'}</span>}
         </div>
         {formError && <p className="field-error" role="alert">{formError}</p>}
-        <div className="dialog-actions"><button type="button" className="button" disabled={busy} onClick={() => setForm(null)}>取消</button>
-          <button type="submit" className="button primary" disabled={busy || !name.trim()}>{renameForm || form?.kind === 'copy' ? '保存' : '创建'}</button></div>
+        <div className="dialog-actions"><button type="button" className="button" disabled={busy} onClick={() => setForm(null)}>{t('common.cancel')}</button>
+          <button type="submit" className="button primary" disabled={busy || !name.trim()}>{renameForm || form?.kind === 'copy' ? t('common.save') : t('common.create')}</button></div>
       </form>
     </Modal>
-    <Modal open={!!blocked} onOpenChange={value => { if (!value) setBlocked(null); }} title="保存未完成" description={blocked?.text}>
-      <div className="dialog-actions"><button className="button" onClick={() => setBlocked(null)}>继续编辑</button>
+    <Modal open={!!blocked} onOpenChange={value => { if (!value) setBlocked(null); }} title={t('editor.saveIncomplete')} description={blocked?.text}>
+      <div className="dialog-actions"><button className="button" onClick={() => setBlocked(null)}>{t('editor.continueEditing')}</button>
         <button className="button primary" disabled={busy} onClick={() => {
           if (blocked) void run(async () => { await buffer.keepDraft(); setBlocked(null); await blocked.next(); });
-        }}>保留草稿并继续</button></div>
+        }}>{t('note.keepDraft')}</button></div>
     </Modal>
     <Modal open={!!remove} onOpenChange={value => { if (!value && !busy) setRemove(null); }}
-      title={remove?.kind === 'discard' ? '载入磁盘版本' : remove?.kind === 'overwrite' ? '保留我的版本' : '移到废纸篓'}
-      description={remove?.kind === 'trash' ? '将「' + remove.target.path + '」移到系统废纸篓。'
-        : remove?.kind === 'trash-folder' ? '将「' + remove.path + '」及其中的内容移到系统废纸篓。'
-          : remove?.kind === 'overwrite' ? '用当前内容覆盖磁盘上的版本，磁盘版本会保留在历史版本中。' : '将放弃这篇笔记尚未提交的编辑。'}>
-      <div className="dialog-actions"><button className="button" disabled={busy} onClick={() => setRemove(null)}>取消</button>
+      title={remove?.kind === 'discard' ? t('note.loadDiskVersion') : remove?.kind === 'overwrite' ? t('note.keepMyVersion') : t('note.trash')}
+      description={remove?.kind === 'trash' ? t('note.confirmTrash', { path: remove.target.path })
+        : remove?.kind === 'trash-folder' ? t('folder.confirmTrash', { path: remove.path })
+          : remove?.kind === 'overwrite' ? t('app.replaceDiskVersionYourCurrentEditsDisk') : t('app.discardUnsavedChangesNote')}>
+      <div className="dialog-actions"><button className="button" disabled={busy} onClick={() => setRemove(null)}>{t('common.cancel')}</button>
         <button className="button destructive" disabled={busy} onClick={() => void removeNote()}>
-          {remove?.kind === 'discard' ? '放弃编辑' : remove?.kind === 'overwrite' ? '覆盖磁盘版本' : '移到废纸篓'}</button></div>
+          {remove?.kind === 'discard' ? t('note.discardEdits') : remove?.kind === 'overwrite' ? t('note.overwriteDisk') : t('note.trash')}</button></div>
     </Modal>
-    <Modal open={!!moving} onOpenChange={value => { if (!value && !busy) setMoving(null); }} title="移动到"
+    <Modal open={!!moving} onOpenChange={value => { if (!value && !busy) setMoving(null); }} title={t('note.moveTo')}
       description={moving ? moving.path : undefined}>
       <div className="dialog-list folder-choices">{moving && moveTargets.map(folder => {
         const here = folderName(moving.path) === folder;
         return <button key={folder || '/'} disabled={busy || here} aria-current={here ? 'true' : undefined}
           style={{ paddingInlineStart: 10 + (folder ? folder.split('/').length : 0) * 14 }}
           onClick={() => void moveNote(moving, folder)}>
-          <FolderIcon size={17} />{folder ? fileName(folder) : vault?.name ?? '笔记库'}{here && <small>当前位置</small>}
+          <FolderIcon size={17} />{folder ? fileName(folder) : vault?.name ?? t('library.name')}{here && <small>{t('app.currentLocation')}</small>}
         </button>;
       })}</div>
     </Modal>
-    <Modal open={recover !== null} onOpenChange={value => { if (!value) setRecover(null); }} title="恢复草稿">
+    <Modal open={recover !== null} onOpenChange={value => { if (!value) setRecover(null); }} title={t('note.recoverDrafts')}>
       {recover?.length ? <div className="dialog-list">{recover.map(draft => <button key={draft.id}
         onClick={() => { setRecover(null); void openNote(draft.path, { draftId: draft.id }); }}><NoteIcon size={17} />{noteName(draft.path)}<ChevronRight size={14} /></button>)}</div>
-        : <p className="modal-description">没有待恢复的草稿。</p>}
+        : <p className="modal-description">{t('note.noDrafts')}</p>}
     </Modal>
     {relink.dialog}
     {bulk.dialogs}
     {session && doc && historyOpen && <VersionHistory open={historyOpen} onOpenChange={setHistoryOpen} session={session} path={doc.path}
       view={() => buffer.active.current?.view ?? null} writable={!!doc.writable && !locked} save={() => buffer.flush()} notify={notify} />}
-    {(settingsOpen || settingsMounted) && <Suspense fallback={null}><SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings}
+    {(settingsOpen || settingsMounted) && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings}
       vault={vault} session={session} onOpenVault={onOpenVault} onOpenRestored={onOpenRestored}
-      onRevealVault={onRevealVault} notify={notify} flush={flushNote} templates={templates.map(item => item.path)} /></Suspense>}
+      onRevealVault={onRevealVault} notify={notify} flush={flushNote} templates={templates.map(item => item.path)} />}
   </TooltipProvider>;
 }

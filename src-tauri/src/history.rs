@@ -104,11 +104,11 @@ impl History {
 
     pub fn read(&self, path: &str, id: &str) -> Result<Vec<u8>> {
         // Only names this module writes are ever opened.
-        parse_id(id).ok_or_else(|| Error::new("missing", "找不到这个历史版本"))?;
+        parse_id(id).ok_or_else(|| Error::new("missing", "error.versionMissing"))?;
         match fs::read(self.folder(path).join(id)) {
             Ok(bytes) => Ok(bytes),
             Err(e) if e.kind() == ErrorKind::NotFound => {
-                Err(Error::new("missing", "找不到这个历史版本"))
+                Err(Error::new("missing", "error.versionMissing"))
             }
             Err(e) => Err(e.into()),
         }

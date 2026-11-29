@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { ArrowLeft, Maximize, Minus, Plus } from 'lucide-react';
 import { wheelReader, type RelationPlot } from './relation-model';
@@ -651,14 +652,14 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
 
   return <>
     <canvas ref={canvasRef} className="relation-canvas" tabIndex={0}
-      aria-label="星空画布：方向键平移，加减号缩放，方括号键在相邻的星之间切换，Shift 加方括号键依次切换所有笔记，回车打开笔记" />
-    <div className="relation-zoom" role="group" aria-label="图谱缩放">
-      {canBack && <><IconButton label="返回上一个星图视角" shortcut="Esc" onClick={() => controls.current?.back()}><ArrowLeft /></IconButton><span /></>}
-      <IconButton label="缩小图谱" onClick={() => controls.current?.zoom(1 / 1.22)}><Minus /></IconButton>
-      <output ref={readout} aria-label="图谱缩放比例">100%</output>
-      <IconButton label="放大图谱" onClick={() => controls.current?.zoom(1.22)}><Plus /></IconButton>
+      aria-label={t('relations.starMapArrowKeysPanPlusOr')} />
+    <div className="relation-zoom" role="group" aria-label={t('relations.graphZoom')}>
+      {canBack && <><IconButton label={t('relations.backPreviousStarMapView')} shortcut="Esc" onClick={() => controls.current?.back()}><ArrowLeft /></IconButton><span /></>}
+      <IconButton label={t('relations.zoomOutLabel')} onClick={() => controls.current?.zoom(1 / 1.22)}><Minus /></IconButton>
+      <output ref={readout} aria-label={t('relations.graphZoomLevel')}>100%</output>
+      <IconButton label={t('relations.zoomInLabel')} onClick={() => controls.current?.zoom(1.22)}><Plus /></IconButton>
       <span />
-      <IconButton label="适应窗口" shortcut="0" onClick={() => controls.current?.fit()}><Maximize /></IconButton>
+      <IconButton label={t('relations.fitWindow')} shortcut="0" onClick={() => controls.current?.fit()}><Maximize /></IconButton>
     </div>
   </>;
 }

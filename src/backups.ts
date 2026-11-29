@@ -1,7 +1,8 @@
+import { t } from './i18n';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { desktop, native } from './desktop';
 import { exampleSession } from './examples';
-import { problem, type Vault } from './types';
+import { problem, type Problem, type Vault } from './types';
 
 export interface BackupConfig {
   enabled: boolean;
@@ -12,7 +13,7 @@ export interface BackupConfig {
   last: number;
   /** When the last attempt failed, so a failing backup is not retried on every focus. */
   failed: number;
-  error: string;
+  error: string | Problem;
 }
 
 export const defaultBackup: BackupConfig = { enabled: false, dir: '', interval: 'daily', keep: 10, last: 0, failed: 0, error: '' };
@@ -43,21 +44,21 @@ export const useBackupConfig = (vaultId: string) => useSyncExternalStore(subscri
 
 const running = new Set<string>();
 
-/** Saves the open note, then writes a backup into the chosen folder. Resolves the error message, or ''. */
-export async function backupNow(session: string, vaultId: string, flush: () => Promise<void>) {
+/** Saves the open note, then writes a backup into the chosen folder. */
+export async function backupNow(session: string, vaultId: string, flush: () => Promise<void>): Promise<Problem | null> {
   const config = backupConfig(vaultId);
-  if (!config.dir || running.has(vaultId)) return '';
+  if (!config.dir || running.has(vaultId)) return null;
   running.add(vaultId);
   try {
     // A note that cannot be saved right now still leaves the rest of the library worth backing up.
     await flush().catch(() => {});
     await desktop.backupTo(session, config.dir, Math.max(1, config.keep));
     updateBackup(vaultId, { last: Date.now(), failed: 0, error: '' });
-    return '';
+    return null;
   } catch (error) {
-    const message = problem(error).message;
-    updateBackup(vaultId, { failed: Date.now(), error: message });
-    return message;
+    const issue = problem(error);
+    updateBackup(vaultId, { failed: Date.now(), error: issue });
+    return issue;
   } finally {
     running.delete(vaultId);
   }
@@ -80,7 +81,7 @@ export function useAutoBackup(vault: Vault | null, flush: () => Promise<void>, n
     const check = () => {
       if (!due(backupConfig(vaultId))) return;
       void backupNow(session, vaultId, () => latest.current.flush()).then(error => {
-        if (error) latest.current.notify('自动备份失败：' + error);
+        if (error) latest.current.notify(t('backup.automaticBackupFailed', { detail: problem(error).message }));
       });
     };
     // Not in the first seconds after opening: the library is still being read then.

@@ -1,3 +1,5 @@
+import { t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import {
   createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore,
   type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent,
@@ -202,7 +204,7 @@ function DiagramLabel({ value, actions, name, className, placeholder, area, note
   return <Field ref={(element: HTMLInputElement | HTMLTextAreaElement | null) => { input.current = element; }}
     className={className + ' nodrag nopan' + (area ? ' nowheel' : '') + (primed ? ' is-primed' : '')}
     data-primed={primed ? '' : undefined} rows={area && !note ? 1 : undefined}
-    aria-label={primed ? '输入以编辑' + name : name} placeholder={primed ? undefined : placeholder} maxLength={limit} defaultValue={primed ? '' : value}
+    aria-label={primed ? t('graph.typeEdit', { name }) : name} placeholder={primed ? undefined : placeholder} maxLength={limit} defaultValue={primed ? '' : value}
     onChange={event => {
       if (latest.current.primed) {
         const text = event.currentTarget.value;
@@ -274,8 +276,8 @@ function DiagramLabel({ value, actions, name, className, placeholder, area, note
 }
 
 const corners = [
-  { x: -1, y: -1, name: '左上' }, { x: 1, y: -1, name: '右上' },
-  { x: 1, y: 1, name: '右下' }, { x: -1, y: 1, name: '左下' },
+  { x: -1, y: -1, get name() { return t('graph.upperLeft'); } }, { x: 1, y: -1, get name() { return t('graph.upperRight'); } },
+  { x: 1, y: 1, get name() { return t('graph.lowerRight'); } }, { x: -1, y: 1, get name() { return t('graph.lowerLeft'); } },
 ];
 
 const position = { top: Position.Top, right: Position.Right, bottom: Position.Bottom, left: Position.Left };
@@ -305,18 +307,18 @@ function TransformControls({ node, adjust }: Pick<CanvasNode['data'], 'node' | '
   const zoom = useStore(state => state.transform[2]);
   const { width, height } = nodeSize(node);
   return <div className="diagram-transform" style={{ '--handle-scale': 1 / zoom } as CSSProperties}>
-    {corners.map(corner => <button key={corner.name} type="button" className="diagram-resize nodrag nopan"
-      aria-label={'调整' + corner.name + '角'} tabIndex={-1} onPointerDown={event => adjust(event, corner)}
+    {corners.map(corner => <button key={corner.x + ':' + corner.y} type="button" className="diagram-resize nodrag nopan"
+      aria-label={t('graph.resizeFrom', { name: corner.name })} tabIndex={-1} onPointerDown={event => adjust(event, corner)}
       style={{ left: (corner.x + 1) * width / 2, top: (corner.y + 1) * height / 2,
         cursor: corner.x === corner.y ? 'nwse-resize' : 'nesw-resize' }} />)}
     <span className="diagram-rotate-stem" style={{ left: width / 2, height: 16 / zoom, top: -16 / zoom }} />
-    <button type="button" className="diagram-rotate nodrag nopan" aria-label="旋转图形" tabIndex={-1}
+    <button type="button" className="diagram-rotate nodrag nopan" aria-label={t('graph.rotateShape')} tabIndex={-1}
       onPointerDown={event => adjust(event, 'rotate')}
       style={{ left: width / 2, top: -26 / zoom }}><RotateCw size={12} /></button>
   </div>;
 }
 
-const quickNames: Record<Port, string> = { top: '向上添加并连接', right: '向右添加并连接', bottom: '向下添加并连接', left: '向左添加并连接' };
+const quickNames: Record<Port, string> = { get top() { return t('graph.addAndConnectAbove'); }, get right() { return t('graph.addAndConnectRight'); }, get bottom() { return t('graph.addAndConnectBelow'); }, get left() { return t('graph.addAndConnectLeft'); } };
 
 /** Whimsical-style "+" arrows on the sides of a shape that create the next connected shape. */
 function QuickAdd({ node, add, selected, linked }: { node: GraphNode; add(port: Port): void; selected: boolean; linked: string }) {
@@ -346,11 +348,11 @@ function TopicControls({ node, actions, selected }: {
   const Chevron = side === 'down' ? ChevronDown : side === 'left' ? ChevronRight : ChevronLeft;
   const controlSide = side === 'down' ? 'down' : side === 'left' ? 'left' : 'right';
   return <div className="topic-controls" data-side={controlSide} style={{ '--topic-zoom': 1 / zoom } as CSSProperties}>
-    {selected && <IconButton label="添加子级" shortcut={topicKeys.child} onClick={event => {
+    {selected && <IconButton label={t('graph.addChildTopic')} shortcut={topicKeys.child} onClick={event => {
       event.stopPropagation();
       actions.insert('child');
     }}><Plus size={14} /></IconButton>}
-    {children > 0 && (selected || collapsed) && <IconButton label={collapsed ? '展开子级（' + descendants + '）' : '折叠子级'}
+    {children > 0 && (selected || collapsed) && <IconButton label={collapsed ? t('graph.expandChildTopics', { value: descendants }) : t('graph.collapseChildTopics')}
       shortcut={topicKeys.fold} className={collapsed ? 'topic-fold-count' : undefined} onClick={event => {
         event.stopPropagation();
         actions.fold();
@@ -373,7 +375,7 @@ function TopicProgressRing({ done, total }: { done: number; total: number }) {
   const ratio = total > 0 ? Math.min(1, done / total) : 0;
   const r = 5.5;
   const c = 2 * Math.PI * r;
-  return <span className="topic-progress-ring" data-complete={done === total || undefined} title={`子待办进度：${done} / ${total}`} aria-label={`已完成 ${done} / ${total} 项待办`}>
+  return <span className="topic-progress-ring" data-complete={done === total || undefined} title={t('graph.subtaskProgress', { current: done, count: total })} aria-label={t('graph.completedTasks', { current: done, count: total })}>
     <svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true">
       <circle className="topic-progress-track" cx="8" cy="8" r={r} />
       <circle className="topic-progress-arc" cx="8" cy="8" r={r} strokeDasharray={c} strokeDashoffset={c * (1 - ratio)} />
@@ -483,7 +485,7 @@ function MindDecorationLayer({ block, onSelectTopic, onPatchTopic }: DecorationP
     </svg>
     {editing && <input ref={inputRef} type="text" className="mind-deco-input nodrag nopan"
       value={editing.value} maxLength={60}
-      aria-label={editing.kind === 'boundary' ? '编辑外框名称' : '编辑概要内容'}
+      aria-label={editing.kind === 'boundary' ? t('graph.editBoundaryName') : t('graph.editSummaryText')}
       style={{ left: editing.rect.x, top: editing.rect.y, width: editing.rect.width, height: editing.rect.height }}
       onChange={event => setEditing(prev => prev ? { ...prev, value: event.target.value } : null)}
       onPointerDown={event => event.stopPropagation()}
@@ -542,6 +544,7 @@ export function sceneObstacles(state: { nodeLookup: Map<string, InternalNode<Can
 }
 
 const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, positionAbsoluteX, positionAbsoluteY }: NodeProps<CanvasNode>) {
+  useLocale();
   const { node, label, editable, loadImage } = data;
   const canvas = useContext(CanvasState);
   const soleActive = useCanvasFact(facts => facts.active && facts.sole === id);
@@ -591,7 +594,7 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
   const actions = label ?? primed;
   const layout = labelLayout(node);
   const lines = Math.max(1, Math.floor((layout.box.height - layout.padY * 2 + 2) / layout.line));
-  const name = topic ? '主题名称' : note ? '便签内容' : node.shape === 'text' ? '文字' : '节点名称';
+  const name = topic ? t('graph.topicName') : note ? t('graph.stickyNoteText') : node.shape === 'text' ? t('graph.textLabel') : t('graph.nodeName');
   const located = { ...node, x: positionAbsoluteX, y: positionAbsoluteY };
   const frame = nodeRect(located);
   const shapeTools = editable && data.controls && selected && !dragging && !label && !locked;
@@ -620,7 +623,7 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
               <div className="diagram-topic-row">
                 {node.topic?.todo && <button type="button" className="topic-todo nodrag nopan"
                   data-done={node.topic.todo === 'done' || undefined}
-                  aria-label={node.topic.todo === 'done' ? '标记为未完成' : '标记为已完成'}
+                  aria-label={node.topic.todo === 'done' ? t('graph.markAsIncomplete') : t('graph.markAsComplete')}
                   onPointerDown={event => event.stopPropagation()}
                   onClick={event => {
                     event.stopPropagation();
@@ -633,13 +636,13 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
                   {!label && <span className="diagram-topic-text" data-done={node.topic?.todo === 'done' || undefined}>
                     {topicLines(node.label, topicTextWidth(node)).join('\n')}
                   </span>}
-                  {actions && <DiagramLabel value={node.label} actions={actions} name={name} placeholder="新主题" className="diagram-label-input" />}
+                  {actions && <DiagramLabel value={node.label} actions={actions} name={name} placeholder={t('graph.newTopic')} className="diagram-label-input" />}
                 </div>
                 {topic.progress && topic.progress.total > 0 && !label && <TopicProgressRing done={topic.progress.done} total={topic.progress.total} />}
                 {(node.topic?.note || node.topic?.link) && !label && <div className="topic-meta-icons">
                   {node.topic?.note && <Popover.Root>
                     <Popover.Trigger asChild>
-                      <button type="button" className="topic-meta-btn nodrag nopan" aria-label="查看备注" title={node.topic.note}
+                      <button type="button" className="topic-meta-btn nodrag nopan" aria-label={t('graph.showNote')} title={node.topic.note}
                         onPointerDown={event => event.stopPropagation()} onClick={event => event.stopPropagation()}>
                         <FileText size={12} />
                       </button>
@@ -647,12 +650,12 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
                     <Popover.Portal>
                       <Popover.Content className="canvas-style-panel topic-note-popover nodrag nopan" side="bottom" align="center" sideOffset={8}
                         collisionPadding={12} onPointerDown={event => event.stopPropagation()}>
-                        <div className="topic-note-popover-head">主题备注</div>
+                        <div className="topic-note-popover-head">{t('graph.topicNotes')}</div>
                         <p className="topic-note-popover-body">{node.topic.note}</p>
                       </Popover.Content>
                     </Popover.Portal>
                   </Popover.Root>}
-                  {node.topic?.link && <button type="button" className="topic-meta-btn nodrag nopan" aria-label="打开外部链接" title={node.topic.link}
+                  {node.topic?.link && <button type="button" className="topic-meta-btn nodrag nopan" aria-label={t('graph.openExternalLink')} title={node.topic.link}
                     onPointerDown={event => event.stopPropagation()}
                     onClick={event => {
                       event.stopPropagation();
@@ -669,7 +672,7 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
               height: layout.box.height, padding: layout.padY + 'px ' + layout.padX + 'px' }}>
               {!label && node.label && <span className="diagram-label" style={{ WebkitLineClamp: lines }}>{node.label}</span>}
               {actions && <DiagramLabel value={node.label} actions={actions} name={name} area note={note} limit={labelLimit}
-                placeholder={note ? '写点什么…' : node.shape === 'text' ? '输入文字' : undefined} className="diagram-label-input" />}
+                placeholder={note ? t('graph.writeSomething') : node.shape === 'text' ? t('graph.enterText') : undefined} className="diagram-label-input" />}
             </span>}
         </>}
       {data.controls && selected && !label && !locked && (isGraphShape(node.shape) || note) && <TransformControls node={node} adjust={data.adjust} />}
@@ -679,23 +682,23 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
     {node.shape !== 'ink' && ports.map(port => {
       const at = nodePort(node, port), box = handleBox[at.side];
       return <Handle key={port} className={'diagram-port' + (topic ? ' topic-port' : '')} type="source" id={port} position={position[at.side]} isConnectable={editable}
-        aria-label={{ top: '上方连线端口', right: '右侧连线端口', bottom: '下方连线端口', left: '左侧连线端口' }[port]}
+        aria-label={{ top: t('graph.topConnectorPort'), right: t('graph.rightConnectorPort'), bottom: t('graph.bottomConnectorPort'), left: t('graph.leftConnectorPort') }[port]}
         style={{ left: at.x, top: at.y, right: 'auto', bottom: 'auto', transform: box.transform, '--port-dot': box.dot } as CSSProperties} />;
     })}
     {quick && <QuickAdd node={node} add={data.quickAdd!} selected={!!selected} linked={data.linked ?? ''} />}
-    {shapeTools && <CanvasToolbar rect={frame} avoid={avoid} label={note ? '便签工具' : '图形工具'}
+    {shapeTools && <CanvasToolbar rect={frame} avoid={avoid} label={note ? t('graph.stickyNoteTools') : t('graph.shapeTools')}
       reserve={{ top: isGraphShape(node.shape) || note ? 30 : 6, side: data.quickAdd ? 30 : 6, bottom: data.quickAdd ? 30 : 6 }}>
       <NodeActions node={node} change={data.change} edit={data.edit} duplicate={data.duplicate} stack={data.stack} remove={data.remove}
         lock={data.lock} onExport={exportable ? exportSelection : undefined} />
     </CanvasToolbar>}
-    {locked && data.lock && selected && !dragging && <CanvasToolbar rect={frame} avoid={avoid} label="已锁定">
-      <IconButton label="解锁" shortcut={canvasKeys.lock} onClick={data.lock}><LockOpen size={16} /></IconButton>
+    {locked && data.lock && selected && !dragging && <CanvasToolbar rect={frame} avoid={avoid} label={t('graph.locked')}>
+      <IconButton label={t('graph.unlock')} shortcut={canvasKeys.lock} onClick={data.lock}><LockOpen size={16} /></IconButton>
     </CanvasToolbar>}
-    {topic && data.topic && selected && !dragging && !label && <CanvasToolbar rect={frame} avoid={avoid} label="主题工具"
+    {topic && data.topic && selected && !dragging && !label && <CanvasToolbar rect={frame} avoid={avoid} label={t('graph.topicTools')}
       reserve={{ side: 34, top: 6, bottom: topic.side === 'down' ? 34 : 6 }}>
-      <IconButton label="编辑主题" shortcut="F2" onClick={data.edit}><Type size={16} /></IconButton>
-      <IconButton label="添加子级" shortcut={topicKeys.child} onClick={() => data.topic?.insert('child')}><GitBranchPlus size={16} /></IconButton>
-      <IconButton label="添加同级" shortcut={topicKeys.sibling} onClick={() => data.topic?.insert('sibling')}><BetweenHorizontalEnd size={16} /></IconButton>
+      <IconButton label={t('graph.editTopic')} shortcut="F2" onClick={data.edit}><Type size={16} /></IconButton>
+      <IconButton label={t('graph.addChildTopic')} shortcut={topicKeys.child} onClick={() => data.topic?.insert('child')}><GitBranchPlus size={16} /></IconButton>
+      <IconButton label={t('graph.addSiblingTopic')} shortcut={topicKeys.sibling} onClick={() => data.topic?.insert('sibling')}><BetweenHorizontalEnd size={16} /></IconButton>
       <span className="canvas-separator" />
       {(root || topic.children > 0) && <MindStructurePicker
         value={root ? topicLayout(node) : node.topic?.layout}
@@ -703,23 +706,23 @@ const DiagramNode = memo(function DiagramNode({ data, id, selected, dragging, po
         isRoot={root}
         onChange={data.topic.structure} />}
       <TopicMetaPanel topic={node.topic} canSummarize={topic.children > 0} onPatch={data.topic.patch} />
-      <IconButton label="关联到其他主题" onClick={data.topic.relate}><Link2 size={15} /></IconButton>
+      <IconButton label={t('graph.linkAnotherTopic')} onClick={data.topic.relate}><Link2 size={15} /></IconButton>
       <Menu.Root>
-        <Menu.Trigger asChild><IconButton label="更多主题操作"><Ellipsis size={16} /></IconButton></Menu.Trigger>
+        <Menu.Trigger asChild><IconButton label={t('graph.moreTopicActions')}><Ellipsis size={16} /></IconButton></Menu.Trigger>
         <MenuContent align="end">
           <MenuItem onSelect={() => data.topic?.patch({ boundary: node.topic?.boundary ? undefined : { label: '重点区域' } })}>
-            {node.topic?.boundary ? '移除外框' : '添加外框'}
+            {node.topic?.boundary ? t('graph.removeBoundary') : t('graph.addBoundary')}
           </MenuItem>
           {topic.children > 0 && <MenuItem onSelect={() => data.topic?.patch({ summary: node.topic?.summary ? undefined : '阶段小结' })}>
-            {node.topic?.summary ? '移除概要' : '添加概要'}
+            {node.topic?.summary ? t('graph.removeSummary') : t('graph.addSummary')}
           </MenuItem>}
           {exportable && <>
             <Menu.Separator className="menu-separator" />
-            <MenuItem icon={<Download size={15} />} onSelect={() => exportSelection('download')}>下载为图片</MenuItem>
-            <MenuItem icon={<Copy size={15} />} onSelect={() => exportSelection('copy')}>复制图片到粘贴板</MenuItem>
+            <MenuItem icon={<Download size={15} />} onSelect={() => exportSelection('download')}>{t('graph.downloadAsImage')}</MenuItem>
+            <MenuItem icon={<Copy size={15} />} onSelect={() => exportSelection('copy')}>{t('graph.copyImageClipboard')}</MenuItem>
           </>}
           <Menu.Separator className="menu-separator" />
-          <MenuItem icon={<Trash2 size={15} />} danger onSelect={data.remove}>删除主题</MenuItem>
+          <MenuItem icon={<Trash2 size={15} />} danger onSelect={data.remove}>{t('graph.deleteTopic')}</MenuItem>
         </MenuContent>
       </Menu.Root>
     </CanvasToolbar>}
@@ -765,7 +768,7 @@ function DiagramEdge({ data, id, selected, sourceX, sourceY, targetX, targetY, s
     {geometry.startArrow && <polygon points={geometry.startArrow} fill={color} className="diagram-arrow" />}
     {geometry.endArrow && <polygon points={geometry.endArrow} fill={color} className="diagram-arrow" />}
     {selected && controls && !label && !locked && geometry.bendAxis && <EdgeLabelRenderer>
-      <button type="button" tabIndex={-1} aria-label="拖动连线拐点" className="diagram-bend nodrag nopan"
+      <button type="button" tabIndex={-1} aria-label={t('graph.dragAdjustConnectorBend')} className="diagram-bend nodrag nopan"
         style={{
           left: center.x, top: center.y,
           cursor: geometry.bendAxis === 'both' ? 'grab' : geometry.bendAxis === 'x' ? 'ew-resize' : 'ns-resize',
@@ -787,12 +790,12 @@ function DiagramEdge({ data, id, selected, sourceX, sourceY, targetX, targetY, s
         }}
         onDoubleClick={event => { event.stopPropagation(); data.edit(); }}>
         {!label && edge.label}
-        {actions && <DiagramLabel value={edge.label ?? ''} actions={actions} name="连线文字" className="diagram-edge-input" />}
+        {actions && <DiagramLabel value={edge.label ?? ''} actions={actions} name={t('graph.connectorText')} className="diagram-edge-input" />}
       </div>
     </EdgeLabelRenderer>}
     {selected && controls && !label && <CanvasToolbar rect={{ x: center.x - 14, y: center.y - 14, width: 28, height: 28 }}
-      avoid={near => sceneObstacles(store.getState(), new Set(), near)} label={locked ? '已锁定' : '连线工具'}>
-      {locked ? <IconButton label="解锁" shortcut={canvasKeys.lock} onClick={data.lock}><LockOpen size={16} /></IconButton>
+      avoid={near => sceneObstacles(store.getState(), new Set(), near)} label={locked ? t('graph.locked') : t('graph.connectorTools')}>
+      {locked ? <IconButton label={t('graph.unlock')} shortcut={canvasKeys.lock} onClick={data.lock}><LockOpen size={16} /></IconButton>
         : <EdgeActions edge={edge} change={data.change} restyle={data.restyle} edit={data.edit} remove={data.remove} />}
     </CanvasToolbar>}
   </>;

@@ -1,3 +1,5 @@
+import { t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { isolateHistory } from '@codemirror/commands';
 import { StateField, type EditorState, type Extension } from '@codemirror/state';
@@ -58,12 +60,13 @@ class HostWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 let nextAnchor = 0;
+const startsFrontmatter = /^---[ \t]*$/;
 
 /** Where the row goes: under the title line, or at the top of the body when the note has no title. */
 function slotAt(state: EditorState) {
   const title = titleLine(state);
   if (title) return { at: title.to, side: 1 };
-  const start = /^---[ \t]*$/.test(state.doc.line(1).text) ? frontmatterEnd(state.sliceDoc(0, 8192)) : 0;
+  const start = startsFrontmatter.test(state.doc.line(1).text) ? frontmatterEnd(state.sliceDoc(0, 8192)) : 0;
   return { at: Math.min(start, state.doc.length), side: -1 };
 }
 
@@ -74,17 +77,19 @@ export function tagRowSlot(onHost: (element: HTMLElement, present: boolean) => v
     const { at, side } = slotAt(state);
     return Decoration.set(Decoration.widget({ widget, block: true, side }).range(at));
   };
-  // Placed afresh on every change, never mapped: a widget after the title's end would be carried
-  // along by text typed at that end (Enter, then the body), and the row would trail the caret.
   return StateField.define<DecorationSet>({
     create: build,
-    update: (value, transaction) => transaction.docChanged ? build(transaction.state) : value,
+    update(value, transaction) {
+      if (!transaction.docChanged) return value;
+      const doc = transaction.startState.doc;
+      const anchor = doc.lineAt(value.iter().from).to;
+      const end = startsFrontmatter.test(doc.line(1).text) ? Math.max(anchor, Math.min(doc.length, 8192)) : anchor;
+      // Rebuild edits to the header instead of mapping the widget along with text at the title end.
+      return transaction.changes.touchesRange(0, end) ? build(transaction.state) : value;
+    },
     provide: field => EditorView.decorations.from(field),
   });
 }
-
-/** Dispatched on `window` to open the tag field of the note on screen. */
-export const addTagEvent = 'nolora:add-tag';
 
 /** The start of the note, where its front matter is. */
 const head = (view: EditorView | null) => view ? view.state.doc.sliceString(0, Math.min(view.state.doc.length, 8192)) : '';
@@ -98,18 +103,12 @@ const cleanTag = (text: string) => text.trim().replace(/^#+/, '').replace(/\s+/g
 export function TagRow({ view, tags, known, writable, onOpenTag }: {
   view: () => EditorView | null; tags: string[]; known: [string, number][]; writable: boolean; onOpenTag: (tag: string) => void;
 }) {
+  useLocale();
   const [listed, setListed] = useState<string[]>(() => frontMatterTags(head(view())));
   const [adding, setAdding] = useState(false);
   const [draft, setDraft] = useState('');
   const [chosen, setChosen] = useState(0);
   const input = useRef<HTMLInputElement>(null);
-
-  // 「添加标签」 in the note menu asks the row to open its field.
-  useEffect(() => {
-    const open = () => { if (writable) setAdding(true); };
-    window.addEventListener(addTagEvent, open);
-    return () => window.removeEventListener(addTagEvent, open);
-  }, [writable]);
 
   useEffect(() => {
     const editor = view();
@@ -122,6 +121,9 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
     read();
     const stop = watchEditor(editor, update => {
       if (!update.docChanged) return;
+      if (!startsFrontmatter.test(update.startState.doc.line(1).text)
+        && !startsFrontmatter.test(update.state.doc.line(1).text)) return;
+      if (!update.changes.touchesRange(0, Math.min(update.startState.doc.length, 8192))) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(read, 300);
     });
@@ -174,17 +176,16 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
   }
 
   if (!shown.length && !writable) return null;
-  // Without tags the row stays out of sight until the pointer reaches it, like a page's 「添加图标」.
-  return <div className={'note-tags' + (!shown.length && !adding ? ' is-empty' : '')} role="group" aria-label="标签">
+  return <div className={'note-tags' + (!shown.length && !adding ? ' is-empty' : '')} role="group" aria-label={t('common.tags')}>
     {shown.map(tag => <span key={tag} className="tag tag-chip">
-      <button type="button" className="tag-chip-name" onClick={() => onOpenTag(tag)} title={'查看标签「' + tag + '」的笔记'}>
+      <button type="button" className="tag-chip-name" onClick={() => onOpenTag(tag)} title={t('tags.showNotesTagged', { value: tag })}>
         <TagIcon size={12} />{tag}
       </button>
-      {writable && listed.includes(tag) && <button type="button" className="tag-chip-remove" aria-label={'移除标签 ' + tag}
+      {writable && listed.includes(tag) && <button type="button" className="tag-chip-remove" aria-label={t('graph.removeTag', { value: tag })}
         onClick={() => write(listed.filter(item => item !== tag))}><CloseIcon size={11} /></button>}
     </span>)}
     {writable && (adding ? <span className="tag-add">
-      <input ref={input} autoFocus value={draft} placeholder="添加标签" aria-label="添加标签" maxLength={60}
+      <input ref={input} autoFocus value={draft} placeholder={t('tags.addTag')} aria-label={t('tags.addTag')} maxLength={60}
         role="combobox" aria-expanded={suggestions.length > 0} aria-autocomplete="list"
         onChange={event => { setDraft(event.target.value); setChosen(0); }} onKeyDown={keydown}
         onBlur={() => { if (draft.trim()) add(draft); setAdding(false); }} />
@@ -192,8 +193,8 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
         {suggestions.map((item, index) => <button type="button" key={item.tag} role="option" aria-selected={index === chosen}
           onMouseDown={event => { event.preventDefault(); add(item.tag); }}>#{item.tag}<small>{item.count}</small></button>)}
       </span>}
-    </span> : <button type="button" className="tag-add-button" onClick={() => setAdding(true)}>
-      <Plus size={12} />{shown.length ? '' : '添加标签'}
+    </span> : <button type="button" className="tag-add-button" aria-label={t('tags.addTag')} onClick={() => setAdding(true)}>
+      <Plus size={12} />{shown.length ? '' : t('tags.addTag')}
     </button>)}
   </div>;
 }

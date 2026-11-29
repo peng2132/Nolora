@@ -1,4 +1,5 @@
 import { evaluate, FormulaError, parseFormula, references, renameReferences, today, type FormulaValue } from './data-formula';
+import { formatNumber as displayNumber, getLocale, t, type Locale } from './i18n';
 
 /**
  * Multi-dimensional table ("多维表格") model: typed fields, records and saved views, stored as JSON inside a note.
@@ -6,17 +7,17 @@ import { evaluate, FormulaError, parseFormula, references, renameReferences, tod
  */
 
 export const fieldTypes = {
-  text: '文本', number: '数字', select: '单选', multi: '多选', date: '日期', checkbox: '复选框',
-  url: '链接', rating: '评分', progress: '进度', image: '图片', person: '人员', formula: '公式',
+  get text() { return t('data.text'); }, get number() { return t('data.number'); }, get select() { return t('data.singleSelect'); }, get multi() { return t('data.multiSelect'); }, get date() { return t('data.date'); }, get checkbox() { return t('data.checkbox'); },
+  get url() { return t('common.link'); }, get rating() { return t('data.ratingLabel'); }, get progress() { return t('data.progress'); }, get image() { return t('common.image'); }, get person() { return t('data.people'); }, get formula() { return t('data.formula'); },
 } as const;
 export const viewTypes = { grid: '表格', kanban: '看板', gallery: '画册', calendar: '日历' } as const;
-export const rowHeights = { short: '低', medium: '中', tall: '高', extra: '超高' } as const;
+export const rowHeights = { get short() { return t('data.low'); }, get medium() { return t('data.medium'); }, get tall() { return t('data.high'); }, get extra() { return t('data.extraHigh'); } } as const;
 export const optionColors = ['gray', 'blue', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'teal'] as const;
 export const filterOperators = {
-  contains: '包含', missing: '不包含', is: '等于', isNot: '不等于', empty: '为空', filled: '不为空',
-  gt: '大于', lt: '小于', checked: '已勾选', unchecked: '未勾选',
+  get contains() { return t('data.contains'); }, get missing() { return t('data.doesNotContain'); }, get is() { return t('data.equals'); }, get isNot() { return t('data.doesNotEqual'); }, get empty() { return t('data.empty'); }, get filled() { return t('data.notEmpty'); },
+  get gt() { return t('data.greaterThan'); }, get lt() { return t('data.lessThan'); }, get checked() { return t('data.checked'); }, get unchecked() { return t('data.unchecked'); },
 } as const;
-export const summaries = { none: '不统计', count: '计数', filled: '已填写', empty: '未填写', sum: '求和', average: '平均值', max: '最大值', min: '最小值', checked: '已勾选' } as const;
+export const summaries = { get none() { return t('data.none'); }, get count() { return t('data.count'); }, get filled() { return t('data.filled'); }, get empty() { return t('data.emptyLabel'); }, get sum() { return t('data.sum'); }, get average() { return t('data.average'); }, get max() { return t('data.maximum'); }, get min() { return t('data.minimum'); }, get checked() { return t('data.checked'); } } as const;
 
 export type FieldType = keyof typeof fieldTypes;
 export type ViewType = keyof typeof viewTypes;
@@ -192,10 +193,10 @@ export function optionsOf(field: DataField, value: CellValue | undefined): Selec
 
 const collator = new Intl.Collator('zh-CN', { numeric: true });
 const numberFormats = new Map<string, Intl.NumberFormat>();
-function numberFormat(least: number, most: number) {
-  const key = least + ':' + most;
+function numberFormat(least: number, most: number, locale: Locale) {
+  const key = locale + ':' + least + ':' + most;
   let format = numberFormats.get(key);
-  if (!format) numberFormats.set(key, format = new Intl.NumberFormat('zh-CN', { minimumFractionDigits: least, maximumFractionDigits: most }));
+  if (!format) numberFormats.set(key, format = new Intl.NumberFormat(locale, { minimumFractionDigits: least, maximumFractionDigits: most }));
   return format;
 }
 
@@ -211,13 +212,13 @@ function typedDigits(value: number) {
  * `exact` is for stored numbers: automatic precision then keeps every typed decimal (0.001 stays 0.001)
  * instead of rounding to two. Formula results and summaries round to two.
  */
-export function formatNumber(field: DataField, value: number, exact = false) {
+export function formatNumber(field: DataField, value: number, exact = false, locale: Locale = 'zh-CN') {
   if (field.precision !== undefined) {
     const digits = Math.max(0, Math.min(20, field.precision));
-    return numberFormat(digits, digits).format(value);
+    return numberFormat(digits, digits, locale).format(value);
   }
-  if (Number.isInteger(value)) return numberFormat(0, 0).format(value);
-  return numberFormat(2, exact ? Math.max(2, typedDigits(value)) : 2).format(value);
+  if (Number.isInteger(value)) return numberFormat(0, 0, locale).format(value);
+  return numberFormat(2, exact ? Math.max(2, typedDigits(value)) : 2, locale).format(value);
 }
 
 /** Star count the rating widgets can draw: files edited by hand may hold any integer. */
@@ -498,7 +499,7 @@ export function viewRecords(block: DataBlock, view: DataViewConfig, search = '')
 export function groupRecords(field: DataField, rows: DataRecord[]): RecordGroup[] {
   if (hasOptions(field.type)) {
     const groups: RecordGroup[] = (field.options ?? []).map(item => ({ key: item.id, label: item.name, option: item, records: [] }));
-    const none: RecordGroup = { key: '', label: '未分组', records: [] };
+    const none: RecordGroup = { key: '', label: t('data.ungrouped'), records: [] };
     for (const record of rows) {
       const first = optionsOf(field, record.values[field.id])[0];
       (first ? groups.find(group => group.key === first.id)! : none).records.push(record);
@@ -508,7 +509,7 @@ export function groupRecords(field: DataField, rows: DataRecord[]): RecordGroup[
   const groups = new Map<string, RecordGroup>();
   for (const record of rows) {
     const label = cellText(field, record.values[field.id]);
-    const group = groups.get(label) ?? { key: label, label: label || '未填写', records: [] };
+    const group = groups.get(label) ?? { key: label, label: label || t('data.emptyLabel'), records: [] };
     group.records.push(record);
     groups.set(label, group);
   }
@@ -518,13 +519,14 @@ export function groupRecords(field: DataField, rows: DataRecord[]): RecordGroup[
 export function summarize(field: DataField, kind: Summary, rows: DataRecord[]): string {
   const values = rows.map(record => record.values[field.id]);
   const numbers = values.filter((value): value is number => typeof value === 'number');
-  const shown = (value: number) => field.type === 'progress' ? Math.round(value * 100) + '%' : formatNumber(field, value);
+  const shown = (value: number) => field.type === 'progress'
+    ? displayNumber(value, { style: 'percent' }) : formatNumber(field, value, false, getLocale());
   switch (kind) {
     case 'none': return '';
-    case 'count': return String(rows.length);
-    case 'filled': return String(values.filter(value => !isEmpty(value)).length);
-    case 'empty': return String(values.filter(value => isEmpty(value)).length);
-    case 'checked': return values.filter(value => value === true).length + ' / ' + rows.length;
+    case 'count': return displayNumber(rows.length);
+    case 'filled': return displayNumber(values.filter(value => !isEmpty(value)).length);
+    case 'empty': return displayNumber(values.filter(value => isEmpty(value)).length);
+    case 'checked': return displayNumber(values.filter(value => value === true).length) + ' / ' + displayNumber(rows.length);
     case 'sum': return numbers.length ? shown(numbers.reduce((a, b) => a + b, 0)) : '–';
     case 'average': return numbers.length ? shown(numbers.reduce((a, b) => a + b, 0) / numbers.length) : '–';
     case 'max': return numbers.length ? shown(numbers.reduce((a, b) => Math.max(a, b))) : '–';
@@ -719,6 +721,7 @@ type FormulaPlan = {
   compute(record: DataRecord): DataRecord;
   /** Results per source record; dropped when the day changes because TODAY() does. */
   day: string;
+  locale: Locale;
   done: WeakMap<DataRecord, DataRecord>;
   last?: { source: DataRecord[]; result: DataRecord[] };
 };
@@ -736,9 +739,9 @@ function planFormulas(fields: DataField[]): FormulaPlan {
       const tree = parseFormula(field.formula ?? '');
       const deps = [...references(tree)];
       const missing = deps.find(name => !byName.has(name));
-      compiled.set(field.id, missing ? { tree: null, problem: formulaError('找不到字段「' + missing + '」'), deps } : { tree, deps });
+      compiled.set(field.id, missing ? { tree: null, problem: formulaError(t('data.fieldCouldNotBeFoundLabel', { value: missing })), deps } : { tree, deps });
     } catch (error) {
-      compiled.set(field.id, { tree: null, problem: (field.formula ?? '').trim() ? formulaError('公式错误') : '', deps: [] });
+      compiled.set(field.id, { tree: null, problem: (field.formula ?? '').trim() ? formulaError(t('data.formulaError')) : '', deps: [] });
     }
   }
   // Order formulas so each one runs after the formulas it reads; anything left over is a cycle.
@@ -764,23 +767,23 @@ function planFormulas(fields: DataField[]): FormulaPlan {
     const values: Record<string, CellValue> = { ...record.values };
     for (const field of order) {
       const entry = compiled.get(field.id)!;
-      if (cyclic.has(field.id)) { values[field.id] = formulaError('循环引用'); continue; }
+      if (cyclic.has(field.id)) { values[field.id] = formulaError(t('data.circularReference')); continue; }
       if (!entry.tree) { values[field.id] = entry.problem || null; continue; }
       try {
         const result = evaluate(entry.tree, name => {
           const source = byName.get(name)!;
           // A formula built on a failed one fails too, instead of quietly reading it as blank.
-          if (source.type === 'formula' && isFormulaError(values[source.id])) throw new FormulaError('「' + name + '」有错误');
+          if (source.type === 'formula' && isFormulaError(values[source.id])) throw new FormulaError(t('data.containsError', { name }));
           return formulaInput(source, values[source.id]);
         });
-        values[field.id] = typeof result === 'number' && !Number.isFinite(result) ? formulaError('数值无效') : result === '' ? null : result;
+        values[field.id] = typeof result === 'number' && !Number.isFinite(result) ? formulaError(t('data.invalidNumber')) : result === '' ? null : result;
       } catch (error) {
-        values[field.id] = formulaError(error instanceof FormulaError ? error.message : '计算出错');
+        values[field.id] = formulaError(error instanceof FormulaError ? error.message : t('data.calculationError'));
       }
     }
     return { ...record, values };
   };
-  return { formulas: formulas.length, compute, day: '', done: new WeakMap() };
+  return { formulas: formulas.length, compute, day: '', locale: getLocale(), done: new WeakMap() };
 }
 
 /**
@@ -790,7 +793,7 @@ function planFormulas(fields: DataField[]): FormulaPlan {
  */
 export function materialize(block: DataBlock): DataBlock {
   let plan = plans.get(block.fields);
-  if (!plan) plans.set(block.fields, plan = planFormulas(block.fields));
+  if (!plan || plan.locale !== getLocale()) plans.set(block.fields, plan = planFormulas(block.fields));
   if (!plan.formulas) return block;
   const day = today();
   if (plan.day !== day) {

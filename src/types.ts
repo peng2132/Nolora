@@ -1,13 +1,16 @@
-export interface Problem {
-  code: string;
-  message: string;
-}
+import { isMessageKey, t, type MessageKey, type MessageParams } from './i18n';
+
+export type Problem = { code: string } & (
+  { messageKey: MessageKey; params?: MessageParams; cause?: Problem }
+  | { message: string }
+);
 
 export interface Preferences {
   recent: string[];
   favorites: string[];
   lastPath: string | null;
   draftId: string | null;
+  folderOrder?: string[];
 }
 
 export interface Vault {
@@ -157,11 +160,18 @@ export const noteName = (path: string) => fileName(path).replace(/\.md$/i, '');
 export const folderName = (path: string) => path.slice(0, Math.max(path.lastIndexOf('/'), 0));
 export const joinPath = (folder: string, name: string) => folder ? folder + '/' + name : name;
 
-export function problem(value: unknown): Problem {
-  if (typeof value === 'object' && value && 'message' in value && typeof value.message === 'string') {
-    return { code: 'code' in value && typeof value.code === 'string' ? value.code : 'unknown', message: value.message };
+export function problem(value: unknown): Problem & { message: string } {
+  if (typeof value === 'object' && value) {
+    const code = 'code' in value && typeof value.code === 'string' ? value.code : 'unknown';
+    if ('messageKey' in value && isMessageKey(value.messageKey)) {
+      const params = 'params' in value ? value.params as MessageParams : undefined;
+      const cause = 'cause' in value ? value.cause as Problem : undefined;
+      const message = t(value.messageKey, cause ? { ...params, detail: problem(cause).message } : params);
+      return { code, message, messageKey: value.messageKey, params, cause };
+    }
+    if ('message' in value && typeof value.message === 'string') return { code, message: value.message };
   }
-  return { code: 'unknown', message: typeof value === 'string' ? value : '操作未完成，请重试' };
+  return { code: 'unknown', message: typeof value === 'string' ? value : t('error.unknown') };
 }
 
 export function noteFromText(path: string, text: string, modified: number, revision: string | null = null): Note {

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useMemo, useRef, useState } from 'react';
 import { Check, GripVertical, Plus, Trash2, TriangleAlert } from 'lucide-react';
 import { composing, FieldIcon, Tag } from './data-cells';
@@ -23,10 +24,10 @@ export function OptionPicker({ field, selected, query, onPick, onCreate, active,
     </div>)}
     {creatable && <div role="option" aria-selected={false} className={'option-create' + (active === options.length ? ' active' : '')}
       onMouseMove={() => setActive(options.length)} onMouseDown={event => event.preventDefault()} onClick={() => onCreate(term)}>
-      <Plus size={14} />{field.type === 'person' ? '添加成员' : '创建选项'}
+      <Plus size={14} />{field.type === 'person' ? t('data.addMember') : t('data.createOption')}
       <Tag person={field.type === 'person'} option={{ id: '', name: term, color: optionColors[((field.options?.length ?? 0) + 1) % optionColors.length] }} />
     </div>}
-    {!options.length && !creatable && <p>{field.type === 'person' ? '输入名字以添加成员' : '输入文字以创建选项'}</p>}
+    {!options.length && !creatable && <p>{field.type === 'person' ? t('data.typeNameAddMember') : t('data.typeCreateOption')}</p>}
   </div>;
 }
 
@@ -62,22 +63,24 @@ function FormulaInput({ value, fields, onChange, problem }: { value: string; fie
     });
   }
   return <div className="formula-input">
-    <span>公式</span>
-    <textarea ref={area} rows={3} spellCheck={false} value={value} placeholder="例如 [预算] * 1.1 或 IF([进度]>=1, &quot;完成&quot;, &quot;进行中&quot;)"
-      aria-label="公式" aria-invalid={!!problem} onChange={event => onChange(event.target.value)} />
-    <p className={'formula-status' + (problem ? ' bad' : '')} role="status">{value.trim() ? problem ?? '公式有效' : '输入公式，用 [字段名] 引用其他字段'}</p>
+    <span>{t('data.formula')}</span>
+    <textarea ref={area} rows={3} spellCheck={false} value={value} placeholder={t('formula.placeholder', {
+      example: '[预算] * 1.1', condition: 'IF([进度]>=1, "完成", "进行中")',
+    })}
+      aria-label={t('data.formula')} aria-invalid={!!problem} onChange={event => onChange(event.target.value)} />
+    <p className={'formula-status' + (problem ? ' bad' : '')} role="status">{value.trim() ? problem ?? t('data.formulaValid') : t('data.enterFormulaUseFieldNameReferenceAnother')}</p>
     <div className="formula-lists">
       <div>
-        <strong>字段</strong>
+        <strong>{t('data.fields')}</strong>
         <div className="formula-chips">{fields.map(field => <button type="button" key={field.id} onClick={() => insert(fieldReference(field.name))}>
           <FieldIcon type={field.type} size={12} />{field.name}
         </button>)}</div>
       </div>
       <div>
-        <strong>函数</strong>
+        <strong>{t('data.functions')}</strong>
         <div className="formula-functions">{Object.entries(functionHelp).filter(([name]) => name !== 'CONCAT').map(([name, [help]]) =>
           <button type="button" key={name} onMouseEnter={() => setHint(name)} onFocus={() => setHint(name)} onClick={() => insert(name + '()', 1)}>
-            <code>{name}</code><span>{help}</span>
+            <code>{name}</code><span>{t(help)}</span>
           </button>)}</div>
         {hint && <p className="formula-example"><code>{functionHelp[hint][1]}</code></p>}
       </div>
@@ -132,13 +135,13 @@ export function FieldEditor({ field, primary, fields = [], suggest, loss, onSave
     if (event.key === 'Escape') { event.stopPropagation(); onCancel(); }
   }}>
     <label className="field-editor-name">
-      <span>字段名称</span>
+      <span>{t('data.fieldName')}</span>
       <input autoFocus maxLength={60} value={draft.name} aria-invalid={taken || undefined} onChange={event => setDraft({ ...draft, name: event.target.value })}
         onFocus={event => event.target.select()} />
-      {taken && <p className="field-editor-problem" role="alert">已有同名字段，请换一个名称</p>}
+      {taken && <p className="field-editor-problem" role="alert">{t('data.fieldNameAlreadyExistsChooseDifferentName')}</p>}
     </label>
     <fieldset className="field-editor-types">
-      <legend>字段类型</legend>
+      <legend>{t('data.fieldType')}</legend>
       <div>{typeOrder.filter(type => !primary || (type !== 'checkbox' && type !== 'image' && type !== 'person')).map(type =>
         <button type="button" key={type} aria-pressed={draft.type === type}
           onClick={() => {
@@ -160,14 +163,14 @@ export function FieldEditor({ field, primary, fields = [], suggest, loss, onSave
       {draft.type === 'formula' && <FormulaInput value={draft.formula ?? ''} fields={others} problem={problem}
         onChange={formula => setDraft(current => ({ ...current, formula }))} />}
       {draft.type === 'formula' && <label className="field-editor-row">
-        <span>数字小数位</span>
+        <span>{t('data.decimalPlacesForNumbers')}</span>
         <select className="block-control" value={draft.precision ?? -1}
           onChange={event => setDraft({ ...draft, precision: Number(event.target.value) < 0 ? undefined : Number(event.target.value) })}>
-          <option value={-1}>自动</option>{[0, 1, 2, 3, 4].map(digits => <option key={digits} value={digits}>{digits === 0 ? '整数' : digits + ' 位'}</option>)}
+          <option value={-1}>{t('data.automatic')}</option>{[0, 1, 2, 3, 4].map(digits => <option key={digits} value={digits}>{digits === 0 ? t('data.integer') : t('data.decimalPlaces', { value: digits })}</option>)}
         </select>
       </label>}
       {choices && <div className="field-editor-options">
-        <span>{draft.type === 'person' ? '成员' : '选项'}</span>
+        <span>{draft.type === 'person' ? t('data.members') : t('data.options')}</span>
         {options.map((item, index) => <div key={item.id} className={'field-option' + (dragging === index ? ' dragging' : '')}
           onDragOver={event => {
             if (dragging === null || dragging === index) return;
@@ -179,41 +182,41 @@ export function FieldEditor({ field, primary, fields = [], suggest, loss, onSave
           }}>
           <span className="field-option-grip" draggable onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; setDragging(index); }}
             onDragEnd={() => setDragging(null)} aria-hidden="true"><GripVertical size={14} /></span>
-          <button type="button" className="field-option-color" data-color={item.color} aria-label="切换颜色"
+          <button type="button" className="field-option-color" data-color={item.color} aria-label={t('data.changeColor')}
             onClick={() => setOptions(options.map(entry => entry.id === item.id
               ? { ...entry, color: optionColors[(optionColors.indexOf(entry.color) + 1) % optionColors.length] } : entry))} />
-          <input value={item.name} maxLength={40} aria-label={'选项 ' + (index + 1)}
+          <input value={item.name} maxLength={40} aria-label={t('data.option', { value: (index + 1) })}
             onChange={event => setOptions(options.map(entry => entry.id === item.id ? { ...entry, name: event.target.value } : entry))} />
-          <IconButton label="删除选项" onClick={() => setOptions(options.filter(entry => entry.id !== item.id))}><Trash2 size={13} /></IconButton>
+          <IconButton label={t('data.removeOption')} onClick={() => setOptions(options.filter(entry => entry.id !== item.id))}><Trash2 size={13} /></IconButton>
         </div>)}
         <button type="button" className="text-button field-option-add"
-          onClick={() => setOptions([...options, option(draft.type === 'person' ? '成员 ' + (options.length + 1) : '选项 ' + (options.length + 1), options.length)])}>
-          <Plus size={14} />{draft.type === 'person' ? '添加成员' : '添加选项'}
+          onClick={() => setOptions([...options, option(draft.type === 'person' ? t('data.member', { count: (options.length + 1) }) : t('data.optionLabel', { count: (options.length + 1) }), options.length)])}>
+          <Plus size={14} />{draft.type === 'person' ? t('data.addMember') : t('data.addOption')}
         </button>
       </div>}
       {draft.type === 'number' && <label className="field-editor-row">
-        <span>小数位数</span>
+        <span>{t('data.decimalPlacesLabel')}</span>
         <select className="block-control" value={draft.precision ?? -1}
           onChange={event => setDraft({ ...draft, precision: Number(event.target.value) < 0 ? undefined : Number(event.target.value) })}>
-          <option value={-1}>自动</option>{[0, 1, 2, 3, 4].map(digits => <option key={digits} value={digits}>{digits === 0 ? '整数' : digits + ' 位'}</option>)}
+          <option value={-1}>{t('data.automatic')}</option>{[0, 1, 2, 3, 4].map(digits => <option key={digits} value={digits}>{digits === 0 ? t('data.integer') : t('data.decimalPlaces', { value: digits })}</option>)}
         </select>
       </label>}
       {draft.type === 'rating' && <label className="field-editor-row">
-        <span>最高分</span>
+        <span>{t('data.maximumRating')}</span>
         <select className="block-control" value={draft.max ?? 5} onChange={event => setDraft({ ...draft, max: Number(event.target.value) })}>
-          {[3, 5, 10].map(max => <option key={max} value={max}>{max} 星</option>)}
+          {[3, 5, 10].map(max => <option key={max} value={max}>{t('data.stars', { count: max })}</option>)}
         </select>
       </label>}
     </div>
     {lost > 0 && <div className="field-editor-loss" role="alert">
       <TriangleAlert size={15} aria-hidden="true" />
-      <p>转为「{fieldTypes[draft.type]}」后，有 <strong>{lost}</strong> 个单元格的内容无法完整保留，转换后会丢失。转换后可以按 {modifier}Z 撤销。</p>
-      <label><input type="checkbox" checked={confirmed} onChange={event => setAgreed(event.target.checked ? draft.type + ':' + lost : null)} />我已了解，仍要转换</label>
+      <p>{t('data.confirmConversion', { type: fieldTypes[draft.type], count: lost, shortcut: modifier + ' Z' })}</p>
+      <label><input type="checkbox" checked={confirmed} onChange={event => setAgreed(event.target.checked ? draft.type + ':' + lost : null)} />{t('data.iUnderstandConvertAnyway')}</label>
     </div>}
     <footer>
-      {onDelete && !primary && <button type="button" className="field-editor-delete" onClick={onDelete}><Trash2 size={14} />删除字段</button>}
-      <button type="button" className="button" onClick={onCancel}>取消</button>
-      <button type="submit" className="button primary" disabled={!draft.name.trim() || taken || !!problem || !confirmed}>确定</button>
+      {onDelete && !primary && <button type="button" className="field-editor-delete" onClick={onDelete}><Trash2 size={14} />{t('data.deleteField')}</button>}
+      <button type="button" className="button" onClick={onCancel}>{t('common.cancel')}</button>
+      <button type="submit" className="button primary" disabled={!draft.name.trim() || taken || !!problem || !confirmed}>{t('common.ok')}</button>
     </footer>
   </form>;
 }

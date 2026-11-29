@@ -349,13 +349,9 @@ fn disk_orphans(vault: &Vault) -> Result<Vec<String>> {
     let scan = scan_vault(&vault.root)?;
     let assets = find_orphan_assets(&vault.root, &scan);
     if let Some(first) = assets.unreadable.first() {
-        return Err(Error::new(
-            "unreadable",
-            format!(
-                "有 {} 篇笔记无法读取（如「{first}」），无法判断图片是否仍被引用，已取消清理",
-                assets.unreadable.len()
-            ),
-        ));
+        return Err(Error::new("unreadable", "error.unreadableDuringCleanup")
+            .with_param("count", assets.unreadable.len())
+            .with_param("name", first.as_str()));
     }
     Ok(assets.orphans)
 }
@@ -386,10 +382,7 @@ pub fn clean_orphan_images(vault: &Vault, only: &[String]) -> Result<u32> {
         }
         let absolute = files::checked_absolute(&vault.root_path, &orphan)?;
         files::to_trash(&absolute).map_err(|_| {
-            Error::new(
-                "trash",
-                format!("系统废纸篓不可用，已移走 {removed} 张图片后停止"),
-            )
+            Error::new("trash", "error.partialImageCleanup").with_param("count", removed)
         })?;
         removed = removed.saturating_add(1);
     }
@@ -495,12 +488,12 @@ impl<W: Write + Seek> ZipWriter<W> {
     /// Stores one entry without compression. The data is streamed; the checksum and
     /// size are filled into the header afterwards, so large files are never held in memory.
     fn add(&mut self, archive_path: &str, mut data: impl Read, stamp: (u16, u16)) -> Result<()> {
-        let too_large = || Error::new("size", "备份包总大小超出 4 GB 上限");
+        let too_large = || Error::new("size", "error.backupTooLarge");
         if self.records.len() >= ZIP_ENTRY_LIMIT {
-            return Err(Error::new("size", "备份文件数量超出 ZIP 上限"));
+            return Err(Error::new("size", "error.backupTooManyFiles"));
         }
         let name = archive_path.as_bytes();
-        let name_len = u16::try_from(name.len()).map_err(|_| Error::new("path", "文件名过长"))?;
+        let name_len = u16::try_from(name.len()).map_err(|_| Error::new("path", "error.nameTooLong"))?;
         let offset = u32::try_from(self.written).map_err(|_| too_large())?;
 
         let mut header = Vec::with_capacity(30 + name.len());
@@ -553,7 +546,7 @@ impl<W: Write + Seek> ZipWriter<W> {
 
     /// Writes the central directory and returns the archive size and the output.
     fn finish(mut self) -> Result<(u64, W)> {
-        let too_large = || Error::new("size", "备份包总大小超出 4 GB 上限");
+        let too_large = || Error::new("size", "error.backupTooLarge");
         let cd_offset = u32::try_from(self.written).map_err(|_| too_large())?;
         let mut cd_size: u64 = 0;
         for record in &self.records {
@@ -577,9 +570,9 @@ impl<W: Write + Seek> ZipWriter<W> {
             self.out.write_all(&entry)?;
             cd_size += entry.len() as u64;
         }
-        let cd_size = u32::try_from(cd_size).map_err(|_| Error::new("size", "备份索引过大"))?;
+        let cd_size = u32::try_from(cd_size).map_err(|_| Error::new("size", "error.backupIndexTooLarge"))?;
         let count = u16::try_from(self.records.len())
-            .map_err(|_| Error::new("size", "备份文件数量超出 ZIP 上限"))?;
+            .map_err(|_| Error::new("size", "error.backupTooManyFiles"))?;
         let mut eocd = Vec::with_capacity(22);
         eocd.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
         eocd.extend_from_slice(&0u16.to_le_bytes());
@@ -599,7 +592,7 @@ pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
     vault.require_live()?;
     let parent = dest
         .parent()
-        .ok_or_else(|| Error::new("path", "备份保存路径无效"))?;
+        .ok_or_else(|| Error::new("path", "error.invalidBackupDestination"))?;
     fs::create_dir_all(parent)?;
     let mut scan = scan_vault(&vault.root)?;
 
@@ -625,13 +618,9 @@ pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
 
     // Refuse before writing anything when the plain ZIP format cannot hold the vault.
     if scan.files.len() + empty.len() + 1 > ZIP_ENTRY_LIMIT {
-        return Err(Error::new(
-            "size",
-            format!(
-                "笔记库有 {} 个文件，超出 ZIP 备份的 {ZIP_ENTRY_LIMIT} 个上限，请直接拷贝文件夹",
-                scan.files.len()
-            ),
-        ));
+        return Err(Error::new("size", "error.zipEntryLimit")
+            .with_param("count", scan.files.len())
+            .with_param("limit", ZIP_ENTRY_LIMIT));
     }
     let estimated = scan.files.iter().fold(22u64, |sum, item| {
         sum.saturating_add(item.size + 76 + 2 * item.rel.len() as u64)
@@ -642,7 +631,7 @@ pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
     if estimated > ZIP_BYTE_LIMIT {
         return Err(Error::new(
             "size",
-            "笔记库超过 4 GB，超出 ZIP 备份上限，请直接拷贝文件夹",
+            "error.libraryTooLargeToBackup",
         ));
     }
 
@@ -715,16 +704,16 @@ fn automatic_stamp(middle: &str) -> bool {
 pub fn backup_to(vault: &Vault, dir: &Path, date: &str, keep: u32) -> Result<BackupResult> {
     vault.require_live()?;
     if !dir.is_absolute() {
-        return Err(Error::new("path", "备份文件夹路径无效"));
+        return Err(Error::new("path", "error.invalidBackupFolder"));
     }
     let dir = fs::canonicalize(dir)
-        .map_err(|_| Error::new("missing", "备份文件夹不存在或无法访问"))?;
+        .map_err(|_| Error::new("missing", "error.backupFolderUnavailable"))?;
     if !dir.is_dir() {
-        return Err(Error::new("path", "备份位置不是文件夹"));
+        return Err(Error::new("path", "error.backupDestinationNotFolder"));
     }
     // Inside the library every backup would swallow the ones before it.
     if dir.starts_with(&vault.root_path) {
-        return Err(Error::new("path", "请把自动备份放在笔记库以外的文件夹"));
+        return Err(Error::new("path", "error.backupInsideLibrary"));
     }
     let prefix = format!("{}-backup-", vault.info().name);
     let suffix = format!("-{}.zip", &vault.id.simple().to_string()[..8]);
@@ -780,7 +769,7 @@ struct Archived {
 }
 
 fn unreadable_archive() -> Error {
-    Error::new("format", "这不是 Nolora 写出的 ZIP 备份，无法恢复")
+    Error::new("format", "error.foreignBackup")
 }
 
 /// Reads and checks the whole table of contents, so that nothing is created for an archive
@@ -823,7 +812,7 @@ fn read_archive(file: &mut fs::File) -> Result<Vec<Archived>> {
         if word(header, 8) & 1 != 0 || word(header, 10) != 0 {
             return Err(Error::new(
                 "format",
-                "这个 ZIP 经过压缩或加密，Nolora 只能恢复自己写出的备份，请改用系统的解压工具",
+                "error.compressedBackup",
             ));
         }
         let (size, offset) = (u64::from(long(header, 20)), u64::from(long(header, 42)));
@@ -839,10 +828,7 @@ fn read_archive(file: &mut fs::File) -> Result<Vec<Archived>> {
         // Unix mode bits in the high half of the attributes: a symbolic link.
         let link = (long(header, 38) >> 16) & 0o170000 == 0o120000;
         if link || files::validate_path(path).is_err() {
-            return Err(Error::new(
-                "path",
-                format!("备份里的「{name}」不是笔记库内的普通文件，已拒绝恢复"),
-            ));
+            return Err(Error::new("path", "error.invalidBackupEntry").with_param("name", name));
         }
         entries.push(Archived {
             path: path.to_owned(),
@@ -877,7 +863,7 @@ fn dos_time(_: (u16, u16)) -> Option<std::time::SystemTime> {
 }
 
 fn extract(file: &mut fs::File, entries: &[Archived], folder: &Path) -> Result<u64> {
-    let damaged = || Error::new("format", "备份文件已损坏，未恢复");
+    let damaged = || Error::new("format", "error.damagedBackup");
     // Every path is resolved beneath this handle and nothing existing is ever opened.
     let root = files::root_handle(folder)?;
     let mut options = cap_std::fs::OpenOptions::new();
@@ -929,7 +915,7 @@ pub fn restore_zip(archive: &Path) -> Result<Restored> {
     let entries = read_archive(&mut file)?;
     let parent = archive
         .parent()
-        .ok_or_else(|| Error::new("path", "备份文件路径无效"))?;
+        .ok_or_else(|| Error::new("path", "error.invalidBackupPath"))?;
     let stem = archive
         .file_stem()
         .and_then(|stem| stem.to_str())

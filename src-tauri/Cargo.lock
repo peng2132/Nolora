@@ -2797,6 +2797,7 @@ dependencies = [
  "blake3",
  "cap-fs-ext",
  "cap-std",
+ "cc",
  "encoding_rs",
  "fs2",
  "grep-matcher",

@@ -1,3 +1,4 @@
+import { t, type MessageKey } from './i18n';
 /**
  * Formula fields for the multi-dimensional table. The syntax follows Feishu/Excel:
  *   [字段名] or {字段名} references, numbers, "text", TRUE/FALSE,
@@ -24,7 +25,7 @@ function tokenize(source: string): Token[] {
     const at = i;
     if (/[0-9.]/.test(char)) {
       const match = source.slice(i).match(/^\d*\.?\d+(?:e[+-]?\d+)?/i);
-      if (!match) throw new FormulaError('无法识别的数字');
+      if (!match) throw new FormulaError(t('formula.unrecognizedNumber'));
       i += match[0].length;
       tokens.push({ type: 'num', text: match[0], at, end: i });
     } else if (char === '"' || char === '“' || char === '\'') {
@@ -33,12 +34,12 @@ function tokenize(source: string): Token[] {
       while (end < source.length && source[end] !== close) {
         if (source[end] === '\\' && end + 1 < source.length) { text += source[end + 1]; end += 2; } else text += source[end++];
       }
-      if (end >= source.length) throw new FormulaError('文字缺少结束引号');
+      if (end >= source.length) throw new FormulaError(t('formula.missingClosingQuote'));
       i = end + 1;
       tokens.push({ type: 'str', text, at, end: i });
     } else if (char === '[' || char === '{') {
       const end = source.indexOf(char === '[' ? ']' : '}', i + 1);
-      if (end < 0) throw new FormulaError('字段引用缺少 ' + (char === '[' ? ']' : '}'));
+      if (end < 0) throw new FormulaError(t('formula.fieldReferenceMissing', { value: (char === '[' ? ']' : '}') }));
       tokens.push({ type: 'ref', text: source.slice(i + 1, end).trim(), at, end: end + 1 });
       i = end + 1;
     } else if (/[A-Za-z_一-龥]/.test(char)) {
@@ -56,7 +57,7 @@ function tokenize(source: string): Token[] {
       else if (char === '％') tokens.push({ type: 'op', text: '%', at, end: ++i });
       else if (char === '×') tokens.push({ type: 'op', text: '*', at, end: ++i });
       else if (char === '÷') tokens.push({ type: 'op', text: '/', at, end: ++i });
-      else throw new FormulaError('无法识别的符号「' + char + '」');
+      else throw new FormulaError(t('formula.unrecognizedSymbol', { value: char }));
     }
   }
   return tokens;
@@ -70,7 +71,7 @@ export function parseFormula(source: string): Node {
   const peek = () => tokens[position];
   function expect(type: Token['type']) {
     const token = tokens[position];
-    if (!token || token.type !== type) throw new FormulaError(type === ')' ? '缺少右括号' : '公式不完整');
+    if (!token || token.type !== type) throw new FormulaError(type === ')' ? t('formula.missingClosingParenthesis') : t('formula.incompleteFormula'));
     position++;
     return token;
   }
@@ -103,7 +104,7 @@ export function parseFormula(source: string): Node {
   }
   function primary(): Node {
     const token = tokens[position++];
-    if (!token) throw new FormulaError('公式不完整');
+    if (!token) throw new FormulaError(t('formula.incompleteFormula'));
     switch (token.type) {
       case 'num': return { kind: 'number', value: Number(token.text) };
       case 'str': return { kind: 'text', value: token.text };
@@ -114,7 +115,7 @@ export function parseFormula(source: string): Node {
         if (peek()?.type !== '(') {
           if (upper === 'TRUE' || token.text === '真') return { kind: 'bool', value: true };
           if (upper === 'FALSE' || token.text === '假') return { kind: 'bool', value: false };
-          throw new FormulaError('「' + token.text + '」需要写成函数或用 [ ] 引用字段');
+          throw new FormulaError(t('formula.useAsFunctionOrPutInBrackets', { text: token.text }));
         }
         position++;
         const args: Node[] = [];
@@ -123,15 +124,15 @@ export function parseFormula(source: string): Node {
           while (peek()?.type === ',') { position++; args.push(binary(0)); }
         }
         expect(')');
-        if (!functions[upper]) throw new FormulaError('未知函数 ' + token.text);
+        if (!functions[upper]) throw new FormulaError(t('formula.unknownFunction', { text: token.text }));
         return { kind: 'call', name: upper, args };
       }
-      default: throw new FormulaError('「' + token.text + '」的位置不对');
+      default: throw new FormulaError(t('formula.unexpected', { text: token.text }));
     }
   }
-  if (!tokens.length) throw new FormulaError('公式为空');
+  if (!tokens.length) throw new FormulaError(t('formula.emptyFormula'));
   const tree = binary(0);
-  if (position < tokens.length) throw new FormulaError('「' + tokens[position].text + '」的位置不对');
+  if (position < tokens.length) throw new FormulaError(t('formula.unexpected', { text: tokens[position].text }));
   return tree;
 }
 
@@ -176,7 +177,7 @@ function number(value: FormulaValue): number {
   if (typeof value === 'boolean') return value ? 1 : 0;
   if (typeof value === 'number') return value;
   const parsed = Number(value.replace(/[,，%\s]/g, ''));
-  if (!Number.isFinite(parsed)) throw new FormulaError('「' + value + '」不是数字');
+  if (!Number.isFinite(parsed)) throw new FormulaError(t('formula.notNumber', { value }));
   return value.trim().endsWith('%') ? parsed / 100 : parsed;
 }
 function text(value: FormulaValue): string {
@@ -192,7 +193,7 @@ function truthy(value: FormulaValue): boolean {
 }
 function date(value: FormulaValue, name: string): string {
   if (typeof value === 'string' && isoDate.test(value)) return value;
-  throw new FormulaError(name + ' 需要日期');
+  throw new FormulaError(t('formula.expectsDate', { name }));
 }
 const roundTo = (value: number, digits: number, mode: 'round' | 'up' | 'down' = 'round') => {
   const factor = 10 ** digits;
@@ -205,46 +206,46 @@ const roundTo = (value: number, digits: number, mode: 'round' | 'up' | 'down' = 
 type Fn = (args: FormulaValue[]) => FormulaValue;
 const numbers = (args: FormulaValue[]) => args.filter(arg => arg !== null && arg !== '').map(number);
 /** Function catalogue shown in the formula editor: name → [description, example]. */
-export const functionHelp: Record<string, [string, string]> = {};
+export const functionHelp: Record<string, [MessageKey, string]> = {};
 const functions: Record<string, Fn> = {};
-function define(name: string, help: string, example: string, fn: Fn) {
+function define(name: string, help: MessageKey, example: string, fn: Fn) {
   functions[name] = fn;
   functionHelp[name] = [help, example];
 }
-define('IF', '条件成立返回第二个值，否则返回第三个值', 'IF([进度]>=1, "完成", "进行中")', args => truthy(args[0] ?? null) ? args[1] ?? null : args[2] ?? null);
-define('AND', '所有条件都成立', 'AND([已验收], [进度]>=1)', args => args.every(truthy));
-define('OR', '任一条件成立', 'OR([优先级]="P0", [优先级]="P1")', args => args.some(truthy));
-define('NOT', '取反', 'NOT([已验收])', args => !truthy(args[0] ?? null));
-define('SUM', '求和', 'SUM([预算], [追加预算])', args => numbers(args).reduce((a, b) => a + b, 0));
-define('AVERAGE', '平均值', 'AVERAGE([评分1], [评分2])', args => { const list = numbers(args); return list.length ? list.reduce((a, b) => a + b, 0) / list.length : null; });
-define('MIN', '最小值', 'MIN([报价A], [报价B])', args => { const list = numbers(args); return list.length ? Math.min(...list) : null; });
-define('MAX', '最大值', 'MAX([报价A], [报价B])', args => { const list = numbers(args); return list.length ? Math.max(...list) : null; });
-define('ROUND', '四舍五入到指定小数位', 'ROUND([预算]/3, 2)', args => roundTo(number(args[0] ?? 0), number(args[1] ?? 0)));
-define('ROUNDUP', '向上取整到指定小数位', 'ROUNDUP([工时], 0)', args => roundTo(number(args[0] ?? 0), number(args[1] ?? 0), 'up'));
-define('ROUNDDOWN', '向下取整到指定小数位', 'ROUNDDOWN([工时], 0)', args => roundTo(number(args[0] ?? 0), number(args[1] ?? 0), 'down'));
-define('INT', '取整数部分', 'INT([工时])', args => Math.floor(number(args[0] ?? 0)));
-define('ABS', '绝对值', 'ABS([差额])', args => Math.abs(number(args[0] ?? 0)));
-define('MOD', '求余数', 'MOD([序号], 2)', args => { const b = number(args[1] ?? 0); if (!b) throw new FormulaError('除数不能为 0'); return number(args[0] ?? 0) % b; });
-define('POWER', '乘方', 'POWER(2, 10)', args => number(args[0] ?? 0) ** number(args[1] ?? 1));
-define('CONCATENATE', '连接文字', 'CONCATENATE([负责人], "：", [任务名称])', args => args.map(text).join(''));
-define('CONCAT', '连接文字', 'CONCAT([城市], [区])', args => args.map(text).join(''));
-define('LEN', '文字长度', 'LEN([任务名称])', args => Array.from(text(args[0] ?? null)).length);
-define('LEFT', '从左截取', 'LEFT([编号], 3)', args => Array.from(text(args[0] ?? null)).slice(0, number(args[1] ?? 1)).join(''));
-define('RIGHT', '从右截取', 'RIGHT([编号], 3)', args => { const chars = Array.from(text(args[0] ?? null)); const n = number(args[1] ?? 1); return n ? chars.slice(-n).join('') : ''; });
-define('UPPER', '转大写', 'UPPER([代码])', args => text(args[0] ?? null).toUpperCase());
-define('LOWER', '转小写', 'LOWER([代码])', args => text(args[0] ?? null).toLowerCase());
-define('TRIM', '去掉首尾空格', 'TRIM([备注])', args => text(args[0] ?? null).trim());
-define('CONTAINS', '是否包含文字', 'CONTAINS([标签], "设计")', args => text(args[0] ?? null).includes(text(args[1] ?? null)));
-define('ISBLANK', '是否为空', 'ISBLANK([截止日期])', args => args[0] === null || args[0] === '');
-define('VALUE', '文字转数字', 'VALUE("12.5")', args => number(args[0] ?? null));
-define('TEXT', '转成文字', 'TEXT([预算])', args => text(args[0] ?? null));
-define('TODAY', '今天的日期', 'TODAY()', () => today());
-define('YEAR', '日期的年份', 'YEAR([截止日期])', args => +date(args[0] ?? null, 'YEAR').slice(0, 4));
-define('MONTH', '日期的月份', 'MONTH([截止日期])', args => +date(args[0] ?? null, 'MONTH').slice(5, 7));
-define('DAY', '日期的日', 'DAY([截止日期])', args => +date(args[0] ?? null, 'DAY').slice(8, 10));
-define('WEEKDAY', '星期几（周一为 1）', 'WEEKDAY([截止日期])', args => ((new Date(toTime(date(args[0] ?? null, 'WEEKDAY'))).getUTCDay() + 6) % 7) + 1);
-define('DAYS', '两个日期相差的天数（结束 − 开始）', 'DAYS([截止日期], TODAY())', args => (toTime(date(args[0] ?? null, 'DAYS')) - toTime(date(args[1] ?? null, 'DAYS'))) / day);
-define('DATEADD', '日期加上天数', 'DATEADD([开始日期], 7)', args => fromTime(toTime(date(args[0] ?? null, 'DATEADD')) + Math.round(number(args[1] ?? 0)) * day));
+define('IF', 'formula.helpIf', 'IF([进度]>=1, "完成", "进行中")', args => truthy(args[0] ?? null) ? args[1] ?? null : args[2] ?? null);
+define('AND', 'formula.helpAnd', 'AND([已验收], [进度]>=1)', args => args.every(truthy));
+define('OR', 'formula.helpOr', 'OR([优先级]="P0", [优先级]="P1")', args => args.some(truthy));
+define('NOT', 'formula.helpNot', 'NOT([已验收])', args => !truthy(args[0] ?? null));
+define('SUM', 'formula.helpSum', 'SUM([预算], [追加预算])', args => numbers(args).reduce((a, b) => a + b, 0));
+define('AVERAGE', 'formula.helpAverage', 'AVERAGE([评分1], [评分2])', args => { const list = numbers(args); return list.length ? list.reduce((a, b) => a + b, 0) / list.length : null; });
+define('MIN', 'formula.helpMin', 'MIN([报价A], [报价B])', args => { const list = numbers(args); return list.length ? Math.min(...list) : null; });
+define('MAX', 'formula.helpMax', 'MAX([报价A], [报价B])', args => { const list = numbers(args); return list.length ? Math.max(...list) : null; });
+define('ROUND', 'formula.helpRound', 'ROUND([预算]/3, 2)', args => roundTo(number(args[0] ?? 0), number(args[1] ?? 0)));
+define('ROUNDUP', 'formula.helpRoundup', 'ROUNDUP([工时], 0)', args => roundTo(number(args[0] ?? 0), number(args[1] ?? 0), 'up'));
+define('ROUNDDOWN', 'formula.helpRounddown', 'ROUNDDOWN([工时], 0)', args => roundTo(number(args[0] ?? 0), number(args[1] ?? 0), 'down'));
+define('INT', 'formula.helpInt', 'INT([工时])', args => Math.floor(number(args[0] ?? 0)));
+define('ABS', 'formula.helpAbs', 'ABS([差额])', args => Math.abs(number(args[0] ?? 0)));
+define('MOD', 'formula.helpMod', 'MOD([序号], 2)', args => { const b = number(args[1] ?? 0); if (!b) throw new FormulaError(t('formula.cannotDivideByZero')); return number(args[0] ?? 0) % b; });
+define('POWER', 'formula.helpPower', 'POWER(2, 10)', args => number(args[0] ?? 0) ** number(args[1] ?? 1));
+define('CONCATENATE', 'formula.helpConcatenate', 'CONCATENATE([负责人], "：", [任务名称])', args => args.map(text).join(''));
+define('CONCAT', 'formula.helpConcat', 'CONCAT([城市], [区])', args => args.map(text).join(''));
+define('LEN', 'formula.helpLen', 'LEN([任务名称])', args => Array.from(text(args[0] ?? null)).length);
+define('LEFT', 'formula.helpLeft', 'LEFT([编号], 3)', args => Array.from(text(args[0] ?? null)).slice(0, number(args[1] ?? 1)).join(''));
+define('RIGHT', 'formula.helpRight', 'RIGHT([编号], 3)', args => { const chars = Array.from(text(args[0] ?? null)); const n = number(args[1] ?? 1); return n ? chars.slice(-n).join('') : ''; });
+define('UPPER', 'formula.helpUpper', 'UPPER([代码])', args => text(args[0] ?? null).toUpperCase());
+define('LOWER', 'formula.helpLower', 'LOWER([代码])', args => text(args[0] ?? null).toLowerCase());
+define('TRIM', 'formula.helpTrim', 'TRIM([备注])', args => text(args[0] ?? null).trim());
+define('CONTAINS', 'formula.helpContains', 'CONTAINS([标签], "设计")', args => text(args[0] ?? null).includes(text(args[1] ?? null)));
+define('ISBLANK', 'formula.helpIsblank', 'ISBLANK([截止日期])', args => args[0] === null || args[0] === '');
+define('VALUE', 'formula.helpValue', 'VALUE("12.5")', args => number(args[0] ?? null));
+define('TEXT', 'formula.helpText', 'TEXT([预算])', args => text(args[0] ?? null));
+define('TODAY', 'formula.helpToday', 'TODAY()', () => today());
+define('YEAR', 'formula.helpYear', 'YEAR([截止日期])', args => +date(args[0] ?? null, 'YEAR').slice(0, 4));
+define('MONTH', 'formula.helpMonth', 'MONTH([截止日期])', args => +date(args[0] ?? null, 'MONTH').slice(5, 7));
+define('DAY', 'formula.helpDay', 'DAY([截止日期])', args => +date(args[0] ?? null, 'DAY').slice(8, 10));
+define('WEEKDAY', 'formula.helpWeekday', 'WEEKDAY([截止日期])', args => ((new Date(toTime(date(args[0] ?? null, 'WEEKDAY'))).getUTCDay() + 6) % 7) + 1);
+define('DAYS', 'formula.helpDays', 'DAYS([截止日期], TODAY())', args => (toTime(date(args[0] ?? null, 'DAYS')) - toTime(date(args[1] ?? null, 'DAYS'))) / day);
+define('DATEADD', 'formula.helpDateadd', 'DATEADD([开始日期], 7)', args => fromTime(toTime(date(args[0] ?? null, 'DATEADD')) + Math.round(number(args[1] ?? 0)) * day));
 
 export function evaluate(node: Node, read: (name: string) => FormulaValue): FormulaValue {
   switch (node.kind) {
@@ -271,8 +272,8 @@ export function evaluate(node: Node, read: (name: string) => FormulaValue): Form
           if (typeof left === 'string' && isoDate.test(left)) return fromTime(toTime(left) - Math.round(number(right)) * day);
           return number(left) - number(right);
         case '*': return number(left) * number(right);
-        case '/': { const divisor = number(right); if (!divisor) throw new FormulaError('除数不能为 0'); return number(left) / divisor; }
-        case '%': { const divisor = number(right); if (!divisor) throw new FormulaError('除数不能为 0'); return number(left) % divisor; }
+        case '/': { const divisor = number(right); if (!divisor) throw new FormulaError(t('formula.cannotDivideByZero')); return number(left) / divisor; }
+        case '%': { const divisor = number(right); if (!divisor) throw new FormulaError(t('formula.cannotDivideByZero')); return number(left) % divisor; }
         default: {
           // A number compared with text that is not a number is simply unequal, not an error.
           let a: number | string = text(left), b: number | string = text(right);
@@ -297,9 +298,9 @@ export function evaluate(node: Node, read: (name: string) => FormulaValue): Form
 export function checkFormula(source: string, names: Set<string>): string | null {
   try {
     const tree = parseFormula(source);
-    for (const name of references(tree)) if (!names.has(name)) return '找不到字段「' + name + '」';
+    for (const name of references(tree)) if (!names.has(name)) return t('formula.fieldCouldNotBeFound', { name });
     return null;
   } catch (error) {
-    return error instanceof Error ? error.message : '公式有误';
+    return error instanceof Error ? error.message : t('formula.invalidFormula');
   }
 }

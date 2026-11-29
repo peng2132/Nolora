@@ -1,3 +1,5 @@
+import { formatMessage, t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import {
   memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState,
   type DragEvent as ReactDragEvent, type PointerEvent as ReactPointerEvent, type RefObject,
@@ -5,7 +7,7 @@ import {
 import {
   Background, BackgroundVariant, ConnectionLineType, ConnectionMode, MiniMap, ReactFlow, ReactFlowProvider, SelectionMode,
   ViewportPortal, getViewportForBounds, useReactFlow, useStore, useStoreApi, type Connection, type FinalConnectionState,
-  type NodeChange,
+  type NodeChange, type ReactFlowProps,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import * as ContextMenu from '@radix-ui/react-context-menu';
@@ -54,15 +56,15 @@ type ShapeTool = GraphShape | 'note' | 'text' | 'mindmap';
 type GraphProps = BlockImages & { initial: GraphBlock; onChange(block: GraphBlock): void; onExit(): void };
 
 const canvasTools = {
-  select: { icon: MousePointer2, shortcut: canvasKeys.select, name: '选择' },
-  hand: { icon: Hand, shortcut: canvasKeys.hand, name: '平移画布' },
-  connect: { icon: Waypoints, shortcut: canvasKeys.connect, name: '连线' },
-  line: { icon: Minus, shortcut: canvasKeys.line, name: '直线' },
-  pen: { icon: Pencil, shortcut: canvasKeys.pen, name: '画笔' },
-  eraser: { icon: Eraser, shortcut: canvasKeys.eraser, name: '橡皮擦' },
-  note: { icon: StickyNote, shortcut: canvasKeys.note, name: '便签' },
-  text: { icon: Type, shortcut: canvasKeys.text, name: '文字' },
-  mindmap: { icon: Network, shortcut: canvasKeys.mindmap, name: '思维导图' },
+  select: { icon: MousePointer2, shortcut: canvasKeys.select, get name() { return t('common.select'); } },
+  hand: { icon: Hand, shortcut: canvasKeys.hand, get name() { return t('graph.panCanvas'); } },
+  connect: { icon: Waypoints, shortcut: canvasKeys.connect, get name() { return t('graph.connector'); } },
+  line: { icon: Minus, shortcut: canvasKeys.line, get name() { return t('graph.straightLine'); } },
+  pen: { icon: Pencil, shortcut: canvasKeys.pen, get name() { return t('graph.pen'); } },
+  eraser: { icon: Eraser, shortcut: canvasKeys.eraser, get name() { return t('graph.eraser'); } },
+  note: { icon: StickyNote, shortcut: canvasKeys.note, get name() { return t('graph.stickyNote'); } },
+  text: { icon: Type, shortcut: canvasKeys.text, get name() { return t('graph.textLabel'); } },
+  mindmap: { icon: Network, shortcut: canvasKeys.mindmap, get name() { return t('block.mindMap'); } },
 };
 type Tool = keyof typeof canvasTools | GraphShape;
 const boardTools = ['note', 'text', 'pen', 'eraser', 'connect', 'mindmap'] as const;
@@ -107,32 +109,32 @@ function CanvasZoom({ fit, zoomIn, zoomOut, reset, kind, help, onHelp, selection
   onExportMarkdown?(mode: 'download' | 'copy'): void;
 }) {
   const zoom = useStore(zoomLevel);
-  return <div className="canvas-dock canvas-zoom" role="group" aria-label="视图">
-    <IconButton label={minimap ? '隐藏小地图' : '显示小地图'} shortcut={canvasKeys.minimap} aria-pressed={minimap} onClick={onMinimap}>
+  return <div className="canvas-dock canvas-zoom" role="group" aria-label={t('common.view')}>
+    <IconButton label={minimap ? t('graph.hideMinimap') : t('graph.showMinimap')} shortcut={canvasKeys.minimap} aria-pressed={minimap} onClick={onMinimap}>
       <MapIcon size={16} />
     </IconButton>
-    <IconButton label="画布全览" shortcut={canvasKeys.fit} onClick={fit}><Maximize size={16} /></IconButton>
+    <IconButton label={t('shortcuts.fitCanvas')} shortcut={canvasKeys.fit} onClick={fit}><Maximize size={16} /></IconButton>
     <span className="canvas-separator" />
-    <IconButton label="缩小" shortcut={modifier + ' −'} disabled={zoom <= 15} onClick={zoomOut}><Minus size={16} /></IconButton>
-    <button type="button" className="canvas-zoom-value" aria-label={'缩放 ' + zoom + '%，恢复 100%'} onClick={reset}>{zoom}%</button>
-    <IconButton label="放大" shortcut={modifier + ' +'} disabled={zoom >= 250} onClick={zoomIn}><Plus size={16} /></IconButton>
+    <IconButton label={t('graph.zoomOut')} shortcut={modifier + ' −'} disabled={zoom <= 15} onClick={zoomOut}><Minus size={16} /></IconButton>
+    <button type="button" className="canvas-zoom-value" aria-label={t('graph.zoomReset100', { value: zoom })} onClick={reset}>{zoom}%</button>
+    <IconButton label={t('graph.zoomIn')} shortcut={modifier + ' +'} disabled={zoom >= 250} onClick={zoomIn}><Plus size={16} /></IconButton>
     <span className="canvas-separator" />
     <Menu.Root>
       <Menu.Trigger asChild>
-        <IconButton label={busy ? '正在导出图片…' : '导出图片'} disabled={busy}><Download size={16} /></IconButton>
+        <IconButton label={busy ? t('graph.exportingImage') : t('graph.exportImage')} disabled={busy}><Download size={16} /></IconButton>
       </Menu.Trigger>
       <MenuContent align="end" side="top">
-        <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download', 'all')}>下载为图片</MenuItem>
-        <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy', 'all')}>复制图片到粘贴板</MenuItem>
+        <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download', 'all')}>{t('graph.downloadAsImage')}</MenuItem>
+        <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy', 'all')}>{t('graph.copyImageClipboard')}</MenuItem>
         {onExportMarkdown && <>
           <Menu.Separator className="menu-separator" />
-          <MenuItem icon={<FileText size={15} />} onSelect={() => onExportMarkdown('download')}>下载为 Markdown</MenuItem>
-          <MenuItem icon={<Copy size={15} />} onSelect={() => onExportMarkdown('copy')}>复制为 Markdown</MenuItem>
+          <MenuItem icon={<FileText size={15} />} onSelect={() => onExportMarkdown('download')}>{t('graph.downloadAsMarkdown')}</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExportMarkdown('copy')}>{t('graph.copyAsMarkdown')}</MenuItem>
         </>}
         {selection > 0 && <>
           <Menu.Separator className="menu-separator" />
-          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download', 'selection')}>下载选中区域</MenuItem>
-          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy', 'selection')}>复制选中区域</MenuItem>
+          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download', 'selection')}>{t('graph.downloadSelection')}</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy', 'selection')}>{t('graph.copySelection')}</MenuItem>
         </>}
       </MenuContent>
     </Menu.Root>
@@ -223,7 +225,7 @@ function InkLayer({ add, moveView, pen }: { add(node: GraphNode): void; moveView
     });
   }
 
-  return <svg ref={layer} className="canvas-ink-layer" aria-label="画笔区域"
+  return <svg ref={layer} className="canvas-ink-layer" aria-label={t('graph.drawingArea')}
     onPointerDown={event => {
       if (event.button !== 0 || stroke.current) return;
       const rect = event.currentTarget.getBoundingClientRect(), zoom = flow.getZoom();
@@ -285,7 +287,7 @@ function EraserLayer({ strokes, erase, moveView }: {
     if (!cancelled && drag.hit.size) erase([...drag.hit.keys()]);
   }
 
-  return <div ref={layer} className="canvas-eraser-layer" aria-label="橡皮擦区域"
+  return <div ref={layer} className="canvas-eraser-layer" aria-label={t('graph.eraserArea')}
     onPointerDown={event => {
       if (event.button !== 0 || wipe.current) return;
       wipe.current = { id: event.pointerId, last: { x: event.clientX, y: event.clientY }, strokes: strokes(), hit: new Map() };
@@ -491,35 +493,35 @@ function SelectionFrame({ arrange, tools, onExport, onGroup, onUngroup, onLock }
     <div className="canvas-selection-frame" aria-hidden="true" style={{
       left: frame.x * zoom + x - pad, top: frame.y * zoom + y - pad, width: frame.width * zoom + pad * 2, height: frame.height * zoom + pad * 2,
     }} />
-    {tools && frame.items > 1 && !frame.dragging && <CanvasToolbar rect={frame} label="对齐、分布与组合" className="is-multi"
+    {tools && frame.items > 1 && !frame.dragging && <CanvasToolbar rect={frame} label={t('graph.alignDistributeAndGroup')} className="is-multi"
       reserve={{ top: pad + 2, bottom: pad + 2, side: pad + 2 }}
       avoid={near => {
         const state = store.getState();
         return sceneObstacles(state, new Set(state.nodes.filter(node => node.selected).map(node => node.id)), near);
       }}>
-      <IconButton label="左对齐" disabled={frame.locked} onClick={() => arrange('left')}><AlignStartVertical size={16} /></IconButton>
-      <IconButton label="水平居中" disabled={frame.locked} onClick={() => arrange('center')}><AlignCenterVertical size={16} /></IconButton>
-      <IconButton label="右对齐" disabled={frame.locked} onClick={() => arrange('right')}><AlignEndVertical size={16} /></IconButton>
+      <IconButton label={t('graph.alignLeft')} disabled={frame.locked} onClick={() => arrange('left')}><AlignStartVertical size={16} /></IconButton>
+      <IconButton label={t('graph.centerHorizontally')} disabled={frame.locked} onClick={() => arrange('center')}><AlignCenterVertical size={16} /></IconButton>
+      <IconButton label={t('graph.alignRight')} disabled={frame.locked} onClick={() => arrange('right')}><AlignEndVertical size={16} /></IconButton>
       <span className="canvas-separator" />
-      <IconButton label="顶部对齐" disabled={frame.locked} onClick={() => arrange('top')}><AlignStartHorizontal size={16} /></IconButton>
-      <IconButton label="垂直居中" disabled={frame.locked} onClick={() => arrange('middle')}><AlignCenterHorizontal size={16} /></IconButton>
-      <IconButton label="底部对齐" disabled={frame.locked} onClick={() => arrange('bottom')}><AlignEndHorizontal size={16} /></IconButton>
+      <IconButton label={t('graph.alignTop')} disabled={frame.locked} onClick={() => arrange('top')}><AlignStartHorizontal size={16} /></IconButton>
+      <IconButton label={t('graph.centerVertically')} disabled={frame.locked} onClick={() => arrange('middle')}><AlignCenterHorizontal size={16} /></IconButton>
+      <IconButton label={t('graph.alignBottom')} disabled={frame.locked} onClick={() => arrange('bottom')}><AlignEndHorizontal size={16} /></IconButton>
       <span className="canvas-separator" />
-      <IconButton label="水平等距分布" disabled={frame.locked || frame.items < 3} onClick={() => arrange('spreadX')}><AlignHorizontalDistributeCenter size={16} /></IconButton>
-      <IconButton label="垂直等距分布" disabled={frame.locked || frame.items < 3} onClick={() => arrange('spreadY')}><AlignVerticalDistributeCenter size={16} /></IconButton>
+      <IconButton label={t('graph.distributeHorizontally')} disabled={frame.locked || frame.items < 3} onClick={() => arrange('spreadX')}><AlignHorizontalDistributeCenter size={16} /></IconButton>
+      <IconButton label={t('graph.distributeVertically')} disabled={frame.locked || frame.items < 3} onClick={() => arrange('spreadY')}><AlignVerticalDistributeCenter size={16} /></IconButton>
       <span className="canvas-separator" />
       {frame.grouped
-        ? <IconButton label="取消组合" shortcut={canvasKeys.ungroup} onClick={onUngroup}><Ungroup size={16} /></IconButton>
-        : <IconButton label="组合" shortcut={canvasKeys.group} onClick={onGroup}><Group size={16} /></IconButton>}
-      <IconButton label={frame.locked ? '解锁' : '锁定'} shortcut={canvasKeys.lock} onClick={() => onLock(!frame.locked)}>
+        ? <IconButton label={t('graph.ungroup')} shortcut={canvasKeys.ungroup} onClick={onUngroup}><Ungroup size={16} /></IconButton>
+        : <IconButton label={t('graph.groupLabel')} shortcut={canvasKeys.group} onClick={onGroup}><Group size={16} /></IconButton>}
+      <IconButton label={frame.locked ? t('graph.unlock') : t('graph.lock')} shortcut={canvasKeys.lock} onClick={() => onLock(!frame.locked)}>
         {frame.locked ? <LockOpen size={16} /> : <Lock size={16} />}
       </IconButton>
       <span className="canvas-separator" />
       <Menu.Root>
-        <Menu.Trigger asChild><IconButton label="导出所选为图片"><Download size={16} /></IconButton></Menu.Trigger>
+        <Menu.Trigger asChild><IconButton label={t('graph.exportSelectionAsImage')}><Download size={16} /></IconButton></Menu.Trigger>
         <MenuContent align="end">
-          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download')}>下载为图片</MenuItem>
-          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy')}>复制图片到粘贴板</MenuItem>
+          <MenuItem icon={<Download size={15} />} onSelect={() => onExport('download')}>{t('graph.downloadAsImage')}</MenuItem>
+          <MenuItem icon={<Copy size={15} />} onSelect={() => onExport('copy')}>{t('graph.copyImageClipboard')}</MenuItem>
         </MenuContent>
       </Menu.Root>
     </CanvasToolbar>}
@@ -529,6 +531,14 @@ function SelectionFrame({ arrange, tools, onExport, onGroup, onUngroup, onLock }
 const sameData = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b);
 
 function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage }: GraphProps) {
+  const locale = useLocale();
+  const accessibility = useMemo<ReactFlowProps['ariaLabelConfig']>(() => ({
+    'node.a11yDescription.default': t('graph.nodeKeyboard'),
+    'node.a11yDescription.keyboardDisabled': t('graph.nodeWithArrowsKeyboard'),
+    'node.a11yDescription.ariaLiveMessage': ({ x, y }) => t('graph.nodePosition', { x, y }),
+    'edge.a11yDescription.default': t('graph.edgeKeyboard'),
+    'handle.ariaLabel': t('graph.connectionHandle'),
+  }), [locale]);
   const mind = initial.kind === 'mind';
   const board = initial.kind === 'board';
   const tools = mind ? [] : board ? boardTools : flowTools;
@@ -689,7 +699,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       width: size.width, height: size.height, initialWidth: size.width, initialHeight: size.height, handles: modelHandles(node),
       // Known up front, so React Flow never sees an unmeasured node mid-drag (warning 015).
       measured: { width: size.width, height: size.height },
-      ariaLabel: node.label || (node.topicView ? '新主题' : nodeShapeName(node.shape)),
+      ariaLabel: node.label || (node.topicView ? t('graph.newTopic') : nodeShapeName(node.shape)),
       data: {
         node, loadImage, label: node.topicView && label ? { ...label, insert: action => addTopic(node.id, action) } : label,
         editable: !mind, controls: !mind && !node.topicView, fresh: freshNodes.current.has(node.id) || undefined,
@@ -730,7 +740,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       sourceHandle: typeof edge.source === 'string' ? edge.sourcePort ?? 'right' : 'anchor',
       targetHandle: typeof edge.target === 'string' ? edge.targetPort ?? 'left' : 'anchor',
       reconnectable: !mind && !draft && !structural && !locked, selectable: !draft && !structural, focusable: !draft && !structural,
-      ariaLabel: edge.label || '连线',
+      ariaLabel: edge.label || t('graph.connector'),
       data: {
         edge, kind: initial.kind, controls: !structural, draft, label: labelActions('edge', id), prime: primeActions('edge', id),
         locked: locked || undefined,
@@ -867,7 +877,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     if (!group || group === entered.current) return false;
     entered.current = group;
     selectOnly({ node: id });
-    setFeedback('正在编辑组合内的图形，按 Esc 或点击组合外退出');
+    setFeedback(t('graph.editingShapesInGroupPressEscOr'));
     return true;
   }
 
@@ -1360,7 +1370,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   function startRelating(id: string) {
     choose('select');
     setRelatingFrom(id);
-    setFeedback('点击目标主题以创建关联，按 Esc 取消');
+    setFeedback(t('graph.clickTopicLinkPressEscCancel'));
   }
 
   function moveRelatingPreview(event: ReactPointerEvent<HTMLDivElement>) {
@@ -1399,7 +1409,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     };
     const next = { ...current, edges: [...current.edges, edge] };
     commit(next, true, { edge: edge.id });
-    setFeedback('已创建主题关联');
+    setFeedback(t('graph.topicLinkCreated'));
   }
 
   function reorderTopic(id: string, direction: 'up' | 'down' | 'left' | 'right') {
@@ -1495,7 +1505,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     const before = removed.size + edges.size;
     for (const node of current.nodes) if (removed.has(node.id) && isLocked(node)) removed.delete(node.id);
     for (const edge of current.edges) if (edges.has(graphEdgeId(edge)) && isLocked(edge)) edges.delete(graphEdgeId(edge));
-    if (removed.size + edges.size < before) setFeedback('已锁定的内容不会被删除');
+    if (removed.size + edges.size < before) setFeedback(t('graph.lockedItemsWereKept'));
     if (!removed.size && !edges.size) return;
     const requested = [...removed];
     const tree = topicTree(current);
@@ -1564,7 +1574,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     if (!changed) return;
     if (lock && editing.current) finishLabel(editing.current.kind, editing.current.id, editing.current.label);
     commit(next);
-    setFeedback(lock ? '已锁定，右键可解锁' : '已解锁');
+    setFeedback(lock ? t('graph.lockedRightClickUnlock') : t('graph.unlocked'));
   }
 
   function lockSelected() {
@@ -1583,7 +1593,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     const memberNodes = current.nodes.filter(node => nodes.has(node.id) && !tree.topics.has(node.id));
     const memberEdges = current.edges.filter(edge => edges.has(graphEdgeId(edge)) && edge.branch !== true);
     if (memberNodes.length + memberEdges.length < 2) {
-      setFeedback('请至少选择两项再组合');
+      setFeedback(t('graph.selectAtLeastTwoItemsGroupThem'));
       return;
     }
     const group = crypto.randomUUID();
@@ -1594,7 +1604,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       nodes: current.nodes.map(node => chosenNodes.has(node.id) ? withMarks(node, { group }) : node),
       edges: current.edges.map(edge => chosenEdges.has(graphEdgeId(edge)) ? withMarks(edge, { group }) : edge),
     }, true, { nodes: chosenNodes, edges: chosenEdges });
-    setFeedback('已组合');
+    setFeedback(t('graph.grouped'));
   }
 
   function ungroupSelected() {
@@ -1608,7 +1618,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       nodes: current.nodes.map(node => nodes.has(node.id) && groupOf(node) ? withMarks(node, { group: null }) : node),
       edges: current.edges.map(edge => edges.has(graphEdgeId(edge)) && groupOf(edge) ? withMarks(edge, { group: null }) : edge),
     });
-    setFeedback('已取消组合');
+    setFeedback(t('graph.ungroupedLabel'));
   }
 
   function stackNode(id: string, front: boolean) {
@@ -2172,7 +2182,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       await desktop.copyText(blockSource(fragment));
       if (cut && alive.current) removeElements(nodes, edges);
     } catch {
-      if (alive.current) setFeedback('剪贴板写入失败');
+      if (alive.current) setFeedback(t('graph.couldNotWriteClipboard'));
     }
   }
 
@@ -2180,7 +2190,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     if (!canvas.current) return;
     // One export at a time: a second click while a large board renders would only double the memory it needs.
     if (exportBusy.current) {
-      setFeedback('正在导出图片，请稍候');
+      setFeedback(t('graph.exportingImageWait'));
       return;
     }
     let target: GraphBlock;
@@ -2191,7 +2201,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       target = graph.current;
     }
     if (!target.nodes.length && !target.edges.length) {
-      setFeedback(scope === 'selection' ? '请先选择要导出的内容' : '画布为空，无法导出');
+      setFeedback(scope === 'selection' ? t('graph.selectItemsExportFirst') : t('graph.thereNothingOnCanvasExport'));
       return;
     }
     exportBusy.current = true;
@@ -2205,29 +2215,29 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         if (alive.current) setExporting(false);
       }
       if (!blob) {
-        if (alive.current) setFeedback('导出图片失败');
+        if (alive.current) setFeedback(t('graph.couldNotExportImage'));
         return;
       }
       // A board too large for full sharpness is still exported whole, just at a lower resolution; say so.
-      const reduced = info?.reduced ? `（画面较大，已缩小为 ${Math.max(1, Math.round(info.scale * 50))}% 清晰度）` : '';
+      const reduced = info?.reduced ? t('graph.largeCanvasScaled', { value: Math.max(1, Math.round(info.scale * 50)) }) : '';
       if (mode === 'download') {
         // The webview cancels `<a download>`; the native save dialog is the only path that writes a file.
         try {
-          const saved = await desktop.saveExportFile(exportFileName(target, scope === 'selection'), 'png', 'PNG 图片', blob);
-          if (saved && alive.current) setFeedback((scope === 'selection' ? '已保存选中区域图片' : '已保存图片') + reduced);
+          const saved = await desktop.saveExportFile(exportFileName(target, scope === 'selection'), 'png', t('graph.pngImage'), blob);
+          if (saved && alive.current) setFeedback((scope === 'selection' ? t('graph.selectionImageSaved') : t('graph.imageSaved')) + reduced);
         } catch {
-          if (alive.current) setFeedback('保存图片失败');
+          if (alive.current) setFeedback(t('graph.couldNotSaveImage'));
         }
       } else {
         try {
           await desktop.copyImage(blob);
-          if (alive.current) setFeedback((scope === 'selection' ? '已复制选中区域图片到粘贴板' : '已复制图片到粘贴板') + reduced);
+          if (alive.current) setFeedback((scope === 'selection' ? t('graph.selectionImageCopiedClipboard') : t('graph.imageCopiedClipboard')) + reduced);
         } catch {
-          if (alive.current) setFeedback('无法写入粘贴板，请使用「下载为图片」');
+          if (alive.current) setFeedback(t('graph.couldNotWriteClipboardUseDownloadAs'));
         }
       }
     } catch {
-      if (alive.current) setFeedback('导出图片失败');
+      if (alive.current) setFeedback(t('graph.couldNotExportImage'));
     } finally {
       exportBusy.current = false;
     }
@@ -2236,22 +2246,22 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   async function exportMarkdown(mode: 'download' | 'copy') {
     const md = mindToMarkdown(graph.current);
-    if (!md.trim()) { setFeedback('导图为空，无法导出'); return; }
+    if (!md.trim()) { setFeedback(t('graph.thereNoTopicsExport')); return; }
     if (mode === 'copy') {
       try {
         await desktop.copyText(md);
-        if (alive.current) setFeedback('已复制 Markdown 大纲到粘贴板');
+        if (alive.current) setFeedback(t('graph.markdownOutlineCopiedClipboard'));
       } catch {
-        if (alive.current) setFeedback('粘贴板写入失败');
+        if (alive.current) setFeedback(t('graph.couldNotWriteClipboardLabel'));
       }
       return;
     }
     const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
     try {
       const saved = await desktop.saveExportFile(`${blockName(graph.current)}.md`, 'md', 'Markdown', blob);
-      if (saved && alive.current) setFeedback('已保存 Markdown 大纲');
+      if (saved && alive.current) setFeedback(t('graph.markdownOutlineSaved'));
     } catch {
-      if (alive.current) setFeedback('保存 Markdown 失败');
+      if (alive.current) setFeedback(t('graph.couldNotSaveMarkdown'));
     }
   }
 
@@ -2320,7 +2330,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       const text = await desktop.pasteText();
       if (alive.current) pasteAt(text, pastePoint(text, point));
     } catch {
-      if (alive.current) setFeedback('剪贴板读取失败');
+      if (alive.current) setFeedback(t('graph.couldNotReadClipboard'));
     }
   }
 
@@ -2363,7 +2373,10 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     } finally {
       if (alive.current) {
         setUploads(count => count - 1);
-        if (added < files.length) setFeedback(added ? `已插入 ${added} 张图片，${files.length - added} 张未能插入` : '图片未能插入');
+        if (added < files.length) {
+          const failed = t('graph.imagesNotInserted', { count: files.length - added });
+          setFeedback(added ? t('graph.imagesInserted', { count: added }) + ' ' + failed : failed);
+        }
       }
     }
   }
@@ -3110,6 +3123,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       if (gesture.current?.id === event.pointerId) cancelPlacement();
     }}>
     <ReactFlow<CanvasNode, CanvasEdge> defaultNodes={initialScene.nodes} defaultEdges={initialScene.edges} nodeTypes={nodeTypes} edgeTypes={edgeTypes}
+      ariaLabelConfig={accessibility}
       onNodesChange={recordMoves} onSelectionChange={changedSelection}
       onNodeDragStart={(_, node, nodes) => beginDrag(node, nodes)}
       onNodeDrag={(event, node, nodes) => { previewTopicDrag(event, node); snapDrag(event, nodes); carryDrag(nodes); }}
@@ -3156,7 +3170,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         if (group && group !== entered.current) {
           entered.current = group;
           selectOnly({ edge: edge.id });
-          setFeedback('正在编辑组合内的图形，按 Esc 或点击组合外退出');
+          setFeedback(t('graph.editingShapesInGroupPressEscOr'));
           return;
         }
         startEdgeText(edge.id);
@@ -3176,7 +3190,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       minZoom={0.15} maxZoom={2.5} onInit={() => { fitGraph(0); refocusPrimed(); }}
       onlyRenderVisibleElements={cullNodes} proOptions={{ hideAttribution: true }}>
       {grid && <Background variant={BackgroundVariant.Dots} gap={24} size={1} color="var(--canvas-grid)" />}
-      {minimap && <MiniMap<CanvasNode> className="canvas-minimap" position="bottom-right" pannable zoomable ariaLabel="小地图"
+      {minimap && <MiniMap<CanvasNode> className="canvas-minimap" position="bottom-right" pannable zoomable ariaLabel={t('graph.minimap')}
         nodeColor={minimapColor} nodeStrokeWidth={0} nodeBorderRadius={3} />}
       {hasTopics && <ViewportPortal>
         <MindDecorations block={graph.current} onSelectTopic={selectDecorated} onPatchTopic={patchDecorated} />
@@ -3190,9 +3204,9 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
           lockElements(nodes, edges, lock);
         }} />
     </ReactFlow>
-    {mind && mindSearchOpen && <div className="canvas-search-bar" role="search" aria-label="搜索主题">
+    {mind && mindSearchOpen && <div className="canvas-search-bar" role="search" aria-label={t('shortcuts.searchTopics')}>
       <Search size={14} />
-      <input ref={mindSearchInput} type="text" value={mindQuery} placeholder="搜索主题、标签或备注…"
+      <input ref={mindSearchInput} type="text" value={mindQuery} placeholder={t('graph.searchTopicsTagsOrNotes')}
         onChange={event => {
           const value = event.target.value;
           setMindQuery(value);
@@ -3214,29 +3228,29 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       {mindTerm.trim() && <span className="canvas-search-count">
         {mindMatches.length ? `${(mindMatchIndex % mindMatches.length) + 1} / ${mindMatches.length}` : '0 / 0'}
       </span>}
-      <IconButton label="上一个匹配" disabled={!mindMatches.length} onClick={() => stepSearchMatch(-1)}><ChevronUp size={15} /></IconButton>
-      <IconButton label="下一个匹配" disabled={!mindMatches.length} onClick={() => stepSearchMatch(1)}><ChevronDown size={15} /></IconButton>
-      <IconButton label="关闭搜索" onClick={closeMindSearch}><X size={15} /></IconButton>
+      <IconButton label={t('graph.previousMatch')} disabled={!mindMatches.length} onClick={() => stepSearchMatch(-1)}><ChevronUp size={15} /></IconButton>
+      <IconButton label={t('graph.nextMatch')} disabled={!mindMatches.length} onClick={() => stepSearchMatch(1)}><ChevronDown size={15} /></IconButton>
+      <IconButton label={t('search.close')} onClick={closeMindSearch}><X size={15} /></IconButton>
     </div>}
     {summary === 'empty' && !mind && <div className="canvas-empty" role="note">
-      <strong>{board ? '空白画板' : '空白流程图'}</strong>
+      <strong>{board ? t('graph.blankWhiteboard') : t('graph.blankFlowchart')}</strong>
       <ul>
-        <li>从左侧工具栏选择图形{board ? '、便签或画笔' : ''}，点击画布放置</li>
-        <li>双击空白处添加文字</li>
-        <li>粘贴文字可直接放到画布上{board ? '，图片用「插入图片」添加' : ''}</li>
-        <li>按 <kbd>?</kbd> 查看全部快捷键</li>
+        <li>{t(board ? 'graph.placeBoardItem' : 'graph.placeShape')}</li>
+        <li>{t('graph.doubleClickEmptyAreaAddText')}</li>
+        <li>{t(board ? 'graph.boardPasteHint' : 'graph.pasteHint')}</li>
+        <li>{formatMessage('graph.shortcutsHint', { shortcut: <kbd key="shortcut">?</kbd> })}</li>
       </ul>
     </div>}
     {summary === 'empty' && mind && <div className="canvas-empty" role="note">
-      <strong>空白思维导图</strong>
+      <strong>{t('graph.blankMindMap')}</strong>
       <ul>
-        <li>双击空白处添加中心主题，粘贴文字也会成为主题</li>
-        <li>按 <kbd>?</kbd> 查看全部快捷键</li>
+        <li>{t('graph.doubleClickEmptyAreaAddCentralTopic')}</li>
+        <li>{formatMessage('graph.shortcutsHint', { shortcut: <kbd key="shortcut">?</kbd> })}</li>
       </ul>
-      <button type="button" className="button canvas-empty-action" onClick={() => addTopic()}>添加中心主题</button>
+      <button type="button" className="button canvas-empty-action" onClick={() => addTopic()}>{t('graph.addCentralTopic')}</button>
     </div>}
     {summary === 'lonely' && mind && <div className="canvas-hint" role="note">
-      选中主题后按 <kbd>Tab</kbd> 添加子主题，按 <kbd>Enter</kbd> 添加同级主题，直接输入即可改名
+      {formatMessage('graph.topicKeysHint', { child: <kbd key="child">Tab</kbd>, sibling: <kbd key="sibling">Enter</kbd> })}
     </div>}
     {outlinePresence.mounted && mind && <MindOutline block={graph.current} focus={outlineFocus} selectedId={sole} onFocused={outlineFocused} actions={outlineHandlers} state={outlinePresence.state} />}
     <div ref={measureHud} className="canvas-measure-hud" hidden aria-hidden="true" />
@@ -3250,25 +3264,25 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     {tool === 'eraser' && !space && <EraserLayer moveView={wheelView}
       strokes={() => graph.current.nodes.filter(node => node.shape === 'ink' && !isLocked(node))}
       erase={ids => removeElements(new Set(ids), new Set())} />}
-    <div className="canvas-dock canvas-tools" role="group" aria-label="画布工具">
-      <IconButton label="返回文档" onClick={leave}><ArrowLeft size={18} /></IconButton>
+    <div className="canvas-dock canvas-tools" role="group" aria-label={t('graph.canvasTools')}>
+      <IconButton label={t('block.backNote')} onClick={leave}><ArrowLeft size={18} /></IconButton>
       <span className="canvas-separator" />
       {toolButton('select')}{toolButton('hand')}
       <span className="canvas-separator" />
       {mind ? <>
-        <IconButton label="添加子主题" shortcut={topicKeys.child} onClick={() => addTopic(selectedTopic()?.id)}>
+        <IconButton label={t('graph.addChildTopicLabel')} shortcut={topicKeys.child} onClick={() => addTopic(selectedTopic()?.id)}>
           <GitBranchPlus size={18} />
         </IconButton>
-        <IconButton label={outline ? '关闭大纲' : '大纲'} aria-pressed={outline} onClick={toggleOutline}><ListTree size={18} /></IconButton>
+        <IconButton label={outline ? t('editor.closeOutline') : t('editor.outline')} aria-pressed={outline} onClick={toggleOutline}><ListTree size={18} /></IconButton>
         <Menu.Root>
-          <Menu.Trigger asChild><IconButton label="展开或折叠层级"><FoldVertical size={18} /></IconButton></Menu.Trigger>
+          <Menu.Trigger asChild><IconButton label={t('graph.expandOrCollapseLevels')}><FoldVertical size={18} /></IconButton></Menu.Trigger>
           <MenuContent side="bottom" align="start">
-            <MenuItem onSelect={() => applyFoldDepth(null)}>展开全部主题</MenuItem>
-            <MenuItem onSelect={() => applyFoldDepth(1)}>折叠至 1 级</MenuItem>
-            <MenuItem onSelect={() => applyFoldDepth(2)}>折叠至 2 级</MenuItem>
+            <MenuItem onSelect={() => applyFoldDepth(null)}>{t('graph.expandAllTopics')}</MenuItem>
+            <MenuItem onSelect={() => applyFoldDepth(1)}>{t('graph.collapseLevel1')}</MenuItem>
+            <MenuItem onSelect={() => applyFoldDepth(2)}>{t('graph.collapseLevel2')}</MenuItem>
           </MenuContent>
         </Menu.Root>
-        <IconButton label="搜索主题" shortcut={modifier + ' F'} aria-pressed={mindSearchOpen} onClick={() => mindSearchOpen ? setMindSearchOpen(false) : openMindSearch()}>
+        <IconButton label={t('shortcuts.searchTopics')} shortcut={modifier + ' F'} aria-pressed={mindSearchOpen} onClick={() => mindSearchOpen ? setMindSearchOpen(false) : openMindSearch()}>
           <Search size={18} />
         </IconButton>
       </> : <>
@@ -3282,17 +3296,17 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
                 onOpenChange={open => togglePicker('pen', open)} onChange={choosePen} />
             : toolButton(value))}
       </>}
-      {board && <IconButton label="插入图片" onClick={() => void pickImage().then(image => {
+      {board && <IconButton label={t('editor.insertImage')} onClick={() => void pickImage().then(image => {
         if (!image || !canvas.current) return;
         const rect = canvas.current.getBoundingClientRect();
         place('image', flow.screenToFlowPosition({ x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }), { image });
       })}><ImagePlus size={18} /></IconButton>}
     </div>
-    <div className="canvas-dock canvas-history" role="group" aria-label="编辑记录">
-      <IconButton label="撤销" shortcut={modifier + ' Z'} disabled={!canUndo} onClick={() => stepHistory(false)}><Undo2 size={17} /></IconButton>
-      <IconButton label="重做" shortcut={modifier + ' ⇧ Z'} disabled={!canRedo} onClick={() => stepHistory(true)}><Redo2 size={17} /></IconButton>
+    <div className="canvas-dock canvas-history" role="group" aria-label={t('graph.editHistory')}>
+      <IconButton label={t('common.undo')} shortcut={modifier + ' Z'} disabled={!canUndo} onClick={() => stepHistory(false)}><Undo2 size={17} /></IconButton>
+      <IconButton label={t('common.redo')} shortcut={modifier + ' ⇧ Z'} disabled={!canRedo} onClick={() => stepHistory(true)}><Redo2 size={17} /></IconButton>
       {selection > 0 && (mind || selection > 1) && <><span className="canvas-separator" />
-        <IconButton label="删除选中项" shortcut="Delete" onClick={deleteSelected}><Trash2 size={16} /></IconButton></>}
+        <IconButton label={t('shortcuts.deleteSelection')} shortcut="Delete" onClick={deleteSelected}><Trash2 size={16} /></IconButton></>}
     </div>
     <CanvasZoom fit={fit} zoomIn={zoomIn} zoomOut={zoomOut} reset={resetZoom} kind={initial.kind}
       help={shortcutsOpen} onHelp={setShortcutsOpen} selection={selection}
@@ -3301,7 +3315,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       onExportMarkdown={mind ? mode => void exportMarkdown(mode) : undefined} />
     {quickLink && <QuickShapes at={quickLink.screen} onPick={shape => closeQuick(false, shape)} onClose={closeQuick} />}
     {feedbackPresence.mounted && <div className="canvas-feedback" data-state={feedbackPresence.state} role="status">
-      {uploads > 0 ? '正在插入图片…' : exporting ? '正在导出图片…' : feedback || feedbackText}
+      {uploads > 0 ? t('graph.insertingImages') : exporting ? t('graph.exportingImage') : feedback || feedbackText}
     </div>}
   </div>;
 
@@ -3314,71 +3328,71 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   // Lock and group belong to shapes and connectors on boards and flowcharts; topics follow their tree.
   const groupItems = !mind && !topicSelected && contextStored && <>
     <ContextMenu.Separator className="menu-separator" />
-    {item(contextLocked ? '解锁' : '锁定', contextLocked ? <LockOpen size={15} /> : <Lock size={15} />, lockSelected, canvasKeys.lock)}
-    {!!groupOf(contextStored) && item('取消组合', <Ungroup size={15} />, ungroupSelected, canvasKeys.ungroup)}
-    {selection > 1 && item('组合', <Group size={15} />, groupSelected, canvasKeys.group)}
+    {item(contextLocked ? t('graph.unlock') : t('graph.lock'), contextLocked ? <LockOpen size={15} /> : <Lock size={15} />, lockSelected, canvasKeys.lock)}
+    {!!groupOf(contextStored) && item(t('graph.ungroup'), <Ungroup size={15} />, ungroupSelected, canvasKeys.ungroup)}
+    {selection > 1 && item(t('graph.groupLabel'), <Group size={15} />, groupSelected, canvasKeys.group)}
     <ContextMenu.Separator className="menu-separator" />
   </>;
   return <CanvasState.Provider value={canvasFacts}><ContextMenu.Root onOpenChange={setContextOpen}>
     <ContextMenu.Trigger asChild>{canvasContent}</ContextMenu.Trigger>
-    <ContextMenu.Content className="menu canvas-context" aria-label="画板菜单" collisionPadding={12}>
+    <ContextMenu.Content className="menu canvas-context" aria-label={t('graph.boardMenu')} collisionPadding={12}>
       {(shapeSelected || contextEdge) && <>
-        {item('剪切', <Scissors size={15} />, () => void copySelection(true), modifier + ' X')}
-        {item('复制', <Copy size={15} />, () => void copySelection(), modifier + ' C')}
-        {shapeSelected && item('创建副本', <CopyPlus size={15} />, () => duplicateSelection(new Set([shapeSelected.id]), new Set()), modifier + ' D')}
+        {item(t('common.cut'), <Scissors size={15} />, () => void copySelection(true), modifier + ' X')}
+        {item(t('code.copy'), <Copy size={15} />, () => void copySelection(), modifier + ' C')}
+        {shapeSelected && item(t('note.duplicate'), <CopyPlus size={15} />, () => duplicateSelection(new Set([shapeSelected.id]), new Set()), modifier + ' D')}
         <ContextMenu.Separator className="menu-separator" />
-        {item('下载为图片', <Download size={15} />, () => void exportImage('download', 'selection'))}
-        {item('复制图片到粘贴板', <Copy size={15} />, () => void exportImage('copy', 'selection'))}
+        {item(t('graph.downloadAsImage'), <Download size={15} />, () => void exportImage('download', 'selection'))}
+        {item(t('graph.copyImageClipboard'), <Copy size={15} />, () => void exportImage('copy', 'selection'))}
         <ContextMenu.Separator className="menu-separator" />
       </>}
-      {item('粘贴到此处', <Clipboard size={15} />, () => void pasteFromMenu(context?.point), modifier + ' V')}
+      {item(t('graph.pasteHere'), <Clipboard size={15} />, () => void pasteFromMenu(context?.point), modifier + ' V')}
       <ContextMenu.Separator className="menu-separator" />
       {topicSelected ? <>
-        {item('添加子级', <GitBranchPlus size={15} />, () => addTopic(topicSelected.id, 'child'), topicKeys.child)}
-        {item('添加同级', <BetweenHorizontalEnd size={15} />, () => addTopic(topicSelected.id, 'sibling'), topicKeys.sibling)}
-        {item('插入父级', <IndentDecrease size={15} />, () => addTopic(topicSelected.id, 'parent'), topicKeys.parent)}
-        {item('关联到其他主题', <Link2 size={15} />, () => startRelating(topicSelected.id))}
-        {item(topicSelected.topic?.boundary ? '移除外框' : '添加外框', <CopyPlus size={15} />,
+        {item(t('graph.addChildTopic'), <GitBranchPlus size={15} />, () => addTopic(topicSelected.id, 'child'), topicKeys.child)}
+        {item(t('graph.addSiblingTopic'), <BetweenHorizontalEnd size={15} />, () => addTopic(topicSelected.id, 'sibling'), topicKeys.sibling)}
+        {item(t('shortcuts.insertParentTopic'), <IndentDecrease size={15} />, () => addTopic(topicSelected.id, 'parent'), topicKeys.parent)}
+        {item(t('graph.linkAnotherTopic'), <Link2 size={15} />, () => startRelating(topicSelected.id))}
+        {item(topicSelected.topic?.boundary ? t('graph.removeBoundary') : t('graph.addBoundary'), <CopyPlus size={15} />,
           () => patchTopic(topicSelected.id, { boundary: topicSelected.topic?.boundary ? undefined : { label: '重点区域' } }))}
-        {topicHasChildren && item(topicSelected.topic?.summary ? '移除概要' : '添加概要', <FileText size={15} />,
+        {topicHasChildren && item(topicSelected.topic?.summary ? t('graph.removeSummary') : t('graph.addSummary'), <FileText size={15} />,
           () => patchTopic(topicSelected.id, { summary: topicSelected.topic?.summary ? undefined : '阶段小结' }))}
-        {topicHasChildren && item(topicSelected.topic?.collapsed ? '展开子级' : '折叠子级',
+        {topicHasChildren && item(topicSelected.topic?.collapsed ? t('graph.expandChildTopicsLabel') : t('graph.collapseChildTopics'),
           topicSelected.topic?.collapsed ? <UnfoldHorizontal size={15} /> : <FoldHorizontal size={15} />,
           () => toggleTopic(topicSelected.id), topicKeys.fold)}
         <ContextMenu.Separator className="menu-separator" />
-        {item('编辑主题', <Type size={15} />, () => startText(topicSelected), 'F2')}
-        {item('删除主题', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
+        {item(t('graph.editTopic'), <Type size={15} />, () => startText(topicSelected), 'F2')}
+        {item(t('graph.deleteTopic'), <Trash2 size={15} />, deleteSelected, 'Delete', true)}
       </> : shapeSelected ? <>
-        {!contextLocked && item('移到顶层', <ArrowUpToLine size={15} />, () => stackNode(shapeSelected.id, true))}
-        {!contextLocked && item('移到底层', <ArrowDownToLine size={15} />, () => stackNode(shapeSelected.id, false))}
+        {!contextLocked && item(t('graph.bringFront'), <ArrowUpToLine size={15} />, () => stackNode(shapeSelected.id, true))}
+        {!contextLocked && item(t('graph.sendBack'), <ArrowDownToLine size={15} />, () => stackNode(shapeSelected.id, false))}
         {groupItems}
-        {!contextLocked && item('删除图形', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
+        {!contextLocked && item(t('graph.deleteShape'), <Trash2 size={15} />, deleteSelected, 'Delete', true)}
       </> : contextEdge ? <>
-        {!contextLocked && item('编辑连线文字', <Type size={15} />, () => startEdgeText(contextEdge))}
+        {!contextLocked && item(t('graph.editConnectorText'), <Type size={15} />, () => startEdgeText(contextEdge))}
         {groupItems}
-        {!contextLocked && item('删除连线', <Trash2 size={15} />, deleteSelected, 'Delete', true)}
+        {!contextLocked && item(t('graph.deleteConnector'), <Trash2 size={15} />, deleteSelected, 'Delete', true)}
       </> : <>
-        {(mind || board) && item(mind ? '添加中心主题' : '插入思维导图', <Network size={15} />,
+        {(mind || board) && item(mind ? t('graph.addCentralTopic') : t('shortcuts.insertMindMap'), <Network size={15} />,
           () => addTopic(undefined, 'child', context?.point), board ? canvasKeys.mindmap : undefined)}
         {mind && <>
-          {item('搜索主题', <Search size={15} />, openMindSearch, modifier + ' F')}
-          {item('展开全部主题', <UnfoldHorizontal size={15} />, () => applyFoldDepth(null))}
-          {item('折叠至 1 级', <FoldHorizontal size={15} />, () => applyFoldDepth(1))}
+          {item(t('shortcuts.searchTopics'), <Search size={15} />, openMindSearch, modifier + ' F')}
+          {item(t('graph.expandAllTopics'), <UnfoldHorizontal size={15} />, () => applyFoldDepth(null))}
+          {item(t('graph.collapseLevel1'), <FoldHorizontal size={15} />, () => applyFoldDepth(1))}
         </>}
-        {item(grid ? '隐藏网格' : '显示网格', <Grid2X2 size={15} />, toggleGrid, '⇧ G')}
-        {item(minimap ? '隐藏小地图' : '显示小地图', <MapIcon size={15} />, toggleMinimap, canvasKeys.minimap)}
+        {item(grid ? t('graph.hideGrid') : t('graph.showGrid'), <Grid2X2 size={15} />, toggleGrid, '⇧ G')}
+        {item(minimap ? t('graph.hideMinimap') : t('graph.showMinimap'), <MapIcon size={15} />, toggleMinimap, canvasKeys.minimap)}
         {!mind && <ContextMenu.CheckboxItem className="menu-item canvas-menu-check" checked={quickCreate} onSelect={toggleQuick}>
-          <Zap size={15} /><span>拖出连线后快速创建</span>
+          <Zap size={15} /><span>{t('graph.createItemByDraggingOutConnector')}</span>
           <ContextMenu.ItemIndicator className="canvas-menu-indicator"><Check size={14} /></ContextMenu.ItemIndicator><kbd>⇧ Q</kbd>
         </ContextMenu.CheckboxItem>}
         <ContextMenu.Separator className="menu-separator" />
-        {item('放大', <ZoomIn size={15} />, zoomIn, modifier + ' +')}
-        {item('缩小', <ZoomOut size={15} />, zoomOut, modifier + ' −')}
-        {item('恢复 100%', <span className="canvas-menu-glyph" aria-hidden="true">1:1</span>, resetZoom, modifier + ' 0')}
-        {item('画布全览', <Maximize size={15} />, fit, canvasKeys.fit)}
+        {item(t('graph.zoomIn'), <ZoomIn size={15} />, zoomIn, modifier + ' +')}
+        {item(t('graph.zoomOut'), <ZoomOut size={15} />, zoomOut, modifier + ' −')}
+        {item(t('shortcuts.reset100'), <span className="canvas-menu-glyph" aria-hidden="true">1:1</span>, resetZoom, modifier + ' 0')}
+        {item(t('shortcuts.fitCanvas'), <Maximize size={15} />, fit, canvasKeys.fit)}
         <ContextMenu.Separator className="menu-separator" />
-        {item('下载为图片', <Download size={15} />, () => void exportImage('download', 'all'))}
-        {item('复制图片到粘贴板', <Copy size={15} />, () => void exportImage('copy', 'all'))}
+        {item(t('graph.downloadAsImage'), <Download size={15} />, () => void exportImage('download', 'all'))}
+        {item(t('graph.copyImageClipboard'), <Copy size={15} />, () => void exportImage('copy', 'all'))}
       </>}
     </ContextMenu.Content>
   </ContextMenu.Root></CanvasState.Provider>;

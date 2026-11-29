@@ -8,6 +8,7 @@ mod files;
 mod frame_rate;
 mod history;
 mod library;
+mod locale;
 mod markdown;
 mod relations;
 mod search;

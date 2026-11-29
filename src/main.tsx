@@ -3,7 +3,8 @@ import './code-math.css';
 import { Component, lazy, Suspense, type ErrorInfo, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { enableMacTitlebarDrag, preventFileDropNavigation } from './desktop';
+import { desktop, enableMacTitlebarDrag, native, preventFileDropNavigation } from './desktop';
+import { applyLocale, isLocale, loadLocale, matchLocale, selectedLocale, t } from './i18n';
 
 enableMacTitlebarDrag();
 preventFileDropNavigation();
@@ -20,12 +21,12 @@ class CrashScreen extends Component<{ children: ReactNode }, { error: Error | nu
     const { error } = this.state;
     if (!error) return this.props.children;
     return <div className="crash-screen" role="alert">
-      <h1>界面遇到了问题</h1>
-      <p>笔记文件没有受影响，最近的编辑已作为草稿保留。重新载入后可以从「恢复草稿」继续。</p>
+      <h1>{t('crash.title')}</h1>
+      <p>{t('crash.description')}</p>
       <pre>{error.message}</pre>
       <div>
-        <button type="button" className="button primary" onClick={() => location.reload()}>重新载入</button>
-        <button type="button" className="button" onClick={() => this.setState({ error: null })}>返回继续</button>
+        <button type="button" className="button primary" onClick={() => location.reload()}>{t('crash.reload')}</button>
+        <button type="button" className="button" onClick={() => this.setState({ error: null })}>{t('crash.goBack')}</button>
       </div>
     </div>;
   }
@@ -44,5 +45,14 @@ if (import.meta.env.DEV && new URLSearchParams(location.search).get('preview') =
     </Suspense>,
   );
 } else {
+  void start();
+}
+
+async function start() {
+  const preferred = native ? await desktop.appLocale().catch(() => undefined) : selectedLocale();
+  let locale = isLocale(preferred) ? preferred : matchLocale(navigator.languages);
+  try { await loadLocale(locale); }
+  catch (error) { console.error(error); locale = 'zh-CN'; }
+  applyLocale(locale);
   root.render(<CrashScreen><App /></CrashScreen>);
 }

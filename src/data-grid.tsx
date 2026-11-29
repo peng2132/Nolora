@@ -1,3 +1,5 @@
+import { formatNumber, t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import {
   memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState,
   type ClipboardEvent, type Dispatch, type KeyboardEvent, type PointerEvent, type ReactNode, type RefObject, type SetStateAction,
@@ -181,6 +183,7 @@ const GridHeader = memo(function GridHeader({ api, field, fields, index, width, 
   /** The field editor is open for this column. */
   editing: boolean;
 }) {
+  useLocale();
   const head = useRef<HTMLDivElement>(null);
   const menu = useLazyMenu();
   // The editor's popover is mounted when first opened and then kept, so it can play its closing animation.
@@ -212,33 +215,33 @@ const GridHeader = memo(function GridHeader({ api, field, fields, index, width, 
       grid().setDragOverField(null);
     }}>
     <button type="button" className="grid-head-button" {...menu.props} onDoubleClick={() => grid().setFieldPanel({ field: field.id, at: index })}
-      title={field.type === 'formula' ? '公式：' + (field.formula || '未设置') : undefined}>
+      title={field.type === 'formula' ? t('data.formulaValue', { formula: field.formula || t('common.notSet') }) : undefined}>
       <FieldIcon type={field.type} /><span>{field.name}</span>
       {sorted && (sorted === 'desc' ? <ArrowDownNarrowWide size={13} className="grid-head-mark" /> : <ArrowUpNarrowWide size={13} className="grid-head-mark" />)}
       {filtered && <Filter size={12} className="grid-head-mark" />}
       <ChevronDown size={13} className="grid-head-chevron" />
     </button>
     {menu.mounted && <LazyMenu menu={menu} className="grid-field-menu">
-      <MenuItem icon={<Pencil size={15} />} onSelect={() => grid().setFieldPanel({ field: field.id, at: index })}>{field.type === 'formula' ? '编辑公式' : '编辑字段'}</MenuItem>
-      <MenuItem icon={<Copy size={15} />} onSelect={() => grid().duplicateField(field)}>复制字段</MenuItem>
+      <MenuItem icon={<Pencil size={15} />} onSelect={() => grid().setFieldPanel({ field: field.id, at: index })}>{field.type === 'formula' ? t('data.editFormula') : t('data.editField')}</MenuItem>
+      <MenuItem icon={<Copy size={15} />} onSelect={() => grid().duplicateField(field)}>{t('data.duplicateField')}</MenuItem>
       <Menu.Separator className="menu-separator" />
-      <MenuItem icon={<ArrowUpNarrowWide size={15} />} onSelect={() => grid().updateView(v => ({ ...v, sorts: [{ field: field.id }, ...v.sorts.filter(rule => rule.field !== field.id)] }))}>升序排列</MenuItem>
-      <MenuItem icon={<ArrowDownNarrowWide size={15} />} onSelect={() => grid().updateView(v => ({ ...v, sorts: [{ field: field.id, descending: true }, ...v.sorts.filter(rule => rule.field !== field.id)] }))}>降序排列</MenuItem>
-      <MenuItem icon={<Filter size={15} />} onSelect={() => grid().updateView(v => ({ ...v, filters: [...v.filters, { field: field.id, operator: operatorsFor(field.type)[0] }] }))}>按此字段筛选</MenuItem>
-      <MenuItem icon={<ListTree size={15} />} selected={grouped} onSelect={() => grid().updateView(v => ({ ...v, group: v.group === field.id ? undefined : field.id }))}>按此字段分组</MenuItem>
+      <MenuItem icon={<ArrowUpNarrowWide size={15} />} onSelect={() => grid().updateView(v => ({ ...v, sorts: [{ field: field.id }, ...v.sorts.filter(rule => rule.field !== field.id)] }))}>{t('data.sortAscending')}</MenuItem>
+      <MenuItem icon={<ArrowDownNarrowWide size={15} />} onSelect={() => grid().updateView(v => ({ ...v, sorts: [{ field: field.id, descending: true }, ...v.sorts.filter(rule => rule.field !== field.id)] }))}>{t('data.sortDescending')}</MenuItem>
+      <MenuItem icon={<Filter size={15} />} onSelect={() => grid().updateView(v => ({ ...v, filters: [...v.filters, { field: field.id, operator: operatorsFor(field.type)[0] }] }))}>{t('data.filterByField')}</MenuItem>
+      <MenuItem icon={<ListTree size={15} />} selected={grouped} onSelect={() => grid().updateView(v => ({ ...v, group: v.group === field.id ? undefined : field.id }))}>{t('data.groupByFieldLabel')}</MenuItem>
       {!pinnedHere
-        ? <MenuItem icon={<Pin size={15} />} onSelect={() => grid().updateView(v => ({ ...v, frozen: index + 1 }))}>冻结至此字段</MenuItem>
-        : anyPinned && <MenuItem icon={<PinOff size={15} />} onSelect={() => grid().updateView(v => ({ ...v, frozen: 1 }))}>取消冻结</MenuItem>}
+        ? <MenuItem icon={<Pin size={15} />} onSelect={() => grid().updateView(v => ({ ...v, frozen: index + 1 }))}>{t('data.pinColumnsThroughField')}</MenuItem>
+        : anyPinned && <MenuItem icon={<PinOff size={15} />} onSelect={() => grid().updateView(v => ({ ...v, frozen: 1 }))}>{t('data.unpinColumns')}</MenuItem>}
       {/* The keyboard's way to resize a column: the drag handle is for the pointer only. These keep the menu open, to step more than once. */}
       <MenuItem icon={<ChevronsLeftRight size={15} />} disabled={width >= maxWidth}
-        onSelect={event => { event.preventDefault(); grid().resizeBy(field, index, 24); }}>增加列宽</MenuItem>
+        onSelect={event => { event.preventDefault(); grid().resizeBy(field, index, 24); }}>{t('data.widenColumn')}</MenuItem>
       <MenuItem icon={<ChevronsRightLeft size={15} />} disabled={width <= minWidth}
-        onSelect={event => { event.preventDefault(); grid().resizeBy(field, index, -24); }}>减小列宽</MenuItem>
+        onSelect={event => { event.preventDefault(); grid().resizeBy(field, index, -24); }}>{t('data.narrowColumn')}</MenuItem>
       <Menu.Separator className="menu-separator" />
-      <MenuItem icon={<ArrowLeftToLine size={15} />} onSelect={() => grid().newFieldPanel(Math.max(1, place()))}>向左插入字段</MenuItem>
-      <MenuItem icon={<ArrowRightToLine size={15} />} onSelect={() => grid().newFieldPanel(place() + 1)}>向右插入字段</MenuItem>
-      {index > 0 && <MenuItem icon={<EyeOff size={15} />} onSelect={() => grid().updateView(v => ({ ...v, hidden: [...v.hidden, field.id] }))}>隐藏字段</MenuItem>}
-      {index > 0 && <MenuItem danger icon={<Trash2 size={15} />} onSelect={() => grid().deleteField(field)}>删除字段</MenuItem>}
+      <MenuItem icon={<ArrowLeftToLine size={15} />} onSelect={() => grid().newFieldPanel(Math.max(1, place()))}>{t('data.insertFieldLeft')}</MenuItem>
+      <MenuItem icon={<ArrowRightToLine size={15} />} onSelect={() => grid().newFieldPanel(place() + 1)}>{t('data.insertFieldRight')}</MenuItem>
+      {index > 0 && <MenuItem icon={<EyeOff size={15} />} onSelect={() => grid().updateView(v => ({ ...v, hidden: [...v.hidden, field.id] }))}>{t('data.hideField')}</MenuItem>}
+      {index > 0 && <MenuItem danger icon={<Trash2 size={15} />} onSelect={() => grid().deleteField(field)}>{t('data.deleteField')}</MenuItem>}
     </LazyMenu>}
     {edited && <Popover.Root open={editing} onOpenChange={open => { if (!open) grid().setFieldPanel(null); }}>
       <Popover.Anchor virtualRef={head} />
@@ -258,10 +261,11 @@ const GridHeader = memo(function GridHeader({ api, field, fields, index, width, 
 const SummaryCell = memo(function SummaryCell({ api, field, width, left, edge, kind, total }: {
   api: RefObject<GridApi>; field: DataField; width: number; left?: number; edge: boolean; kind: Summary; total: string;
 }) {
+  useLocale();
   const menu = useLazyMenu();
   return <div className={'grid-foot-cell' + pinned(left, edge)} style={{ width, left }}>
     <button type="button" className={kind === 'none' ? 'empty' : ''} {...menu.props}>
-      {kind === 'none' ? '统计' : <><span>{summaries[kind]}</span><strong>{total}</strong></>}
+      {kind === 'none' ? t('data.summarize') : <><span>{summaries[kind]}</span><strong>{total}</strong></>}
     </button>
     {menu.mounted && <LazyMenu menu={menu} side="top">
       {summariesFor(field.type).map(entry => <MenuItem key={entry} selected={entry === kind}
@@ -277,6 +281,7 @@ const GridCell = memo(function GridCell({ api, keys, images, row, field, value, 
   /** Set on the one cell that is being edited. */
   editing: Editing | null;
 }) {
+  useLocale();
   const grid = () => api.current;
   const cell = { row, col: field.id };
   const choosing = !!editing && choosingType(field);
@@ -302,7 +307,7 @@ const GridCell = memo(function GridCell({ api, keys, images, row, field, value, 
         onToggle={field.type === 'checkbox' ? () => grid().toggle(row, field, value) : undefined}
         onRate={field.type === 'rating' ? rating => grid().update(current => setValues(current, [{ row, field: field.id, value: rating }])) : undefined} />
       : null}
-    {corner && <span className="grid-fill" role="presentation" title="向下拖动以填充" onPointerDown={event => grid().startFill(event)} />}
+    {corner && <span className="grid-fill" role="presentation" title={t('data.dragDownFill')} onPointerDown={event => grid().startFill(event)} />}
     {active && <Popover.Root open={!!editing && (choosing || field.type === 'image' || field.type === 'date')}>
       <Popover.Anchor asChild>
         <textarea ref={keys} className={'grid-keys' + (editing && !choosing && field.type !== 'image' ? ' editing' : '') + (choosing && editing?.text ? ' choosing' : '')}
@@ -356,6 +361,7 @@ const GridRow = memo(function GridRow({
   /** Column carrying the fill handle, or -1. */
   corner: number; activeCol: string | null; editing: Editing | null; menu: boolean; fresh: boolean;
 }) {
+  useLocale();
   return <div className={'grid-row' + (pick === 'range' ? ' row-selected' : '') + (menu ? ' row-menu' : '') + (fresh ? ' row-fresh' : '')}
     role="row" aria-rowindex={r + 2} data-row={record.id} style={{ top, height, width: gridWidth }}>
     <div className="grid-index sticky" role="rowheader" onPointerDown={event => {
@@ -364,7 +370,7 @@ const GridRow = memo(function GridRow({
       api.current.selectRow(record.id);
     }}>
       <span>{number}</span>
-      <button type="button" aria-label="展开记录" onClick={() => api.current.onExpand(record.id)}><Maximize2 size={13} /></button>
+      <button type="button" aria-label={t('data.openRecord')} onClick={() => api.current.onExpand(record.id)}><Maximize2 size={13} /></button>
     </div>
     {columns.map((field, c) => {
       const covered = c >= c1 && c <= c2, active = activeCol === field.id;
@@ -384,10 +390,11 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
   /** A row added from the toolbar: select its first cell so typing fills it in. */
   focusRow?: string | null; onFocused?: () => void; notify?: Notify;
 }) {
+  const locale = useLocale();
   const columns = useMemo(() => block.fields.filter((field, i) => i === 0 || !view.hidden.includes(field.id)), [block.fields, view.hidden]);
   const groupField = block.fields.find(field => field.id === view.group);
   const groups: RecordGroup[] = useMemo(() => groupField ? groupRecords(groupField, rows) : [{ key: '', label: '', records: rows }],
-    [groupField, rows]);
+    [groupField, rows, locale]);
   // Collapsed groups belong to one grouping. Without a group field, or under another one, nothing is collapsed:
   // "未分组" has the same empty key as the single list shown when grouping is off.
   const [folded, setFolded] = useState<{ field?: string; keys: ReadonlySet<string> }>({ keys: noGroups });
@@ -578,7 +585,7 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
     const parsed = parseCell(field, text);
     if (parsed.invalid) {
       // Keep what was there: a typo should not erase a value.
-      if (!quiet) notify?.(field.type === 'date' ? '「' + text.trim() + '」不是有效日期，已保留原值' : '「' + text.trim() + '」不是数字，已保留原值');
+      if (!quiet) notify?.(field.type === 'date' ? t('data.notValidDateOriginalValueWasKept', { value: text.trim() }) : t('data.notNumberOriginalValueWasKept', { value: text.trim() }));
       return;
     }
     update(current => setValues(current, [{ row: cell.row, field: field.id, value: parsed.value }],
@@ -663,8 +670,7 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
   /** How many of these new records the view's filters and the search box keep out of sight. */
   const hiddenCount = (records: DataRecord[]) => records.length - viewRecords(materialize({ ...block, records }), view, search).length;
   function hiddenNotice(count: number) {
-    const [what, clear] = search?.trim() ? ['筛选或搜索条件', '清除筛选和搜索'] : ['筛选条件', '清除筛选'];
-    return (count === 1 ? '新记录' : count + ' 条新记录') + '不符合当前' + what + '，已被隐藏。' + clear + '后可以看到' + (count === 1 ? '它' : '它们');
+    return t(search?.trim() ? 'data.hiddenBySearch' : 'data.hiddenByFilters', { count });
   }
 
   function paste(event: ClipboardEvent) {
@@ -703,8 +709,8 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
     update(current => setValues(extra.length ? { ...current, records: [...current.records, ...extra] } : current, changes, options));
     const hidden = extra.length ? hiddenCount(extra) : 0;
     const notes = [
-      source.length > pasteLimit ? '一次最多粘贴 ' + pasteLimit + ' 行，其余 ' + (source.length - pasteLimit) + ' 行没有粘贴' : '',
-      unread ? unread + ' 个单元格的内容无法识别为数字或日期，已保留原值' : '',
+      source.length > pasteLimit ? t('data.youCanPasteUpRowsAtTime', { value: pasteLimit, count: (source.length - pasteLimit) }) : '',
+      unread ? t('data.contentsCellsWereNotValidNumbersOr', { value: unread }) : '',
       hidden ? hiddenNotice(hidden) : '',
     ].filter(Boolean);
     if (notes.length) notify?.(notes.join('；'));
@@ -791,7 +797,7 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
     } else if (event.key === 'Enter' || event.key === 'F2') {
       event.preventDefault();
       const link = columns[colIndex(active.col)].type === 'url' ? order[rowIndex(active.row)].values[active.col] : null;
-      if (mod && typeof link === 'string' && /^https?:\/\//i.test(link)) void desktop.openExternal(link).catch(() => notify?.('无法打开链接'));
+      if (mod && typeof link === 'string' && /^https?:\/\//i.test(link)) void desktop.openExternal(link).catch(() => notify?.(t('error.openLink')));
       else if (event.shiftKey) onExpand(active.row);
       else startEdit();
     } else if (event.key === ' ' && !mod) {
@@ -851,13 +857,13 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
     update(current => ({ ...current, records: current.records.filter(record => !gone.has(record.id)) }));
     setFocus(null);
     setAnchor(null);
-    notify?.('已删除 ' + ids.length + ' 条记录', true);
+    notify?.(t('data.deletedRecords', { count: ids.length }), true);
   }
 
   function deleteField(field: DataField) {
     update(current => removeField(current, field.id));
     setFieldPanel(null);
-    notify?.('已删除字段「' + field.name + '」和其中的数据', true);
+    notify?.(t('data.deletedFieldAndItsData', { name: field.name }), true);
   }
 
   /** `at` is a position among all fields, hidden ones included. */
@@ -921,7 +927,7 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
     });
     setFieldPanel(null);
     // The editor asked before this was confirmed; the notice keeps the way back one click away.
-    if (lost) notify?.('「' + field.name + '」已转为' + fieldTypes[field.type] + '，' + lost + ' 个单元格的内容未能保留', true);
+    if (lost) notify?.(t('data.convertedContentsCellsCouldNotBeKept', { name: field.name, type: fieldTypes[field.type], count: lost }), true);
   }
 
   function duplicateField(field: DataField) {
@@ -961,7 +967,7 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
   const totals = useMemo(() => new Map(columns.map((field, index) => {
     const kind = view.summary[field.id] ?? (index === 0 ? 'count' : 'none');
     return [field.id, kind === 'none' ? '' : summarize(field, kind, rows)];
-  })), [columns, view.summary, rows]);
+  })), [columns, view.summary, rows, locale]);
 
   // Only rows near the viewport are rendered, plus the active row so keyboard focus survives scrolling.
   const visible = useMemo(() => {
@@ -987,13 +993,13 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
           <ChevronRight size={15} className="chevron-indicator" />
           <span className="grid-group-name">{groupField!.name}</span>
           {group.option ? <span className="data-tag" data-color={group.option.color}>{group.label}</span> : <span className="grid-group-label">{group.label}</span>}
-          <span className="grid-group-count">{group.records.length}</span>
+          <span className="grid-group-count">{formatNumber(group.records.length)}</span>
         </button>
       </div>;
     }
     if (item.kind === 'add') {
       return <div key={'a:' + (item.group?.key ?? '')} className="grid-add-line" style={position}>
-        <button type="button" className="grid-add-row" onClick={() => addRecord(item.group)}><Plus size={15} />添加记录</button>
+        <button type="button" className="grid-add-row" onClick={() => addRecord(item.group)}><Plus size={15} />{t('data.addRecord')}</button>
       </div>;
     }
     const { record, index: r } = item;
@@ -1027,7 +1033,7 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
           })}
           <Popover.Root open={!!fieldPanel && !fieldPanel.field} onOpenChange={open => { if (!open) setFieldPanel(null); }}>
             <Popover.Trigger asChild>
-              <button type="button" className="grid-add-field" aria-label="添加字段" onClick={() => newFieldPanel(block.fields.length)}><Plus size={16} /></button>
+              <button type="button" className="grid-add-field" aria-label={t('data.addField')} onClick={() => newFieldPanel(block.fields.length)}><Plus size={16} /></button>
             </Popover.Trigger>
             <Popover.Portal><Popover.Content className="popover field-popover" align="end" sideOffset={6} collisionPadding={12}
               onFocusOutside={event => event.preventDefault()}>
@@ -1045,18 +1051,18 @@ export function DataGrid({ block, view, rows, search, update, updateView, images
               {visible.map(renderItem)}
             </div>
           </ContextMenu.Trigger>
-          <ContextMenuContent label="记录菜单">
+          <ContextMenuContent label={t('data.recordMenu')}>
             {menuRow && <>
-              <MenuItem context icon={<Maximize2 size={15} />} onSelect={() => onExpand(menuRow)}>展开记录</MenuItem>
-              <MenuItem context icon={<ArrowUpNarrowWide size={15} />} onSelect={() => insertNear(menuRow, false)}>在上方插入记录</MenuItem>
-              <MenuItem context icon={<ArrowDownNarrowWide size={15} />} onSelect={() => insertNear(menuRow, true)}>在下方插入记录</MenuItem>
-              <MenuItem context icon={<Copy size={15} />} onSelect={() => insertNear(menuRow, true, true)}>复制记录</MenuItem>
+              <MenuItem context icon={<Maximize2 size={15} />} onSelect={() => onExpand(menuRow)}>{t('data.openRecord')}</MenuItem>
+              <MenuItem context icon={<ArrowUpNarrowWide size={15} />} onSelect={() => insertNear(menuRow, false)}>{t('data.insertRecordAbove')}</MenuItem>
+              <MenuItem context icon={<ArrowDownNarrowWide size={15} />} onSelect={() => insertNear(menuRow, true)}>{t('data.insertRecordBelow')}</MenuItem>
+              <MenuItem context icon={<Copy size={15} />} onSelect={() => insertNear(menuRow, true, true)}>{t('data.duplicateRecord')}</MenuItem>
               <ContextMenu.Separator className="menu-separator" />
               <MenuItem context danger icon={<Trash2 size={15} />} onSelect={() => {
                 const selected = range && rowIndex(menuRow) >= range.r1 && rowIndex(menuRow) <= range.r2
                   ? order.slice(range.r1, range.r2 + 1).map(record => record.id) : [menuRow];
                 deleteRows(selected);
-              }}>{range && range.r2 > range.r1 && rowIndex(menuRow) >= range.r1 && rowIndex(menuRow) <= range.r2 ? '删除 ' + (range.r2 - range.r1 + 1) + ' 条记录' : '删除记录'}</MenuItem>
+              }}>{range && range.r2 > range.r1 && rowIndex(menuRow) >= range.r1 && rowIndex(menuRow) <= range.r2 ? t('data.deleteRecords', { value: (range.r2 - range.r1 + 1) }) : t('data.deleteRecord')}</MenuItem>
             </>}
           </ContextMenuContent>
         </ContextMenu.Root>
@@ -1080,7 +1086,7 @@ function DateShortcuts({ value, onType, onPick }: { value: string; onType(text: 
     return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
   };
   return <div className="date-shortcuts">
-    <input type="date" aria-label="选择日期" value={validDate(value) ? value : ''} onChange={event => onType(event.target.value)}
+    <input type="date" aria-label={t('data.chooseDate')} value={validDate(value) ? value : ''} onChange={event => onType(event.target.value)}
       onKeyDown={event => {
         if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.preventDefault();
@@ -1088,12 +1094,12 @@ function DateShortcuts({ value, onType, onPick }: { value: string; onType(text: 
         if (event.currentTarget.value) onPick(event.currentTarget.value);
       }} />
     <div>
-      <button type="button" onClick={() => onPick(day(0))}>今天</button>
-      <button type="button" onClick={() => onPick(day(1))}>明天</button>
-      <button type="button" onClick={() => onPick(day(7))}>一周后</button>
-      <button type="button" onClick={() => onPick('')}>清除</button>
+      <button type="button" onClick={() => onPick(day(0))}>{t('data.today')}</button>
+      <button type="button" onClick={() => onPick(day(1))}>{t('data.tomorrow')}</button>
+      <button type="button" onClick={() => onPick(day(7))}>{t('data.inOneWeek')}</button>
+      <button type="button" onClick={() => onPick('')}>{t('data.clear')}</button>
     </div>
-    <p>也可以直接输入，如 2026-12-01，按回车确认</p>
+    <p>{t('data.youCanAlsoTypeDateSuchAs')}</p>
   </div>;
 }
 
@@ -1104,10 +1110,10 @@ export function ImageList({ paths, images, onAdd, onRemove }: {
   return <div className="image-list">
     {paths.map((path, index) => <figure key={index + ':' + path}>
       <BlockImage target={path} alt="" load={images.loadImage} />
-      <button type="button" aria-label="移除图片" onClick={() => onRemove(index)}><X size={12} /></button>
+      <button type="button" aria-label={t('data.removeImage')} onClick={() => onRemove(index)}><X size={12} /></button>
     </figure>)}
     <button type="button" className="image-list-add" onClick={() => void images.pickImage().then(path => { if (path) onAdd(path); }, () => {})}>
-      <ImagePlus size={18} /><span>添加图片</span>
+      <ImagePlus size={18} /><span>{t('data.addImage')}</span>
     </button>
   </div>;
 }

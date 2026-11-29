@@ -3,6 +3,7 @@ import { syntaxTree } from '@codemirror/language';
 import type { EditorState } from '@codemirror/state';
 import type { EditorView } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
+import { t } from './i18n';
 import fileText from 'lucide-static/icons/file-text.svg?raw';
 import hash from 'lucide-static/icons/hash.svg?raw';
 import headingIcon from 'lucide-static/icons/heading.svg?raw';
@@ -160,7 +161,7 @@ export function tagCompletion(catalog: () => CompletionCatalog | null): Completi
       const score = fuzzyScore(term, fold(tag));
       return score < 0 || fold(tag) === term ? [] : [{ tag, count, score }];
     }).sort((a, b) => a.score - b.score || b.count - a.count).slice(0, limit)
-      .map(({ tag, count }): Completion => ({ label: '#' + tag, detail: count + ' 篇', icon: hash, apply: '#' + tag } as Completion));
+      .map(({ tag, count }): Completion => ({ label: '#' + tag, detail: t('note.count', { count }), icon: hash, apply: '#' + tag } as Completion));
     return options.length ? { from: typed.from, options, filter: false } : null;
   };
 }

@@ -1,4 +1,5 @@
 import { desktop } from './desktop';
+import { getLocale, t } from './i18n';
 import { problem, type NoteDocument, type Snapshot } from './types';
 
 export type StoredEdit = 'saved' | 'unchanged' | 'draft';
@@ -14,7 +15,7 @@ export const hasPendingDraft = (document: NoteDocument) => document.recovered ||
 export async function editStoredNote(session: string, path: string, edit: (text: string) => string | null): Promise<StoredEdit> {
   const document = await desktop.read(session, path, undefined, true);
   if (hasPendingDraft(document)) return 'draft';
-  if (!document.writable) throw { code: 'readonly', message: '这篇笔记是只读的' };
+  if (!document.writable) throw { code: 'readonly', message: t('error.noteReadOnly') };
   const text = edit(document.text);
   if (text === null || text === document.text) return 'unchanged';
   const snapshot: Snapshot = { path, text, draftId: document.draftId, editSeq: document.editSeq + 1,
@@ -27,11 +28,16 @@ export async function editStoredNote(session: string, path: string, edit: (text:
 /** One line for the end of a toast about notes that could not be changed. */
 export function failureSummary(failed: { path: string; error: unknown }[], drafts: string[]) {
   const parts: string[] = [];
+  const list = new Intl.ListFormat(getLocale());
+  const pathsOf = (paths: string[]) => {
+    const preview = list.format(paths.slice(0, 3));
+    return paths.length > 3 ? t('bulk.morePaths', { paths: preview }) : preview;
+  };
   if (failed.length) {
     const conflict = failed.filter(item => problem(item.error).code === 'conflict').length;
-    parts.push(failed.length + ' 篇未能写入' + (conflict ? `（${conflict} 篇刚在别处改过）` : '') + '：'
-      + failed.slice(0, 3).map(item => item.path).join('、') + (failed.length > 3 ? ' 等' : ''));
+    parts.push(t('bulk.writeFailures', { count: failed.length, paths: pathsOf(failed.map(item => item.path)) }));
+    if (conflict) parts.push(t('bulk.conflicts', { count: conflict }));
   }
-  if (drafts.length) parts.push(drafts.length + ' 篇有待处理的草稿，已跳过：' + drafts.slice(0, 3).join('、') + (drafts.length > 3 ? ' 等' : ''));
-  return parts.join('；');
+  if (drafts.length) parts.push(t('bulk.skippedDrafts', { count: drafts.length, paths: pathsOf(drafts) }));
+  return parts.join(' ');
 }

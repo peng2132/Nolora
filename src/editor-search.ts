@@ -1,41 +1,59 @@
 import {
-  SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery,
-  replaceAll, replaceNext, selectMatches, setSearchQuery,
+  SearchCursor, SearchQuery, closeSearchPanel, findNext, findPrevious, getSearchQuery,
+  replaceAll, replaceNext, searchKeymap, selectMatches, setSearchQuery,
 } from '@codemirror/search';
-import type { EditorState } from '@codemirror/state';
-import { runScopeHandlers, type EditorView, type Panel, type ViewUpdate } from '@codemirror/view';
+import { EditorSelection, type EditorState, type Text } from '@codemirror/state';
+import { EditorView, runScopeHandlers, type KeyBinding, type Panel, type ViewUpdate } from '@codemirror/view';
+import { formatNumber, t } from './i18n';
+import type { CountRequest, MatchSpan } from './search-count.worker';
 
 const svgNs = 'http://www.w3.org/2000/svg';
 
+const searchNavigation = new WeakMap<EditorView, (backward: boolean) => boolean>();
+
+function navigateSearch(view: EditorView, backward: boolean) {
+  const navigate = searchNavigation.get(view);
+  return navigate ? navigate(backward) : (backward ? findPrevious : findNext)(view);
+}
+
+export const noteSearchKeymap = searchKeymap.map<KeyBinding>(binding => binding.run === findNext ? {
+  ...binding,
+  run: view => navigateSearch(view, false),
+  shift: view => navigateSearch(view, true),
+} : binding);
+
 /** Localization dictionary for CodeMirror search, dialog, autocomplete, and fold UI. */
-export const editorPhrases: Record<string, string> = {
-  Find: '查找…',
-  Replace: '替换为…',
-  next: '下一个',
-  previous: '上一个',
-  all: '全选',
-  'match case': '区分大小写',
-  regexp: '正则',
-  'by word': '全词',
-  replace: '替换',
-  'replace all': '全部替换',
-  close: '关闭',
-  'Go to line': '跳转到行',
-  go: '跳转',
-  'current match': '当前匹配',
-  'on line': '位于第',
-  'replaced match on line $': '已替换第 $ 行的匹配项',
-  'replaced $ matches': '已替换 $ 处匹配',
-  Completions: '补全建议',
-  'Fold line': '折叠此行',
-  'Unfold line': '展开此行',
-  'folded code': '已折叠代码',
-  unfold: '展开',
-  'Folded lines': '已折叠行',
-  'Unfolded lines': '已展开行',
-  to: '至',
-  'Control character': '控制字符',
-};
+export function editorPhrases(): Record<string, string> {
+  return {
+    Find: t('editor.find'),
+    Replace: t('editor.replaceWithPlaceholder'),
+    next: t('common.next'),
+    previous: t('common.previous'),
+    all: t('common.selectAll'),
+    'match case': t('editor.matchCase'),
+    regexp: t('editor.regex'),
+    'by word': t('editor.wholeWord'),
+    replace: t('editor.replace'),
+    'replace all': t('editor.replaceAll'),
+    close: t('common.close'),
+    'Go to line': t('editor.goToLine'),
+    go: t('editor.go'),
+    'current match': t('editor.currentMatch'),
+    'on line': t('editor.onLine'),
+    // CodeMirror replaces its own $ parameter after reading the phrase.
+    'replaced match on line $': t('editor.replacedOnLine', { line: '$' }),
+    'replaced $ matches': t('editor.replacementTotal', { count: '$' }),
+    Completions: t('editor.completions'),
+    'Fold line': t('editor.foldLine'),
+    'Unfold line': t('editor.unfoldLine'),
+    'folded code': t('editor.foldedCode'),
+    unfold: t('common.expand'),
+    'Folded lines': t('editor.foldedLines'),
+    'Unfolded lines': t('editor.unfoldedLines'),
+    to: t('editor.lineRangeTo'),
+    'Control character': t('editor.controlCharacter'),
+  };
+}
 
 function makeSvg(size: number, nodes: Array<['path' | 'circle', Record<string, string>]>) {
   const svg = document.createElementNS(svgNs, 'svg');
@@ -79,7 +97,7 @@ function makeButton(options: {
   return button;
 }
 
-/** Custom Nolora-styled Chinese Find & Replace panel for CodeMirror 6. */
+/** Nolora's Find & Replace panel for CodeMirror 6. */
 export function createNoteSearchPanel(view: EditorView): Panel {
   let currentQuery = getSearchQuery(view.state);
   let caseSensitive = currentQuery.caseSensitive;
@@ -90,8 +108,8 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   searchField.type = 'text';
   searchField.name = 'search';
   searchField.className = 'cm-textfield';
-  searchField.placeholder = '在笔记中查找…';
-  searchField.setAttribute('aria-label', '在笔记中查找');
+  searchField.placeholder = t('editor.findPlaceholder');
+  searchField.setAttribute('aria-label', t('editor.findInNote'));
   searchField.setAttribute('main-field', 'true');
   searchField.autocomplete = 'off';
   searchField.spellcheck = false;
@@ -101,8 +119,8 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   replaceField.type = 'text';
   replaceField.name = 'replace';
   replaceField.className = 'cm-textfield';
-  replaceField.placeholder = '替换为…';
-  replaceField.setAttribute('aria-label', '替换为');
+  replaceField.placeholder = t('editor.replaceWithPlaceholder');
+  replaceField.setAttribute('aria-label', t('editor.replaceWith'));
   replaceField.autocomplete = 'off';
   replaceField.spellcheck = false;
   replaceField.value = currentQuery.replace;
@@ -122,25 +140,25 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   const prevBtn = makeButton({
     name: 'prev',
     className: 'cm-search-icon-btn',
-    label: '上一个',
-    title: '上一个 (Shift+Enter)',
+    label: t('common.previous'),
+    title: t('common.withShortcut', { label: t('common.previous'), shortcut: 'Shift+Enter' }),
     icon: makeSvg(15, [['path', { d: 'm18 15-6-6-6 6' }]]),
     onClick: () => findPrevious(view),
   });
   const nextBtn = makeButton({
     name: 'next',
     className: 'cm-search-icon-btn',
-    label: '下一个',
-    title: '下一个 (Enter)',
+    label: t('common.next'),
+    title: t('common.withShortcut', { label: t('common.next'), shortcut: 'Enter' }),
     icon: makeSvg(15, [['path', { d: 'm6 9 6 6 6-6' }]]),
     onClick: () => findNext(view),
   });
   const selectBtn = makeButton({
     name: 'select',
     className: 'cm-search-btn',
-    label: '全选匹配',
-    text: '全选',
-    onClick: () => selectMatches(view),
+    label: t('editor.selectMatches'),
+    text: t('common.selectAll'),
+    onClick: selectCountedMatches,
   });
 
   const actionsGroup = document.createElement('div');
@@ -150,9 +168,9 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   const caseBtn = makeButton({
     name: 'case',
     className: 'cm-search-toggle',
-    label: '区分大小写',
-    title: '区分大小写',
-    text: '区分大小写',
+    label: t('editor.matchCase'),
+    title: t('editor.matchCase'),
+    text: t('editor.matchCase'),
     pressed: caseSensitive,
     onClick: () => {
       caseSensitive = !caseSensitive;
@@ -163,9 +181,9 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   const reBtn = makeButton({
     name: 're',
     className: 'cm-search-toggle',
-    label: '正则表达式',
-    title: '使用正则表达式',
-    text: '正则',
+    label: t('editor.regularExpression'),
+    title: t('editor.useRegex'),
+    text: t('editor.regex'),
     pressed: regexp,
     onClick: () => {
       regexp = !regexp;
@@ -176,9 +194,9 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   const wordBtn = makeButton({
     name: 'word',
     className: 'cm-search-toggle',
-    label: '全词匹配',
-    title: '全词匹配',
-    text: '全词',
+    label: t('editor.matchWholeWord'),
+    title: t('editor.matchWholeWord'),
+    text: t('editor.wholeWord'),
     pressed: wholeWord,
     onClick: () => {
       wholeWord = !wholeWord;
@@ -194,8 +212,8 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   const closeBtn = makeButton({
     name: 'close',
     className: 'cm-search-close',
-    label: '关闭查找',
-    title: '关闭 (Esc)',
+    label: t('editor.closeFind'),
+    title: t('common.withShortcut', { label: t('common.close'), shortcut: 'Esc' }),
     icon: makeSvg(15, [['path', { d: 'M18 6 6 18' }], ['path', { d: 'm6 6 12 12' }]]),
     onClick: () => closeSearchPanel(view),
   });
@@ -211,16 +229,16 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   const replaceBtn = makeButton({
     name: 'replace',
     className: 'cm-search-btn',
-    label: '替换当前匹配',
-    text: '替换',
+    label: t('editor.replaceCurrentMatch'),
+    text: t('editor.replace'),
     onClick: () => replaceNext(view),
   });
   const replaceAllBtn = makeButton({
     name: 'replaceAll',
     className: 'cm-search-btn',
-    label: '替换全部匹配',
-    text: '全部替换',
-    onClick: () => replaceAll(view),
+    label: t('editor.replaceAllMatches'),
+    text: t('editor.replaceAll'),
+    onClick: replaceCountedMatches,
   });
 
   const replaceActions = document.createElement('div');
@@ -236,55 +254,211 @@ export function createNoteSearchPanel(view: EditorView): Panel {
   dom.className = 'cm-search nolora-search-panel';
   dom.append(findRow, replaceRow);
 
+  const cap = 1000;
+  const syncLimit = 32_768;
+  let countedQuery: SearchQuery | undefined;
+  let counts = new WeakMap<Text, MatchSpan[]>();
+  let worker: Worker | undefined;
+  let counting: { doc: Text; bySubtree: boolean } | undefined;
+  let workerFailed = false;
+  let afterCount: (() => void) | undefined;
+
+  function scan(doc: Text, query: SearchQuery, bySubtree: boolean, budget: { remaining: number }): MatchSpan[] | null {
+    const cached = query.test ? undefined : counts.get(doc);
+    if (cached) return cached;
+    const matches: MatchSpan[] = [];
+    if (bySubtree && doc.children) {
+      let offset = 0;
+      for (const child of doc.children) {
+        const local = scan(child, query, true, budget);
+        if (!local) return null;
+        for (const match of local) {
+          matches.push({ ...match, from: offset + match.from, to: offset + match.to });
+          if (matches.length === cap) break;
+        }
+        if (matches.length === cap) break;
+        offset += child.length + 1;
+      }
+    } else {
+      budget.remaining -= doc.length;
+      if (budget.remaining < 0) return null;
+      const cursor = query.getCursor(doc);
+      while (matches.length < cap) {
+        const step = cursor.next();
+        if (step.done) break;
+        const { from, to } = step.value;
+        const precise = !(cursor instanceof SearchCursor) || cursor.value.precise;
+        matches.push({ from, to, precise });
+      }
+    }
+    if (!query.test) counts.set(doc, matches);
+    return matches;
+  }
+
+  function rememberMatches(doc: Text, matches: MatchSpan[], bySubtree: boolean) {
+    counts.set(doc, matches);
+    if (!bySubtree || !doc.children) return;
+    let index = 0;
+    let offset = 0;
+    for (const child of doc.children) {
+      const end = offset + child.length;
+      const local: MatchSpan[] = [];
+      while (index < matches.length && matches[index].to <= end) {
+        const match = matches[index++];
+        local.push({ ...match, from: match.from - offset, to: match.to - offset });
+      }
+      // A capped result may omit matches in this child and everything after it.
+      if (matches.length === cap && index === cap) break;
+      rememberMatches(child, local, true);
+      offset = end + 1;
+    }
+  }
+
+  function stopCounting() {
+    worker?.terminate();
+    worker = undefined;
+    counting = undefined;
+  }
+
+  function workerError() {
+    workerFailed = true;
+    stopCounting();
+    completeCount();
+  }
+
+  function countInWorker(doc: Text, query: SearchQuery, bySubtree: boolean) {
+    const job = { doc, bySubtree };
+    counting = job;
+    void import('./search-count.worker?worker&inline').then(({ default: SearchCountWorker }) => {
+      if (counting !== job) return;
+      if (!worker) {
+        const instance = worker = new SearchCountWorker();
+        instance.onmessage = ({ data }: MessageEvent<MatchSpan[]>) => {
+          if (worker !== instance || !counting) return;
+          rememberMatches(counting.doc, data, counting.bySubtree);
+          counting = undefined;
+          completeCount();
+        };
+        instance.onerror = event => {
+          event.preventDefault();
+          if (worker === instance) workerError();
+        };
+      }
+      const { search, caseSensitive, regexp, wholeWord, literal } = query;
+      const request: CountRequest = { text: doc.toString(), query: { search, caseSensitive, regexp, wholeWord, literal }, cap };
+      worker.postMessage(request);
+    }).catch(() => { if (counting === job) workerError(); });
+  }
+
+  function matchesIn(doc: Text, query: SearchQuery) {
+    if (!countedQuery || countedQuery.search !== query.search || countedQuery.regexp !== query.regexp ||
+      countedQuery.caseSensitive !== query.caseSensitive || countedQuery.wholeWord !== query.wholeWord ||
+      countedQuery.literal !== query.literal || countedQuery.test !== query.test) {
+      countedQuery = query;
+      counts = new WeakMap();
+      afterCount = undefined;
+      if (counting) stopCounting();
+    }
+    if (counting) return null;
+    // Text shares whole-line subtrees between edits. Plain single-line matches cannot span them.
+    const bySubtree = !query.regexp && !query.wholeWord && !query.test && !/[\\\r\n]/.test(query.search);
+    const matches = scan(doc, query, bySubtree, { remaining: query.test || workerFailed ? Infinity : syncLimit });
+    if (!matches) countInWorker(doc, query, bySubtree);
+    return matches;
+  }
+
+  function disableActions(disabled: boolean) {
+    prevBtn.disabled = disabled;
+    nextBtn.disabled = disabled;
+    selectBtn.disabled = disabled;
+    replaceBtn.disabled = disabled;
+    replaceAllBtn.disabled = disabled;
+  }
+
+  /** Plain matches from this exact document can be reused for all-match commands. */
+  function completePlainMatches() {
+    if (view.state.doc.length <= syncLimit || currentQuery.regexp || currentQuery.wholeWord || currentQuery.test) return;
+    const matches = counts.get(view.state.doc);
+    return matches && matches.length < cap ? matches : undefined;
+  }
+
+  function selectCountedMatches() {
+    const matches = completePlainMatches();
+    if (!matches) { selectMatches(view); return; }
+    if (!matches.length) return;
+    view.dispatch({
+      selection: EditorSelection.create(matches.map(({ from, to }) => EditorSelection.range(from, to))),
+      userEvent: 'select.search.matches',
+    });
+  }
+
+  function replaceCountedMatches() {
+    const { state } = view;
+    if (state.readOnly) return;
+    const { literal, replace } = currentQuery;
+    const matches = completePlainMatches();
+    if (!matches || (!literal && replace.includes('\\'))) { replaceAll(view); return; }
+    const insert = state.toText(replace);
+    const changes = matches.filter(match => match.precise).map(({ from, to }) => ({ from, to, insert }));
+    if (!changes.length) return;
+    view.dispatch({
+      changes,
+      effects: EditorView.announce.of(t('editor.replacedCount', { count: changes.length })),
+      userEvent: 'input.replace.all',
+    });
+  }
+
   function refreshStats(state: EditorState, query: SearchQuery) {
     countLabel.classList.remove('is-empty', 'is-error');
-    if (!query.search) {
-      countLabel.textContent = '';
-      prevBtn.disabled = true;
-      nextBtn.disabled = true;
-      selectBtn.disabled = true;
-      replaceBtn.disabled = true;
-      replaceAllBtn.disabled = true;
+    if (!query.search || !query.valid) {
+      if (counting) stopCounting();
+      afterCount = undefined;
+      countLabel.textContent = query.search ? t('editor.invalidRegex') : '';
+      if (query.search) countLabel.classList.add('is-error');
+      disableActions(true);
       return;
     }
-    if (!query.valid) {
-      countLabel.textContent = '正则有误';
-      countLabel.classList.add('is-error');
-      prevBtn.disabled = true;
-      nextBtn.disabled = true;
-      selectBtn.disabled = true;
-      replaceBtn.disabled = true;
-      replaceAllBtn.disabled = true;
+    const matches = matchesIn(state.doc, query);
+    if (!matches) {
+      countLabel.textContent = '';
+      disableActions(true);
       return;
     }
     const sel = state.selection.main;
-    const cursor = query.getCursor(state.doc);
-    const cap = 1000;
-    let total = 0;
-    let active = 0;
-    let step = cursor.next();
-    while (!step.done) {
-      total++;
-      if (!active && step.value.from === sel.from && step.value.to === sel.to) {
-        active = total;
-      }
-      if (total >= cap) break;
-      step = cursor.next();
-    }
+    const total = matches.length;
+    const active = matches.findIndex(match => match.from === sel.from && match.to === sel.to) + 1;
     if (total === 0) {
-      countLabel.textContent = '无结果';
+      countLabel.textContent = t('search.noResults');
       countLabel.classList.add('is-empty');
     } else if (total >= cap) {
-      countLabel.textContent = active ? `${active} / 999+` : '999+ 项';
+      const maximum = formatNumber(cap - 1) + '+';
+      countLabel.textContent = active ? t('editor.matchPosition', { active, total: maximum })
+        : t('editor.matchLimit', { maximum });
     } else {
-      countLabel.textContent = active ? `${active} / ${total}` : `共 ${total} 项`;
+      countLabel.textContent = active ? t('editor.matchPosition', { active, total: formatNumber(total) })
+        : t('editor.matchCount', { count: total });
     }
-    const empty = total === 0;
-    prevBtn.disabled = empty;
-    nextBtn.disabled = empty;
-    selectBtn.disabled = empty;
-    replaceBtn.disabled = empty;
-    replaceAllBtn.disabled = empty;
+    disableActions(total === 0);
+  }
+
+  function completeCount() {
+    refreshStats(view.state, getSearchQuery(view.state));
+    if (counting) return;
+    const action = afterCount;
+    afterCount = undefined;
+    action?.();
+  }
+
+  function runAfterCount(button: HTMLButtonElement, command: (view: EditorView) => boolean) {
+    if (!currentQuery.valid) return command(view);
+    const action = () => !button.disabled && command(view);
+    if (!counting || countLabel.textContent) return action();
+    afterCount = action;
+    return true;
+  }
+
+  function navigate(backward: boolean) {
+    return runAfterCount(backward ? prevBtn : nextBtn, backward ? findPrevious : findNext);
   }
 
   function commit() {
@@ -297,7 +471,6 @@ export function createNoteSearchPanel(view: EditorView): Panel {
     });
     if (!query.eq(currentQuery)) {
       view.dispatch({ effects: setSearchQuery.of(query) });
-      refreshStats(view.state, query);
     }
   }
 
@@ -326,10 +499,10 @@ export function createNoteSearchPanel(view: EditorView): Panel {
     }
     if (event.key === 'Enter' && event.target === searchField) {
       event.preventDefault();
-      (event.shiftKey ? findPrevious : findNext)(view);
+      navigate(event.shiftKey);
     } else if (event.key === 'Enter' && event.target === replaceField) {
       event.preventDefault();
-      replaceNext(view);
+      runAfterCount(replaceBtn, replaceNext);
     }
   });
 
@@ -339,8 +512,12 @@ export function createNoteSearchPanel(view: EditorView): Panel {
     dom,
     top: true,
     mount() {
-      searchField.focus();
-      searchField.select();
+      searchNavigation.set(view, navigate);
+      // Phrase reconfiguration can redraw the panel while the user is changing language.
+      if (!document.activeElement?.closest('.settings-modal')) {
+        searchField.focus();
+        searchField.select();
+      }
       refreshStats(view.state, getSearchQuery(view.state));
     },
     update(update: ViewUpdate) {
@@ -351,6 +528,10 @@ export function createNoteSearchPanel(view: EditorView): Panel {
       if (queryChanged || update.docChanged || update.selectionSet || update.transactions.some(tr => tr.reconfigured)) {
         refreshStats(update.state, latest);
       }
+    },
+    destroy() {
+      searchNavigation.delete(view);
+      stopCounting();
     },
   };
 }

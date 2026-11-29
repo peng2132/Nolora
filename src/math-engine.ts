@@ -1,19 +1,23 @@
+import { t } from './i18n';
 import katex from 'katex';
 import 'katex/dist/katex.min.css';
+import katexStyles from 'katex/dist/katex.min.css?inline';
 import { mac } from './desktop';
-import { cachedFormula, rememberFormula } from './math-render';
+import { cachedFormula, rememberFormula, setFormulaPreviewStyles } from './math-render';
+
+if (mac) setFormulaPreviewStyles(katexStyles);
 
 export const MATH_SNIPPETS: ReadonlyArray<{ label: string; preview: string; tex: string }> = [
-  { label: '分数', preview: '\\frac{a}{b}', tex: '\\frac{a}{b}' },
-  { label: '上下标', preview: 'x_i^n', tex: 'x_{i}^{n}' },
-  { label: '根号', preview: '\\sqrt{x}', tex: '\\sqrt{x}' },
-  { label: '求和', preview: '\\sum_{i=1}^n', tex: '\\sum_{i=1}^{n} x_i' },
-  { label: '积分', preview: '\\int_a^b', tex: '\\int_{a}^{b} f(x)\\,dx' },
-  { label: '极限', preview: '\\lim_{x\\to 0}', tex: '\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1' },
-  { label: '矩阵', preview: '\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}', tex: '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}' },
-  { label: '方程组', preview: '\\begin{cases}x\\\\y\\end{cases}', tex: '\\begin{cases} x + y = 1 \\\\ x - y = 0 \\end{cases}' },
-  { label: '偏导数', preview: '\\frac{\\partial f}{\\partial x}', tex: '\\frac{\\partial f}{\\partial x}' },
-  { label: '希腊字母', preview: '\\alpha,\\beta,\\theta', tex: '\\alpha + \\beta = \\theta' },
+  { get label() { return t('math.fraction'); }, preview: '\\frac{a}{b}', tex: '\\frac{a}{b}' },
+  { get label() { return t('math.subscriptAndSuperscript'); }, preview: 'x_i^n', tex: 'x_{i}^{n}' },
+  { get label() { return t('math.root'); }, preview: '\\sqrt{x}', tex: '\\sqrt{x}' },
+  { get label() { return t('data.sum'); }, preview: '\\sum_{i=1}^n', tex: '\\sum_{i=1}^{n} x_i' },
+  { get label() { return t('math.integral'); }, preview: '\\int_a^b', tex: '\\int_{a}^{b} f(x)\\,dx' },
+  { get label() { return t('math.limit'); }, preview: '\\lim_{x\\to 0}', tex: '\\lim_{x \\to 0} \\frac{\\sin x}{x} = 1' },
+  { get label() { return t('math.matrix'); }, preview: '\\begin{pmatrix}a&b\\\\c&d\\end{pmatrix}', tex: '\\begin{pmatrix} a & b \\\\ c & d \\end{pmatrix}' },
+  { get label() { return t('math.systemEquations'); }, preview: '\\begin{cases}x\\\\y\\end{cases}', tex: '\\begin{cases} x + y = 1 \\\\ x - y = 0 \\end{cases}' },
+  { get label() { return t('math.partialDerivative'); }, preview: '\\frac{\\partial f}{\\partial x}', tex: '\\frac{\\partial f}{\\partial x}' },
+  { get label() { return t('math.greekLetters'); }, preview: '\\alpha,\\beta,\\theta', tex: '\\alpha + \\beta = \\theta' },
 ];
 
 export function renderKatex(tex: string, displayMode: boolean, validate = false): { html: string; error?: string } {
@@ -28,7 +32,7 @@ export function renderKatex(tex: string, displayMode: boolean, validate = false)
     try {
       katex.renderToString(trimmed, { displayMode, throwOnError: true, strict: 'ignore', trust: false });
     } catch (err) {
-      error = err instanceof Error ? err.message : '公式语法有误';
+      error = err instanceof Error ? err.message : t('math.invalidFormulaSyntax');
     }
   }
   const html = katex.renderToString(trimmed, {
@@ -57,7 +61,7 @@ export function buildMathEditorCard(options: {
   textarea.className = 'cm-math-editor-input';
   textarea.rows = Math.max(3, Math.min(8, options.initialTex.split('\n').length + 1));
   textarea.spellcheck = false;
-  textarea.placeholder = '输入 TeX 公式，例如 E = mc^2 或 \\frac{a}{b}';
+  textarea.placeholder = t('math.formulaPlaceholder', { example: 'E = mc^2', fraction: '\\frac{a}{b}' });
   textarea.value = options.initialTex.trim();
 
   const cheatsheet = document.createElement('div');
@@ -98,7 +102,10 @@ export function buildMathEditorCard(options: {
   helpBtn.type = 'button';
   helpBtn.className = 'cm-math-help-btn';
   helpBtn.setAttribute('aria-expanded', 'false');
-  helpBtn.innerHTML = '<span class="cm-math-help-icon" aria-hidden="true">?</span><span>常用公式参考</span>';
+  helpBtn.innerHTML = '<span class="cm-math-help-icon" aria-hidden="true">?</span>';
+  const helpLabel = document.createElement('span');
+  helpLabel.textContent = t('math.reference');
+  helpBtn.append(helpLabel);
   helpBtn.addEventListener('mousedown', e => e.preventDefault());
   helpBtn.addEventListener('click', () => {
     const next = cheatsheet.hidden;
@@ -110,7 +117,7 @@ export function buildMathEditorCard(options: {
   const confirmBtn = document.createElement('button');
   confirmBtn.type = 'button';
   confirmBtn.className = 'cm-math-confirm-btn';
-  confirmBtn.textContent = `确定(${mac ? 'Cmd' : 'Ctrl'} + Enter)`;
+  confirmBtn.textContent = t('math.applyEnter', { value: mac ? 'Cmd' : 'Ctrl' });
   confirmBtn.addEventListener('mousedown', e => e.preventDefault());
   confirmBtn.addEventListener('click', () => options.onCommit(textarea.value));
 
@@ -121,7 +128,7 @@ export function buildMathEditorCard(options: {
     if (!tex) {
       const badge = document.createElement('span');
       badge.className = 'cm-live-math-empty';
-      badge.textContent = '添加 TeX 公式';
+      badge.textContent = t('editor.addTexFormula');
       previewBar.replaceChildren(badge);
       return;
     }
@@ -132,7 +139,7 @@ export function buildMathEditorCard(options: {
     if (error) {
       const warn = document.createElement('span');
       warn.className = 'cm-math-error-hint';
-      warn.textContent = '语法提示：请检查括号或命令拼写';
+      warn.textContent = t('math.checkBracketsAndCommandSpelling');
       previewBar.replaceChildren(out, warn);
     } else {
       previewBar.replaceChildren(out);

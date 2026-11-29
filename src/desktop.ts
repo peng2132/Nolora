@@ -1,3 +1,4 @@
+import { formatNumber, t } from './i18n';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { readText, writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
@@ -8,6 +9,7 @@ import type {
 import { exampleCatalog, exampleDocument, exampleSession, exampleWorkspace } from './examples';
 import { base64ToBytes, loadImageBedConfig, storeNoteImage } from './image-bed';
 import { folderName, noteName } from './types';
+import type { Locale } from './i18n';
 
 export const native = isTauri();
 export const mac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -104,6 +106,8 @@ const fileLimit = 100 * 1024 * 1024;
 const request = <T>(command: string, sessionId: string, args = {}) => invoke<T>(command, { sessionId, ...args });
 
 export const desktop = {
+  appLocale: () => invoke<Locale>('app_locale'),
+  setLocale: (locale: Locale) => invoke<void>('set_locale', { locale }),
   async restore(): Promise<Workspace> {
     if (!native) return exampleWorkspace();
     const restored = await invoke<Workspace>('restore_workspace');
@@ -123,7 +127,7 @@ export const desktop = {
       return;
     }
     if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
-      throw new Error('当前环境不支持复制图片到剪贴板');
+      throw new Error(t('error.imageClipboardUnsupported'));
     }
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
   },
@@ -165,6 +169,7 @@ export const desktop = {
   discard: (id: string, draftId: string, editSeq: number) => request<void>('resolve_draft', id, { draftId, editSeq }),
   createFolder: (id: string, path: string) => request<void>('create_folder', id, { path }),
   changeFolder: (id: string, path: string, to: string | null) => request<Problem | null>('change_folder', id, { path, to }),
+  setFolderOrder: (id: string, order: string[]) => request<string[]>('set_folder_order', id, { order }),
   rename: (id: string, path: string, to: string, revision: string) =>
     request<NoteDocument>('rename_doc', id, { path, to, revision }),
   /** Move a note to another folder, keeping its file name. */
@@ -185,10 +190,10 @@ export const desktop = {
     imageBlob(await request<ArrayBuffer>('resolve_asset', id, { path, target })),
   /** Fetch a remote image through the host: the webview CSP and CORS block direct fetches. */
   fetchRemoteImage: async (url: string): Promise<Blob> => {
-    if (!/^https?:\/\//i.test(url)) throw new Error('仅支持 http(s) 图片地址');
+    if (!/^https?:\/\//i.test(url)) throw new Error(t('error.imageUrlScheme'));
     if (!native) {
       const response = await fetch(url);
-      if (!response.ok) throw new Error('图片下载失败（' + response.status + '）');
+      if (!response.ok) throw new Error(t('desktop.couldNotDownloadImageHttp', { status: response.status }));
       return response.blob();
     }
     return imageBlob(await invoke<ArrayBuffer>('fetch_remote_image', { url }));
@@ -260,15 +265,15 @@ export const desktop = {
     };
     const result = await storeNoteImage(blob, name, saveLocal, localOnly ? { ...loadImageBedConfig(), provider: 'local' } : undefined);
     if (result.remote) {
-      onNotice?.(`已上传图片到图床（${result.filename}）`);
+      onNotice?.(t('desktop.imageUploaded', { value: result.filename }));
     } else if (result.fallbackError) {
-      onNotice?.(`图床上传失败（${result.fallbackError}），已自动保存到本地`);
+      onNotice?.(t('error.imageUploadSavedLocally', { detail: result.fallbackError }));
     }
     return result.url;
   },
   /** Copies any file into the library next to the note and returns the link to it. */
   saveFile: async (id: string, path: string, blob: Blob, name: string): Promise<string> => {
-    if (blob.size > fileLimit) throw { code: 'size', message: `「${name}」有 ${(blob.size / 1048576).toFixed(0)} MB，附件不能超过 100 MB` };
+    if (blob.size > fileLimit) throw { code: 'size', message: t('desktop.mbAttachmentsLimited100Mb', { name, detail: formatNumber(blob.size / 1048576, { maximumFractionDigits: 0 }) }) };
     if (!native || local(id)) return URL.createObjectURL(blob);
     return invoke<string>('save_file_asset', new Uint8Array(await blob.arrayBuffer()), { headers: {
       'x-session-id': id,
@@ -285,13 +290,13 @@ export const desktop = {
   backupTo: (id: string, dir: string, keep: number) =>
     request<BackupResult>('backup_vault_to', id, { dir, stamp: localDateStamp(), keep }),
   restoreBackup: () => native ? invoke<{ path: string; files: number } | null>('restore_backup')
-    : Promise.reject(new Error('请在 Nolora 桌面版中恢复备份')),
+    : Promise.reject(new Error(t('desktop.useNoloraDesktopAppRestoreBackup'))),
   vaultStats: async (id: string): Promise<VaultStats> => {
     if (!native || local(id)) {
       const catalog = exampleCatalog();
       const totalBytes = catalog.notes.reduce((sum, note) => sum + new Blob([exampleDocument(note.path).text]).size, 0);
       return {
-        path: '内置示例笔记库（内存模式）',
+        path: t('settings.exampleMemory'),
         assetsDir: 'assets/',
         notes: catalog.notes.length,
         folders: catalog.folders.length,
@@ -304,7 +309,7 @@ export const desktop = {
   },
   backupVault: (id: string) => native && !local(id)
     ? request<BackupResult | null>('backup_vault', id, { stamp: localDateStamp() })
-    : Promise.reject(new Error('请在桌面端打开本地文件夹笔记库后再导出备份')),
+    : Promise.reject(new Error(t('desktop.openLocalLibraryInDesktopAppBefore'))),
   /** Ask where to save before any rendering starts. Resolves null when the user cancels. */
   pickExportTarget: (defaultName: string, extension: string, filterName: string): Promise<ExportTarget | null> => native
     ? invoke<ExportTarget | null>('pick_export_target', { defaultName, extension, filterName })
@@ -340,11 +345,11 @@ export const desktop = {
     if (target.startsWith('#')) return path;
     const name = noteName(decodeURI(target.split('#')[0]));
     const note = exampleCatalog().notes.find(note => noteName(note.path) === name);
-    if (!note) throw new Error('找不到「' + name + '」');
+    if (!note) throw new Error(t('desktop.couldNotBeFound', { name }));
     return note.path;
   },
   openExternal: async (url: string) => {
-    if (!/^(https?:\/\/|mailto:)/i.test(url)) throw new Error('此链接无法打开');
+    if (!/^(https?:\/\/|mailto:)/i.test(url)) throw new Error(t('desktop.linkCannotBeOpened'));
     if (native) await invoke('open_external', { url });
     else window.open(url, '_blank', 'noopener,noreferrer');
   },

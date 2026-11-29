@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { useEffect, useRef } from 'react';
 import { Maximize, Minus, Plus } from 'lucide-react';
 import { IconButton } from './ui';
@@ -535,13 +536,13 @@ export function RelationCanvas({ plot, positions, selected, locate, arrows, onSe
 
   return <>
     <canvas ref={canvasRef} className="relation-canvas" tabIndex={0}
-      aria-label="图谱画布：方向键平移，加减号缩放，方括号键切换选中的笔记，回车打开笔记" />
-    <div className="relation-zoom" role="group" aria-label="图谱缩放">
-      <IconButton label="缩小图谱" onClick={() => controls.current?.zoom(1 / 1.22)}><Minus /></IconButton>
-      <output ref={zoomReadout} aria-label="图谱缩放比例">100%</output>
-      <IconButton label="放大图谱" onClick={() => controls.current?.zoom(1.22)}><Plus /></IconButton>
+      aria-label={t('relations.noteGraphArrowKeysPanPlusOr')} />
+    <div className="relation-zoom" role="group" aria-label={t('relations.graphZoom')}>
+      <IconButton label={t('relations.zoomOutLabel')} onClick={() => controls.current?.zoom(1 / 1.22)}><Minus /></IconButton>
+      <output ref={zoomReadout} aria-label={t('relations.graphZoomLevel')}>100%</output>
+      <IconButton label={t('relations.zoomInLabel')} onClick={() => controls.current?.zoom(1.22)}><Plus /></IconButton>
       <span />
-      <IconButton label="适应窗口" shortcut="0" onClick={() => controls.current?.fit()}><Maximize /></IconButton>
+      <IconButton label={t('relations.fitWindow')} shortcut="0" onClick={() => controls.current?.fit()}><Maximize /></IconButton>
     </div>
   </>;
 }

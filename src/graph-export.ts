@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { desktop } from './desktop';
 import { edgeGeometry, labelLayout, nodeCenter, resolveEnd, rotatedSize, shapeTextColor, wrapText } from './graph-geometry';
 import { graphShape, isGraphShape } from './graph-shapes';
@@ -59,7 +60,7 @@ function loadImageElement(url: string) {
   return new Promise<HTMLImageElement>((resolve, reject) => {
     const image = new Image();
     image.onload = () => resolve(image);
-    image.onerror = () => reject(new Error('无法读取图片'));
+    image.onerror = () => reject(new Error(t('graph.couldNotReadImage')));
     image.src = url;
   });
 }
@@ -698,7 +699,7 @@ export async function renderGraphPng(
     const image = await new Promise<HTMLImageElement>((resolve, reject) => {
       const img = new Image();
       img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('无法渲染画板图像'));
+      img.onerror = () => reject(new Error(t('graph.couldNotRenderWhiteboardImage')));
       img.src = svgUrl;
     });
     if (imageDataUrls.size) {

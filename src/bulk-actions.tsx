@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Folder } from 'lucide-react';
+import { t } from './i18n';
 import type { BulkAction } from './navigation';
 import type { NoteTarget } from './note-actions';
 import type { Moves } from './relink-notes';
@@ -41,28 +42,29 @@ export function useBulkActions({ vaultName, folders, target, move, trash, favori
     } finally { setWorking(false); }
     return { done, failed, skipped };
   }
-  const tail = (failed: number, skipped: number, skippedText: string) =>
-    (failed ? `，${failed} 篇未完成` : '') + (skipped ? `，${skipped} 篇${skippedText}` : '');
+  const failedText = (count: number) => count ? t('bulk.failed', { count }) : '';
 
   async function moveAll(paths: string[], folder: string) {
     setMoving(null);
     const before = catalog();
     const moves: Moves = new Map();
     const { done, failed, skipped } = await each(paths, note => folderName(note.path) === folder ? Promise.resolve(null) : move(note, folder, moves));
-    notify(`已移动 ${done} 篇到「${folder || vaultName}」` + tail(failed, skipped, '本来就在这里'));
+    notify([t('bulk.moved', { count: done, path: folder || vaultName }), failedText(failed),
+      skipped ? t('bulk.alreadyHere', { count: skipped }) : ''].filter(Boolean).join(' '));
     if (moves.size) offerRelink(before, moves);
   }
 
   async function trashAll(paths: string[]) {
     setTrashing(null);
     const { done, failed } = await each(paths, trash);
-    notify(`已将 ${done} 篇移到废纸篓` + tail(failed, 0, ''));
+    notify([t('bulk.trashed', { count: done }), failedText(failed)].filter(Boolean).join(' '));
   }
 
   async function favoriteAll(paths: string[]) {
     const liked = new Set(favorites());
     const { done, failed, skipped } = await each(paths, note => liked.has(note.path) ? Promise.resolve(null) : favorite(note.path));
-    notify(`已收藏 ${done} 篇` + tail(failed, skipped, '已在收藏中'));
+    notify([t('bulk.favorited', { count: done }), failedText(failed),
+      skipped ? t('bulk.alreadyFavorited', { count: skipped }) : ''].filter(Boolean).join(' '));
   }
 
   function start(action: BulkAction, paths: string[]) {
@@ -74,19 +76,19 @@ export function useBulkActions({ vaultName, folders, target, move, trash, favori
 
   const targets = ['', ...[...folders].sort((a, b) => a.localeCompare(b, 'zh-CN'))];
   const dialogs = <>
-    <Modal open={!!moving} onOpenChange={value => { if (!value) setMoving(null); }} title={`移动 ${moving?.length ?? 0} 篇笔记到`}>
+    <Modal open={!!moving} onOpenChange={value => { if (!value) setMoving(null); }} title={t('bulk.moveTo', { count: moving?.length ?? 0 })}>
       <div className="dialog-list folder-choices">{moving && targets.map(folder => {
         const all = moving.every(path => folderName(path) === folder);
         return <button key={folder || '/'} disabled={working || all} style={{ paddingInlineStart: 10 + (folder ? folder.split('/').length : 0) * 14 }}
           onClick={() => void moveAll(moving, folder)}>
-          <Folder size={17} />{folder ? fileName(folder) : vaultName}{all && <small>当前位置</small>}
+          <Folder size={17} />{folder ? fileName(folder) : vaultName}{all && <small>{t('app.currentLocation')}</small>}
         </button>;
       })}</div>
     </Modal>
-    <Modal open={!!trashing} onOpenChange={value => { if (!value) setTrashing(null); }} title="移到废纸篓"
-      description={trashing ? `将选中的 ${trashing.length} 篇笔记移到系统废纸篓。` : undefined}>
-      <div className="dialog-actions"><button className="button" onClick={() => setTrashing(null)}>取消</button>
-        <button className="button destructive" disabled={working} onClick={() => trashing && void trashAll(trashing)}>移到废纸篓</button></div>
+    <Modal open={!!trashing} onOpenChange={value => { if (!value) setTrashing(null); }} title={t('note.trash')}
+      description={trashing ? t('bulk.confirmTrash', { count: trashing.length }) : undefined}>
+      <div className="dialog-actions"><button className="button" onClick={() => setTrashing(null)}>{t('common.cancel')}</button>
+        <button className="button destructive" disabled={working} onClick={() => trashing && void trashAll(trashing)}>{t('note.trash')}</button></div>
     </Modal>
   </>;
   return { start, dialogs };

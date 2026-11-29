@@ -1,3 +1,4 @@
+import { getLocale, t } from './i18n';
 import DOMPurify from 'dompurify';
 import { Marked, type Token, type Tokens } from 'marked';
 import { codeLangLabel, normalizeCodeLang } from './code-highlight';
@@ -6,14 +7,14 @@ import { blockLanguage, blockName, readBlock, type DataBlock, type GraphBlock } 
 /* ==================== Cancellation and bounded concurrency ==================== */
 
 export function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw new DOMException('导出已取消', 'AbortError');
+  if (signal?.aborted) throw new DOMException(t('export.exportCanceled'), 'AbortError');
 }
 
 /** Settles with the task, or rejects as soon as the signal aborts: a hung download cannot be stopped, only left behind. */
 export function abortable<T>(task: Promise<T>, signal?: AbortSignal): Promise<T> {
   if (!signal) return task;
   return new Promise<T>((resolve, reject) => {
-    const stop = () => reject(new DOMException('导出已取消', 'AbortError'));
+    const stop = () => reject(new DOMException(t('export.exportCanceled'), 'AbortError'));
     if (signal.aborted) {
       task.catch(() => { /* abandoned */ });
       stop();
@@ -85,7 +86,7 @@ function blobDataUrl(blob: Blob, mime: string): Promise<string> {
       const encoded = String(reader.result);
       resolve(`data:${mime};base64,${encoded.slice(encoded.indexOf(',') + 1)}`);
     };
-    reader.onerror = () => reject(reader.error ?? new Error('图片读取失败'));
+    reader.onerror = () => reject(reader.error ?? new Error(t('export.couldNotReadImageLabel')));
     reader.readAsDataURL(blob);
   });
 }
@@ -166,7 +167,7 @@ math{font-family:"STIX Two Math","Cambria Math","Latin Modern Math",math;font-si
 export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: Blob; skippedImages: number; rawFormulas: number }> {
   const { title, dateText, tags, tokens, onProgress, signal } = input;
   // Without a DOM the sanitiser hands its input back untouched; refuse rather than write that.
-  if (!DOMPurify.isSupported) throw new Error('当前环境无法安全地生成 HTML');
+  if (!DOMPurify.isSupported) throw new Error(t('export.htmlExportUnavailableInEnvironment'));
 
   let hasMath = false;
   let hasCode = false;
@@ -214,7 +215,7 @@ export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: 
       },
       // A form control would be live in the exported page; a glyph says the same.
       checkbox({ checked }) {
-        return `<span class="task-box${checked ? ' done' : ''}" role="img" aria-label="${checked ? '已完成' : '未完成'}">${checked ? '☑' : '☐'}</span> `;
+        return `<span class="task-box${checked ? ' done' : ''}" role="img" aria-label="${checked ? t('common.completed') : t('common.incomplete')}">${checked ? '☑' : '☐'}</span> `;
       },
       listitem(item) {
         return item.task ? `<li class="task">${this.parser.parse(item.tokens)}</li>\n` : false;
@@ -248,7 +249,7 @@ export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: 
     },
   });
 
-  onProgress?.('正在整理内容');
+  onProgress?.(t('export.preparingContent'));
   const clean = DOMPurify.sanitize(markdown.parser(tokens), {
     USE_PROFILES: { html: true, mathMl: true },
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'select', 'option', 'optgroup', 'textarea', 'video', 'audio',
@@ -320,7 +321,7 @@ export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: 
     if (url) image.setAttribute('src', url);
     else {
       skippedImages++;
-      (image.closest('figure') ?? image).replaceWith(missing(`[${image.alt || '画板'}未能渲染]`));
+      (image.closest('figure') ?? image).replaceWith(missing(t('export.couldNotBeRendered', { value: image.alt || t('block.board') })));
     }
   }
 
@@ -328,19 +329,19 @@ export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: 
   await mapPool([...pictures], imageLoadLimit, async ([target, elements]) => {
     let url = '';
     try {
-      if (!target) throw new Error('图片地址为空');
+      if (!target) throw new Error(t('export.imageUrlEmpty'));
       const blob = await abortable(input.loadImageBlob(target, signal), signal);
       const mime = await imageType(blob);
-      if (!mime) throw new Error('不是图片');
+      if (!mime) throw new Error(t('export.selectedFileNotImage'));
       url = await blobDataUrl(blob, mime);
     } catch { /* counted below */ }
     throwIfAborted(signal);
-    onProgress?.(`正在载入图片 ${++loaded}/${pictures.size}`);
+    onProgress?.(t('export.loadingImage', { current: ++loaded, count: pictures.size }));
     for (const image of elements) {
       if (url) image.setAttribute('src', url);
       else {
         skippedImages++;
-        image.replaceWith(missing(`[图片未能载入: ${image.alt || target || '图片'}]`));
+        image.replaceWith(missing(t('export.imageCouldNotBeLoaded', { value: image.alt || target || t('common.image') })));
       }
     }
   }, signal);
@@ -359,18 +360,18 @@ export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: 
     }
   }
 
-  onProgress?.('正在排版');
+  onProgress?.(t('export.preparingLayout'));
   const meta = [
     dateText ? `<span>${escapeHtml(dateText)}</span>` : '',
     ...tags.map(tag => `<span class="tag">#${escapeHtml(tag)}</span>`),
   ].join('');
-  const page = '<!DOCTYPE html>\n<html lang="zh-CN">\n<head>\n<meta charset="utf-8">\n'
+  const page = '<!DOCTYPE html>\n<html lang="' + getLocale() + '">\n<head>\n<meta charset="utf-8">\n'
     + '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
     // Belt and braces for the sanitiser: the page may show its own pictures and styles, nothing else.
     + '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; img-src data:; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">\n'
     + '<meta name="color-scheme" content="light dark">\n<meta name="generator" content="Nolora">\n'
     + `<title>${escapeHtml(title)}</title>\n<style>\n${stylesheet}\n</style>\n</head>\n<body>\n<article class="note">\n`
     + `<header class="note-head"><h1>${escapeHtml(title)}</h1>${meta ? `<p class="note-meta">${meta}</p>` : ''}</header>\n`
-    + `${template.innerHTML}\n<footer class="note-foot">由 Nolora 导出</footer>\n</article>\n</body>\n</html>\n`;
+    + `${template.innerHTML}\n<footer class="note-foot">${escapeHtml(t('export.byNolora'))}</footer>\n</article>\n</body>\n</html>\n`;
   return { blob: new Blob([page], { type: 'text/html;charset=utf-8' }), skippedImages, rawFormulas };
 }

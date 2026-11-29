@@ -1,12 +1,13 @@
+import { t } from './i18n';
 import { syntaxTree } from '@codemirror/language';
-import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Text, type Range } from '@codemirror/state';
+import { EditorSelection, EditorState, Prec, StateEffect, StateField, type Line, type Text, type Range, type Transaction } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, type ViewUpdate } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
 import type { MarkdownConfig } from '@lezer/markdown';
 import { blockCard, observeAssets } from './block-card';
 import { createCodeToolbarControls, getCodeTheme, renderCodeCard, subscribeCodeTheme } from './code-highlight';
-import { modifier } from './desktop';
-import { cachedFormula, scanMathRanges } from './math-render';
+import { mac, modifier } from './desktop';
+import { cachedFormula, paintFormulaPreview, scanMathRanges } from './math-render';
 import { blockLanguage, readBlockSource, type NoteBlock } from './note-blocks';
 
 export const openMathEditorEffect = StateEffect.define<{ from: number; to: number } | null>();
@@ -33,6 +34,8 @@ interface LiveDocument {
 
 type LinkAddress = { target: string; wiki: boolean };
 type Span = { from: number; to: number };
+type Area = Span & { focused: boolean };
+const setArea = StateEffect.define<Area>();
 
 function displayedLink(event: MouseEvent): LinkAddress | undefined {
   const element = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-markdown-link]') : null;
@@ -104,6 +107,66 @@ function pairs(doc: Text, open: number, close: number) {
 // instead of as a block that would hide the words around it.
 type DisplaySpan = Span & { inline: boolean };
 
+// Pinyin IMEs may use an apostrophe between syllables in their marked text.
+const ordinaryText = /^[\p{L}\p{M}\p{N}\p{Zs}'，。！？、；：]*$/u;
+type PlainEdit = { line: Line; lineBreak: boolean };
+const textEdits = new WeakMap<Transaction, PlainEdit | null>();
+
+function simpleTextBlock(state: EditorState, line: Line, at: number) {
+  const tree = syntaxTree(state);
+  if (tree.length < state.doc.length) return null;
+  const node = tree.resolveInner(at, -1);
+  if (node.parent?.name !== 'Document') return null;
+  if (node.name === 'Paragraph' && !node.firstChild) return node;
+  // Keep the opening marker and its whitespace unchanged in an otherwise plain ATX heading.
+  const marker = node.firstChild;
+  return node.name.startsWith('ATXHeading') && marker?.name === 'HeaderMark' && !marker.nextSibling
+    && line.text.slice(marker.to - line.from, at - line.from).trim() ? node : null;
+}
+
+function unchangedTextLine(transaction: Transaction) {
+  const { startState, state, changes } = transaction;
+  if (transaction.reconfigured || (!transaction.isUserEvent('input') && !transaction.isUserEvent('delete'))) return null;
+  const edits: { from: number; to: number; insert: Text }[] = [];
+  changes.iterChanges((from, to, _fromB, _toB, insert) => edits.push({ from, to, insert }));
+  if (edits.length !== 1) return null;
+  const { from, to, insert } = edits[0];
+  const before = startState.doc.lineAt(from), after = state.doc.lineAt(from);
+  if (from <= before.from || to > before.to || !after.text.trim() || before.text.includes('$')) return null;
+  const lineBreak = from === to && insert.length === 1 && insert.lines === 2 && transaction.isUserEvent('input');
+  if (!lineBreak && (insert.lines !== 1 || (!transaction.isUserEvent('input.type') && !transaction.isUserEvent('delete'))
+    || !ordinaryText.test(insert.toString()) || !ordinaryText.test(startState.sliceDoc(from, to)))) return null;
+  // The metadata scan has a fixed limit. Let it re-evaluate any edit within that window.
+  if (before.from < 8192 && /^---[ \t]*$/.test(startState.doc.line(1).text)) return null;
+  const oldBlock = simpleTextBlock(startState, before, from), newBlock = simpleTextBlock(state, after, from);
+  if (!oldBlock || !newBlock || oldBlock.type !== newBlock.type || oldBlock.from !== newBlock.from) return null;
+  let endBias = 1;
+  if (lineBreak) {
+    if (oldBlock.name !== 'Paragraph') return null;
+    // Split two nonempty runs of prose, or extend an existing paragraph gap. A new
+    // blank line between two math delimiters could change which delimiters pair up.
+    if (from === before.to) {
+      if (oldBlock.to !== from || (from < startState.doc.length
+        && !/^[ \t]*$/.test(startState.doc.line(before.number + 1).text))) return null;
+      endBias = -1;
+    } else if (!state.doc.lineAt(from + 1).text.trim()) return null;
+  }
+  return changes.mapPos(oldBlock.to, endBias) === newBlock.to ? { line: before, lineBreak } : null;
+}
+
+// Both state fields need the same proof that the edit preserves Markdown structure.
+function textEditedLine(transaction: Transaction) {
+  const cached = textEdits.get(transaction);
+  if (cached !== undefined) return cached;
+  const line = unchangedTextLine(transaction);
+  textEdits.set(transaction, line);
+  return line;
+}
+
+function mapSpan<T extends Span>(span: T, changes: Transaction['changes']): T {
+  return { ...span, from: changes.mapPos(span.from, 1), to: changes.mapPos(span.to, -1) };
+}
+
 function scanDisplayMath(state: EditorState): DisplaySpan[] {
   const blocks: DisplaySpan[] = [];
   const positions = delimiters(state.doc);
@@ -124,14 +187,27 @@ function scanDisplayMath(state: EditorState): DisplaySpan[] {
   return blocks;
 }
 
-const displayMath = StateField.define<DisplaySpan[]>({
-  create: scanDisplayMath,
-  update: (value, transaction) => transaction.docChanged || syntaxTree(transaction.startState) !== syntaxTree(transaction.state)
-    ? scanDisplayMath(transaction.state) : value,
+const displayMath = StateField.define<{ spans: DisplaySpan[]; composing: boolean }>({
+  create: state => ({ spans: scanDisplayMath(state), composing: false }),
+  update(value, transaction) {
+    const refresh = transaction.effects.some(effect => effect.is(setArea) || effect.is(openMathEditorEffect));
+    if (!refresh && !value.composing && transaction.docChanged && textEditedLine(transaction)) {
+      // These edits preserve delimiter positions and paragraph breaks used for pairing.
+      return value.spans.length ? { ...value, spans: value.spans.map(span => mapSpan(span, transaction.changes)) } : value;
+    }
+    if (!refresh && (value.composing || transaction.isUserEvent('input.type.compose'))) {
+      // The live decorations keep their existing widgets while the IME has marked text.
+      return value.composing ? value : { ...value, composing: true };
+    }
+    return value.composing || transaction.docChanged || syntaxTree(transaction.startState) !== syntaxTree(transaction.state)
+      ? { spans: scanDisplayMath(transaction.state), composing: false } : value;
+  },
 });
 
 function displayMathAt(state: EditorState, pos: number) {
-  return state.field(displayMath, false)?.find(span => span.from <= pos && span.to > pos);
+  const math = state.field(displayMath, false);
+  const spans = math?.composing ? scanDisplayMath(state) : math?.spans;
+  return spans?.find(span => span.from <= pos && span.to > pos);
 }
 
 /** The fenced code block whose opening fence is on the line at `pos`, at any nesting depth. */
@@ -188,7 +264,7 @@ class TaskWidget extends WidgetType {
     button.type = 'button';
     button.className = 'cm-live-task';
     button.setAttribute('role', 'checkbox');
-    button.setAttribute('aria-label', this.checked ? '标为未完成' : '标为完成');
+    button.setAttribute('aria-label', this.checked ? t('editor.markAsIncompleteLabel') : t('editor.markAsCompleteLabel'));
     button.setAttribute('aria-checked', String(this.checked));
     button.disabled = !this.writable;
     button.textContent = this.checked ? '✓' : '';
@@ -209,12 +285,12 @@ class ImageWidget extends WidgetType {
     const frame = document.createElement('button');
     frame.type = 'button';
     frame.className = 'cm-live-image';
-    frame.setAttribute('aria-label', this.alt || '图片');
+    frame.setAttribute('aria-label', this.alt || t('common.image'));
     if (this.target.startsWith('nolora-uploading://')) {
       // Left behind by an older version when an upload never finished. Nothing is uploading now.
       frame.classList.add('missing');
       const label = document.createElement('span');
-      label.textContent = '图片上传未完成，点击后可删除这一行';
+      label.textContent = t('editor.imageUploadIncompleteClickRemoveLine');
       frame.append(label);
       frame.addEventListener('mousedown', event => event.preventDefault());
       frame.addEventListener('click', () => editWidget(view, frame));
@@ -225,7 +301,7 @@ class ImageWidget extends WidgetType {
     image.dataset.asset = this.target;
     image.decoding = 'async';
     const fallback = document.createElement('span');
-    fallback.textContent = this.alt || '图片';
+    fallback.textContent = this.alt || t('common.image');
     frame.append(image, fallback);
     frame.addEventListener('mousedown', event => event.preventDefault());
     frame.addEventListener('click', () => editWidget(view, frame));
@@ -242,27 +318,69 @@ class ImageWidget extends WidgetType {
 }
 const imageObservers = new WeakMap<HTMLElement, () => void>();
 
+function previewSlot(className: string) {
+  if (!mac || !CSS.supports('top: anchor(top)') || !CSS.supports('width: anchor-size(width)')) return null;
+  const slot = document.createElement('div');
+  slot.className = className;
+  slot.contentEditable = 'false';
+  slot.setAttribute('aria-hidden', 'true');
+  return slot;
+}
+
+let nextPreviewAnchor = 0;
+
+// Reserve the preview's space in CodeMirror without including its rendered text in the IME context.
+function anchorPreview(view: EditorView, slot: HTMLElement, preview: HTMLElement, initialHeight: number) {
+  const anchor = '--note-preview-' + (++nextPreviewAnchor);
+  slot.style.height = initialHeight + 'px';
+  slot.style.setProperty('anchor-name', anchor);
+  preview.style.setProperty('position-anchor', anchor);
+  const size = new ResizeObserver(([entry]) => {
+    const height = entry.borderBoxSize[0]?.blockSize ?? preview.getBoundingClientRect().height;
+    if (height && slot.style.height !== height + 'px') {
+      slot.style.height = height + 'px';
+      view.requestMeasure();
+    }
+  });
+  queueMicrotask(() => {
+    if (!view.contentDOM.contains(slot)) return;
+    view.scrollDOM.append(preview);
+    size.observe(preview, { box: 'border-box' });
+  });
+  return () => {
+    size.disconnect();
+    preview.remove();
+  };
+}
+
 class CodeBlockWidget extends WidgetType {
   constructor(readonly code: string, readonly lang: string, readonly writable: boolean) { super(); }
   eq(other: CodeBlockWidget) {
     return this.code === other.code && this.lang === other.lang && this.writable === other.writable;
   }
   toDOM(view: EditorView) {
+    const slot = previewSlot('cm-code-slot');
     const rendered = renderCodeCard({
       code: this.code,
       lang: this.lang,
       editable: this.writable,
-      onChangeLang: nextLang => setFenceLang(view, view.posAtDOM(rendered.element), nextLang),
+      onChangeLang: nextLang => setFenceLang(view, view.posAtDOM(slot ?? rendered.element), nextLang),
       onEdit: () => {
-        const at = view.posAtDOM(rendered.element);
+        const at = view.posAtDOM(slot ?? rendered.element);
         const line = view.state.doc.lineAt(at);
         const target = line.to < view.state.doc.length ? line.to + 1 : line.to;
         view.dispatch({ selection: { anchor: target } });
         view.focus();
       },
     });
-    widgetCleanups.set(rendered.element, rendered.destroy);
-    return rendered.element;
+    if (!slot) {
+      widgetCleanups.set(rendered.element, rendered.destroy);
+      return rendered.element;
+    }
+    rendered.element.classList.add('cm-code-preview');
+    const remove = anchorPreview(view, slot, rendered.element, 75);
+    widgetCleanups.set(slot, () => { remove(); rendered.destroy(); });
+    return slot;
   }
   destroy(dom: HTMLElement) { widgetCleanups.get(dom)?.(); }
 }
@@ -279,21 +397,16 @@ class CodeEditHeaderWidget extends WidgetType {
     header.className = 'cm-code-edit-header';
     header.dataset.codeTheme = getCodeTheme();
 
-    const dots = document.createElement('span');
-    dots.className = 'code-card-dots';
-    dots.setAttribute('aria-hidden', 'true');
-    dots.innerHTML = '<i></i><i></i><i></i>';
-
     const { bar, themeSelect } = createCodeToolbarControls({
       lang: this.lang,
       editable: this.writable,
       onChangeLang: nextLang => setFenceLang(view, view.posAtDOM(header), nextLang),
       onCopy: () => {
         const fence = fenceAt(view.state, view.posAtDOM(header));
-        return fence ? fenceParts(view.state, fence).code : '';
+        return fence ? fenceBody(view.state, fence) : '';
       },
       extraAction: {
-        label: '完成',
+        label: t('editor.done'),
         onClick: () => {
           const at = view.posAtDOM(header);
           const fenced = fenceAt(view.state, at);
@@ -307,7 +420,7 @@ class CodeEditHeaderWidget extends WidgetType {
         },
       },
     });
-    header.append(dots, bar);
+    header.append(bar);
     const unsub = subscribeCodeTheme(theme => {
       if (!header.isConnected) { unsub(); return; }
       header.dataset.codeTheme = theme;
@@ -323,13 +436,13 @@ function showFormula(element: HTMLElement, tex: string, display: boolean, view: 
   // Widgets are recreated as they scroll back into view; a formula seen before shows at once.
   const cached = cachedFormula(tex.trim(), display);
   if (cached !== undefined) {
-    element.innerHTML = cached;
+    paintFormulaPreview(element, cached);
     return;
   }
   element.textContent = tex;
   void import('./math-engine').then(({ renderKatex }) => {
     if (!element.isConnected) return;
-    element.innerHTML = renderKatex(tex, display).html;
+    paintFormulaPreview(element, renderKatex(tex, display).html);
     view.requestMeasure();
   }).catch(() => { /* Keep the TeX readable if the renderer cannot load. */ });
 }
@@ -344,13 +457,13 @@ class MathBlockWidget extends WidgetType {
     if (!trimmed) {
       const empty = document.createElement('span');
       empty.className = 'cm-live-math-empty';
-      empty.textContent = '添加 TeX 公式';
+      empty.textContent = t('editor.addTexFormula');
       box.appendChild(empty);
     } else {
       showFormula(box, trimmed, true, view);
     }
     if (this.writable) {
-      box.title = '点击编辑 TeX 公式';
+      box.title = t('editor.clickEditTexFormula');
       box.addEventListener('mousedown', e => e.preventDefault());
       box.addEventListener('click', () => {
         const at = view.posAtDOM(box);
@@ -445,18 +558,34 @@ const widgetCleanups = new WeakMap<HTMLElement, () => void>();
 class NoteBlockWidget extends WidgetType {
   constructor(readonly source: string, readonly block: NoteBlock, readonly document: LiveDocument, readonly editable: boolean) { super(); }
   eq(other: NoteBlockWidget) { return this.source === other.source && this.editable === other.editable; }
-  get estimatedHeight() { return this.block.kind === 'board' ? 376 : -1; }
+  get estimatedHeight() {
+    if (this.block.kind !== 'board') return -1;
+    // An empty board uses the canvas and header minimums plus the two borders.
+    return this.block.nodes.length ? 376 : 205;
+  }
   toDOM(view: EditorView) {
+    const slot = this.block.kind === 'board' ? previewSlot('cm-board-slot') : null;
     const card = blockCard(this.block, this.editable ? () => {
-      const from = view.posAtDOM(card);
+      const from = view.posAtDOM(slot ?? card);
       this.document.openBlock(view, from, from + this.source.length);
     } : undefined);
-    assets.set(card, observeAssets(card, this.document.loadImage, () => view.requestMeasure()));
-    return card;
+    const stopAssets = observeAssets(card, this.document.loadImage, () => view.requestMeasure());
+    if (!slot) {
+      blockCleanups.set(card, stopAssets);
+      return card;
+    }
+
+    card.classList.add('cm-board-preview');
+    const remove = anchorPreview(view, slot, card, this.estimatedHeight);
+    blockCleanups.set(slot, () => {
+      stopAssets();
+      remove();
+    });
+    return slot;
   }
-  destroy(card: HTMLElement) { assets.get(card)?.(); }
+  destroy(element: HTMLElement) { blockCleanups.get(element)?.(); }
 }
-const assets = new WeakMap<HTMLElement, () => void>();
+const blockCleanups = new WeakMap<HTMLElement, () => void>();
 
 type Cell = { text: string; offset: number };
 type Align = '' | 'left' | 'center' | 'right';
@@ -472,7 +601,7 @@ const inlineRules: InlineRule[] = [
     return code;
   }],
   [/\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/y, (match, hint) => linkSpan(match[1], true, hint, [document.createTextNode(match[2] || match[1])])],
-  [/!\[([^[\]]*)\]\([^()\s]*(?:\s+"[^"]*")?\)/y, match => document.createTextNode(match[1] || '图片')],
+  [/!\[([^[\]]*)\]\([^()\s]*(?:\s+"[^"]*")?\)/y, match => document.createTextNode(match[1] || t('common.image'))],
   [/\[((?:[^[\]\\]|\\.)+)\]\(\s*<?([^\s()<>]*(?:\([^\s()<>]*\)[^\s()<>]*)?)>?(?:\s+"[^"]*")?\s*\)/y,
     (match, hint) => linkSpan(match[2], false, hint, inlineMarkdown(match[1], hint))],
   [/\*\*(?=\S)(.+?)(?<=\S)\*\*/y, (match, hint) => wrapInline('strong', match[1], hint)],
@@ -565,6 +694,7 @@ class TableWidget extends WidgetType {
           cell.text === other.rows[index][col].text && cell.offset === other.rows[index][col].offset));
   }
   toDOM(view: EditorView) {
+    const slot = previewSlot('cm-table-slot');
     const frame = document.createElement('div');
     frame.className = 'cm-live-table';
     const table = document.createElement('table');
@@ -588,10 +718,16 @@ class TableWidget extends WidgetType {
         return;
       }
       const cell = (event.target as HTMLElement).closest<HTMLElement>('[data-offset]');
-      editWidget(view, frame, Number(cell?.dataset.offset ?? 0));
+      editWidget(view, slot ?? frame, Number(cell?.dataset.offset ?? 0));
     });
-    return frame;
+    if (!slot) return frame;
+    frame.classList.add('cm-table-preview');
+    frame.dataset.readonly = String(view.state.readOnly);
+    frame.style.tabSize = String(view.state.tabSize);
+    widgetCleanups.set(slot, anchorPreview(view, slot, frame, this.rows.length * 34 + 1));
+    return slot;
   }
+  destroy(dom: HTMLElement) { widgetCleanups.get(dom)?.(); }
 }
 
 const hidden = Decoration.replace({});
@@ -601,29 +737,32 @@ const revealableNodes = new Set([
   'EmphasisMark', 'StrikethroughMark', 'CodeMark', 'HeaderMark', 'QuoteMark', 'ListMark', 'TaskMarker',
   'HorizontalRule', 'WikiLink', 'Link', 'Image', 'Table',
 ]);
-type Area = Span & { focused: boolean };
 
-function fencedCodeParts(state: EditorState, node: SyntaxNode, from: number, to: number) {
-  const firstLine = state.doc.lineAt(from);
-  const lastLine = state.doc.lineAt(to);
-  const infoNode = node.getChild('CodeInfo');
-  const lang = infoNode ? state.sliceDoc(infoNode.from, infoNode.to).trim() : '';
-  const hasClosingFence = lastLine.number > firstLine.number && /^(`{3,}|~{3,})[ \t]*$/.test(lastLine.text.trim());
-  const bodyFrom = Math.min(to, firstLine.to + 1);
-  const bodyTo = hasClosingFence ? Math.max(bodyFrom, lastLine.from - 1) : to;
-  const code = bodyTo >= bodyFrom ? state.sliceDoc(bodyFrom, bodyTo) : '';
-  return { lang, code };
+function clipFencePadding(state: EditorState, limit: number, edge: number) {
+  if (limit === edge) return limit;
+  const before = limit < edge;
+  let node = syntaxTree(state).resolve(limit, before ? 1 : -1);
+  while (node.parent && node.name !== 'FencedCode') node = node.parent;
+  if (node.name !== 'FencedCode') return limit;
+  // The padding may land inside a large fence whose whole block has already left the viewport.
+  if (before && node.to < edge) return node.to + 1;
+  if (!before && node.from > edge) return node.from - 1;
+  return limit;
 }
 
 // Inside a list or quote each line starts with indentation or `>` markers. The parser leaves those out
 // of CodeText (the line breaks are CodeText too), so joining the CodeText gives the code itself.
-function fenceParts(state: EditorState, node: SyntaxNode) {
-  if (node.parent?.name === 'Document') return fencedCodeParts(state, node, node.from, node.to);
-  const info = node.getChild('CodeInfo');
-  const lang = info ? state.sliceDoc(info.from, info.to).trim() : '';
+function fenceBody(state: EditorState, node: SyntaxNode) {
+  if (node.parent?.name === 'Document') {
+    const firstLine = state.doc.lineAt(node.from), lastLine = state.doc.lineAt(node.to);
+    const hasClosingFence = lastLine.number > firstLine.number && /^(`{3,}|~{3,})[ \t]*$/.test(lastLine.text.trim());
+    const from = Math.min(node.to, firstLine.to + 1);
+    const to = hasClosingFence ? Math.max(from, lastLine.from - 1) : node.to;
+    return state.sliceDoc(from, to);
+  }
   let code = '';
   for (const text of node.getChildren('CodeText')) code += state.sliceDoc(text.from, text.to);
-  return { lang, code };
+  return code;
 }
 
 function createDecorations(
@@ -639,7 +778,7 @@ function createDecorations(
   const revealable: Span[] = [];
   const mathSkip: Span[] = [];
   const active = area.focused ? state.doc.lineAt(caret) : null;
-  const linkHint = state.readOnly ? '' : modifier + ' 点击打开';
+  const linkHint = state.readOnly ? '' : t('editor.clickOpen', { shortcut: modifier });
 
   function touchesSelection(from: number, to: number) {
     revealable.push({ from, to });
@@ -705,8 +844,8 @@ function createDecorations(
           return false;
         }
       }
-      const { lang, code } = fenceParts(state, ref.node);
       if (kind === 'math' || kind === 'latex') {
+        const code = fenceBody(state, ref.node);
         const isEditing = !state.readOnly && !!editingMath && editingMath.from <= to && editingMath.to >= from;
         const widget = isEditing
           ? new MathEditorWidget(code, true)
@@ -722,15 +861,16 @@ function createDecorations(
       const end = nested ? state.doc.lineAt(to).to : to;
       if (!touchesSelection(start, end)) {
         if (nested) dropInside(start, end);
+        const code = fenceBody(state, ref.node);
         const entry = Decoration.replace({
-          block: true, widget: new CodeBlockWidget(code, lang, !state.readOnly),
+          block: true, widget: new CodeBlockWidget(code, rawInfo, !state.readOnly),
         }).range(start, end);
         pending.push(entry);
         blocks.push(entry);
         return false;
       }
       pending.push(Decoration.widget({
-        block: true, side: -1, widget: new CodeEditHeaderWidget(lang, !state.readOnly),
+        block: true, side: -1, widget: new CodeEditHeaderWidget(rawInfo, !state.readOnly),
       }).range(start));
       lineStyle(from, to, 'cm-live-code-block');
       const lastLine = state.doc.lineAt(Math.min(to, area.to));
@@ -839,7 +979,7 @@ function createDecorations(
   const scanFrom = state.doc.lineAt(Math.max(0, area.from)).from;
   const scanTo = state.doc.lineAt(Math.min(state.doc.length, area.to)).to;
   // Blocks come from the note-wide pairing; only inline `$…$`, which never leaves its line, is scanned here.
-  const display = (state.field(displayMath, false) ?? []).filter(span => span.to > scanFrom && span.from < scanTo);
+  const display = (state.field(displayMath, false)?.spans ?? []).filter(span => span.to > scanFrom && span.from < scanTo);
   for (const math of display) {
     const tex = state.sliceDoc(math.from + 2, math.to - 2);
     if (math.inline) {
@@ -868,7 +1008,6 @@ function createDecorations(
 }
 
 export function liveMarkdown(document: LiveDocument) {
-  const setArea = StateEffect.define<Area>();
   const padding = 1600;
   // Keyed by the block's whole source, so every entry pins a copy of it. Keep the few in use and
   // drop the versions an edit left behind.
@@ -913,6 +1052,20 @@ export function liveMarkdown(document: LiveDocument) {
         from: transaction.changes.mapPos(previous.area.from, -1),
         to: transaction.changes.mapPos(previous.area.to, 1),
       };
+      if (!effect && !mathEffect && !previous.composing && transaction.docChanged) {
+        const edit = textEditedLine(transaction);
+        if (edit) {
+          const { line, lineBreak } = edit;
+          const next = state.doc.lineAt(caret).number;
+          if (transaction.startState.doc.lineAt(previous.caret).number === line.number
+            && (next === line.number || (lineBreak && next === line.number + 1))
+            && !transaction.startState.field(displayMath).spans.some(span => span.from < line.to && span.to > line.from)) {
+            const { changes } = transaction;
+            return { ...previous, area, caret, editingMath, decorations: previous.decorations.map(changes),
+              blocks: previous.blocks.map(changes), revealable: previous.revealable.map(span => mapSpan(span, changes)) };
+          }
+        }
+      }
       if (!effect && !mathEffect && (previous.composing || transaction.isUserEvent('input.type.compose'))) {
         return { ...previous, area, caret, editingMath, composing: true,
           decorations: previous.decorations.map(transaction.changes), blocks: previous.blocks.map(transaction.changes) };
@@ -938,22 +1091,30 @@ export function liveMarkdown(document: LiveDocument) {
   const viewport = ViewPlugin.fromClass(class {
     frame = 0;
 
-    constructor(view: EditorView) { this.sync(view); }
+    constructor(view: EditorView) { this.sync(view, true); }
     update({ view, viewportChanged, focusChanged, docChanged }: ViewUpdate) {
       if (viewportChanged || focusChanged || docChanged) this.sync(view);
     }
-    sync(view: EditorView, force = false) {
-      cancelAnimationFrame(this.frame);
+    needsSync(view: EditorView) {
+      const current = view.state.field(field, false);
+      if (view.compositionStarted || !current) return false;
+      const { from, to } = view.viewport;
+      const { area } = current;
+      // Appends and pastes can leave one edge of the mapped area far behind the viewport.
+      const drifted = from - area.from > 2 * padding || area.to - to > 2 * padding;
+      return current.composing || drifted || from < area.from || to > area.to || view.hasFocus !== area.focused;
+    }
+    sync(view: EditorView, checkNextFrame = false) {
+      if (this.frame || (!checkNextFrame && !this.needsSync(view))) return;
       this.frame = requestAnimationFrame(() => {
-        if (view.compositionStarted) return;
+        this.frame = 0;
+        if (!this.needsSync(view)) return;
         const { from, to } = view.viewport;
-        const current = view.state.field(field, false);
-        if (!current) return;
-        const { area } = current;
-        const focus = view.hasFocus;
-        if (!force && !current.composing && from >= area.from && to <= area.to && focus === area.focused) return;
+        const state = view.state;
         view.dispatch({ effects: setArea.of({
-          from: Math.max(0, from - padding), to: Math.min(view.state.doc.length, to + padding), focused: focus,
+          from: clipFencePadding(state, Math.max(0, from - padding), from),
+          to: clipFencePadding(state, Math.min(state.doc.length, to + padding), to),
+          focused: view.hasFocus,
         }) });
       });
     }

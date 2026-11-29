@@ -1,9 +1,10 @@
+import { t } from './i18n';
 import { forwardRef, useRef, useState, type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode } from 'react';
 import * as ContextMenu from '@radix-ui/react-context-menu';
 import * as Tooltip from '@radix-ui/react-tooltip';
 import * as Dialog from '@radix-ui/react-dialog';
 import * as Menu from '@radix-ui/react-dropdown-menu';
-import { Check } from 'lucide-react';
+import { Check, ChevronRight } from 'lucide-react';
 import { CloseIcon } from './icons';
 
 export { ContextMenu, Menu, Dialog };
@@ -52,12 +53,34 @@ export const IconButton = forwardRef<HTMLButtonElement, ComponentPropsWithoutRef
 });
 IconButton.displayName = 'IconButton';
 
-export function MenuContent({ children, align = 'end', side = 'bottom', className = '' }: {
+export function MenuContent({ children, align = 'end', side = 'bottom', className = '', onCloseAutoFocus }: {
   children: ReactNode; align?: 'start' | 'end'; side?: 'top' | 'bottom'; className?: string;
+  onCloseAutoFocus?: ComponentPropsWithoutRef<typeof Menu.Content>['onCloseAutoFocus'];
 }) {
-  return <Menu.Portal><Menu.Content className={className ? 'menu ' + className : 'menu'} align={align} side={side} sideOffset={7}>
+  return <Menu.Portal><Menu.Content className={className ? 'menu ' + className : 'menu'} align={align} side={side} sideOffset={7}
+    onCloseAutoFocus={onCloseAutoFocus}>
     {children}
   </Menu.Content></Menu.Portal>;
+}
+
+export function MenuSubmenu({ label, icon, disabled, children }: {
+  label: string; icon: ReactNode; disabled?: boolean; children: ReactNode;
+}) {
+  return <Menu.Sub>
+    <Menu.SubTrigger className="menu-item" disabled={disabled}>
+      {icon}<span>{label}</span><ChevronRight className="menu-sub-chevron" />
+    </Menu.SubTrigger>
+    <Menu.Portal>
+      <Menu.SubContent className="menu" sideOffset={2} alignOffset={-5} collisionPadding={10}
+        onFocusOutside={event => {
+          if (event.target instanceof Element && event.target.hasAttribute('data-radix-menu-content')) {
+            event.preventDefault();
+          }
+        }}>
+        {children}
+      </Menu.SubContent>
+    </Menu.Portal>
+  </Menu.Sub>;
 }
 
 export function openContextFromKeyboard(event: KeyboardEvent<HTMLButtonElement>) {
@@ -75,12 +98,13 @@ export function ContextMenuContent({ label, children }: { label: string; childre
   </ContextMenu.Portal>;
 }
 
-export function MenuItem({ children, icon, selected, danger, context, ...props }: ComponentPropsWithoutRef<typeof Menu.Item> & {
-  icon?: ReactNode; selected?: boolean; danger?: boolean; context?: boolean;
+export function MenuItem({ children, icon, shortcut, selected, danger, context, ...props }: ComponentPropsWithoutRef<typeof Menu.Item> & {
+  icon?: ReactNode; shortcut?: string; selected?: boolean; danger?: boolean; context?: boolean;
 }) {
   const Item = context ? ContextMenu.Item : Menu.Item;
   return <Item className={'menu-item' + (danger ? ' danger' : '')} {...props}>
-    {icon}<span>{children}</span>{selected && <Check className="menu-check" />}
+    {icon}<span>{children}</span>{shortcut && <kbd className="menu-kbd" aria-hidden="true">{shortcut}</kbd>}
+    {selected && <Check className="menu-check" />}
   </Item>;
 }
 
@@ -100,7 +124,7 @@ export function Modal({ open, onOpenChange, title, description, children, classN
         {...(description ? {} : { 'aria-describedby': undefined })}>
         <header className="modal-header">
           <Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Close asChild><IconButton label="关闭"><CloseIcon size={18} /></IconButton></Dialog.Close>
+          <Dialog.Close asChild><IconButton label={t('common.close')}><CloseIcon size={18} /></IconButton></Dialog.Close>
         </header>
         {description && <Dialog.Description className="modal-description">{description}</Dialog.Description>}
         {children}

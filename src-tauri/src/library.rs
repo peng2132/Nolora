@@ -30,6 +30,8 @@ pub struct Preferences {
     pub favorites: Vec<String>,
     pub last_path: Option<String>,
     pub draft_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folder_order: Vec<String>,
 }
 
 impl Preferences {
@@ -47,6 +49,14 @@ impl Preferences {
                 }
             });
         }
+        self.folder_order.retain_mut(|path| {
+            let suffix = files::descendant_suffix(path, folder)
+                .or_else(|| (path == folder).then_some(""));
+            let Some(suffix) = suffix else { return true };
+            let Some(destination) = to else { return false };
+            *path = format!("{destination}{suffix}");
+            true
+        });
         if let Some(suffix) = self
             .last_path
             .as_deref()
@@ -191,7 +201,7 @@ impl Vault {
         if self.running() {
             Ok(())
         } else {
-            Err(Error::new("session", "工作区已切换"))
+            Err(Error::new("session", "error.sessionChanged"))
         }
     }
 
@@ -200,7 +210,7 @@ impl Vault {
         if self.writable() {
             Ok(())
         } else {
-            Err(Error::new("locked", "另一窗口正在写入这个笔记库"))
+            Err(Error::new("locked", "error.libraryLocked"))
         }
     }
 

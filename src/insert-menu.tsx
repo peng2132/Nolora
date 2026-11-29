@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { Fragment, useId, useRef, useState, type KeyboardEvent } from 'react';
 import type { EditorView } from '@codemirror/view';
 import * as Popover from '@radix-ui/react-popover';
@@ -16,20 +17,25 @@ export function InsertMenu({ view, disabled, notify }: {
   const [selected, setSelected] = useState(0);
   const search = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
-  const enteringWorkspace = useRef(false);
+  const focusHandled = useRef(false);
   const id = useId();
   // Ranked by how well they match once something is typed; group headings only make sense in menu order.
-  const options = rankCommands(insertCommands, query);
+  const options = rankCommands(insertCommands(), query);
   const grouped = !query.trim();
 
   function choose(command: InsertCommand) {
     const editor = view();
     if (!editor || !insertAtCursor(editor, command)) {
-      notify('把光标放到正文里再插入');
+      notify(t('slash.placeCursor'));
       return;
     }
-    enteringWorkspace.current = opensWorkspace(command);
+    focusHandled.current = opensWorkspace(command);
     setOpen(false);
+    if (command.block === 'board') {
+      // The exit animation holds the popover open visually. Typing can resume in the note now.
+      editor.focus();
+      focusHandled.current = editor.hasFocus;
+    }
   }
 
   function navigate(event: KeyboardEvent<HTMLInputElement>) {
@@ -50,28 +56,28 @@ export function InsertMenu({ view, disabled, notify }: {
     if (next) {
       setQuery('');
       setSelected(0);
-      enteringWorkspace.current = false;
+      focusHandled.current = false;
     }
     setOpen(next);
   }}>
     <Toolbar.Button asChild disabled={disabled}>
       <Popover.Trigger asChild>
-        <IconButton label="插入块"><Plus /></IconButton>
+        <IconButton label={t('editor.insertBlock')}><Plus /></IconButton>
       </Popover.Trigger>
     </Toolbar.Button>
     <Popover.Portal>
-      <Popover.Content className="insert-menu" aria-label="插入块" sideOffset={6} align="start" collisionPadding={10}
+      <Popover.Content className="insert-menu" aria-label={t('editor.insertBlock')} sideOffset={6} align="start" collisionPadding={10}
         onOpenAutoFocus={event => { event.preventDefault(); search.current?.focus(); }}
         onCloseAutoFocus={event => {
           event.preventDefault();
-          if (!enteringWorkspace.current) view()?.focus();
+          if (!focusHandled.current) view()?.focus();
         }}>
         <label className="insert-menu-search"><Search size={16} />
-          <input ref={search} type="text" role="combobox" aria-label="搜索插入项" placeholder="搜索插入项"
+          <input ref={search} type="text" role="combobox" aria-label={t('slash.search')} placeholder={t('slash.search')}
             autoComplete="off" aria-expanded="true" aria-controls={id} aria-activedescendant={options.length ? id+'-'+selected : undefined}
             value={query} onChange={event => { setQuery(event.target.value); setSelected(0); }} onKeyDown={navigate} />
         </label>
-        <div id={id} className="insert-menu-options" role="listbox" aria-label="插入项" ref={list}>
+        <div id={id} className="insert-menu-options" role="listbox" aria-label={t('slash.items')} ref={list}>
           {options.map((command, i) => <Fragment key={command.detail}>
             {grouped && command.section !== options[i-1]?.section && <div className="insert-menu-group" role="presentation">{command.section.name}</div>}
             <div role="option" id={id+'-'+i} aria-selected={selected === i}
@@ -83,7 +89,7 @@ export function InsertMenu({ view, disabled, notify }: {
               </span><kbd>{command.detail}</kbd>
             </div>
           </Fragment>)}
-          {!options.length && <p className="insert-menu-empty">没有匹配的插入项</p>}
+          {!options.length && <p className="insert-menu-empty">{t('slash.noItems')}</p>}
         </div>
       </Popover.Content>
     </Popover.Portal>

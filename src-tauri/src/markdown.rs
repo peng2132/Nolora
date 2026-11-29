@@ -170,7 +170,7 @@ pub fn relative_target(source: &str, target: &str) -> Result<String> {
     let target = target.split(['#', '?']).next().unwrap_or("");
     let decoded = percent_encoding::percent_decode_str(target)
         .decode_utf8()
-        .map_err(|_| Error::new("path", "链接路径无效"))?;
+        .map_err(|_| Error::new("path", "error.invalidLinkPath"))?;
     let mut path: Vec<&str> = parent_path(source)
         .split('/')
         .filter(|part| !part.is_empty())
@@ -180,7 +180,7 @@ pub fn relative_target(source: &str, target: &str) -> Result<String> {
             "." => (),
             ".." if path.pop().is_some() => (),
             _ if crate::files::eligible_name(part) => path.push(part),
-            _ => return Err(Error::new("path", "链接不在当前笔记库内")),
+            _ => return Err(Error::new("path", "error.linkOutsideLibrary")),
         }
     }
     Ok(path.join("/"))
@@ -219,14 +219,8 @@ pub fn link_path<'a>(
     };
     match matches.as_slice() {
         [path] => Ok((*path).to_owned()),
-        [] => Err(Error::new(
-            "missing",
-            format!("找不到「{}」", basename(raw)),
-        )),
-        _ => Err(Error::new(
-            "ambiguous",
-            format!("有多篇笔记名为「{}」", basename(raw)),
-        )),
+        [] => Err(Error::new("missing", "error.linkTargetMissing").with_param("name", basename(raw))),
+        _ => Err(Error::new("ambiguous", "error.ambiguousLink").with_param("name", basename(raw))),
     }
 }
 

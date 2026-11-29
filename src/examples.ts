@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import type { Catalog, NoteDocument, Vault, Workspace } from './types';
 import { baseFormat, emptyPreferences, noteFromText } from './types';
 
@@ -84,7 +85,7 @@ export function exampleWorkspace(): Workspace {
 
 export function exampleDocument(path: string): NoteDocument {
   const text = examples[path];
-  if (text === undefined) throw new Error('找不到这篇笔记');
+  if (text === undefined) throw new Error(t('error.noteMissing'));
   return {
     path, text, draftId: 'example:' + path, editSeq: 0, baseRevision: null,
     format: baseFormat, writable: false, recovered: false, problem: null,

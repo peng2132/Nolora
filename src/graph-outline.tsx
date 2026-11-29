@@ -1,3 +1,5 @@
+import { t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, type KeyboardEvent } from 'react';
 import { Check, ChevronRight, FileText, X } from 'lucide-react';
 import { TopicMarkerGlyph } from './graph-tools';
@@ -85,7 +87,7 @@ function OutlineRow({ row, focus, selected, actions, onFocused, move }: {
   return <li className={'canvas-outline-row' + (row.root ? ' is-root' : '') + (selected ? ' is-selected' : '')}
     data-outline-id={row.id} data-done={row.todo === 'done' || undefined} style={{ paddingInlineStart: 10 + row.depth * 18 }}>
     {row.children > 0
-      ? <button type="button" className="canvas-outline-toggle" aria-label={row.collapsed ? '展开子级' : '折叠子级'}
+      ? <button type="button" className="canvas-outline-toggle" aria-label={row.collapsed ? t('graph.expandChildTopicsLabel') : t('graph.collapseChildTopics')}
           aria-expanded={!row.collapsed} data-collapsed={row.collapsed || undefined}
           onMouseDown={event => event.preventDefault()} onClick={() => actions.toggle(row.id)}>
           <ChevronRight size={13} />
@@ -93,19 +95,19 @@ function OutlineRow({ row, focus, selected, actions, onFocused, move }: {
       : <span className="canvas-outline-bullet" aria-hidden="true" />}
     {row.todo && <button type="button" className="canvas-outline-todo"
       data-done={row.todo === 'done' || undefined}
-      aria-label={row.todo === 'done' ? '标记为未完成' : '标记为已完成'}
+      aria-label={row.todo === 'done' ? t('graph.markAsIncomplete') : t('graph.markAsComplete')}
       onMouseDown={event => event.preventDefault()}
       onClick={() => actions.patch(row.id, { todo: row.todo === 'done' ? 'open' : 'done' })}>
       {row.todo === 'done' && <Check size={10} strokeWidth={2.8} />}
     </button>}
     {row.marker && <TopicMarkerGlyph marker={row.marker} size={12} />}
-    <input ref={input} defaultValue={row.label} aria-label={'主题：' + (row.label || '新主题')} placeholder="新主题" maxLength={160}
+    <input ref={input} defaultValue={row.label} aria-label={t('graph.topic', { label: row.label || t('graph.newTopic') })} placeholder={t('graph.newTopic')} maxLength={160}
       onFocus={() => actions.select(row.id)} onBlur={commit} onKeyDown={keyDown}
       onCompositionStart={() => { composing.current = true; }} onCompositionEnd={() => { composing.current = false; }} />
     {(row.progress?.total || row.tags?.length || row.hasNote) && <span className="canvas-outline-meta">
       {row.progress && row.progress.total > 0 && <span className="canvas-outline-progress">{row.progress.done}/{row.progress.total}</span>}
       {row.tags?.slice(0, 2).map(tag => <span key={tag} className="canvas-outline-tag">#{tag}</span>)}
-      {row.hasNote && <FileText size={11} aria-label="包含备注" />}
+      {row.hasNote && <FileText size={11} aria-label={t('graph.hasNotes')} />}
     </span>}
   </li>;
 }
@@ -114,6 +116,7 @@ function OutlineRow({ row, focus, selected, actions, onFocused, move }: {
 export const MindOutline = memo(function MindOutline({ block, focus, selectedId, onFocused, actions, state = 'open' }: {
   block: GraphBlock; focus: string | null; selectedId?: string | null; onFocused(): void; actions: OutlineActions; state?: 'open' | 'closed';
 }) {
+  useLocale();
   const list = useMemo(() => rows(block), [block]);
   const panel = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -129,11 +132,11 @@ export const MindOutline = memo(function MindOutline({ block, focus, selectedId,
     element?.focus();
     element?.setSelectionRange(element.value.length, element.value.length);
   }
-  return <aside ref={panel} className="canvas-outline" data-state={state} inert={state === 'closed'} aria-label="大纲">
+  return <aside ref={panel} className="canvas-outline" data-state={state} inert={state === 'closed'} aria-label={t('editor.outline')}>
     <header>
-      <strong>大纲</strong>
-      <span className="canvas-outline-hint">Enter 同级 · Tab 缩进 · ⇧Tab 提升</span>
-      <IconButton label="关闭大纲" onClick={actions.close}><X size={15} /></IconButton>
+      <strong>{t('editor.outline')}</strong>
+      <span className="canvas-outline-hint">{t('graph.enterForSiblingTabIndentTabOutdent')}</span>
+      <IconButton label={t('editor.closeOutline')} onClick={actions.close}><X size={15} /></IconButton>
     </header>
     <ul>
       {list.map(row => <OutlineRow key={row.id} row={row} focus={focus === row.id} selected={selectedId === row.id}

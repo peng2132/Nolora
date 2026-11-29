@@ -4,6 +4,7 @@ use crate::{
     files::{self, Error, Result},
     history,
     library::{self, Catalog, DirectoryPage, Location, Preferences, Settings, Vault, VaultInfo},
+    locale::{self, Locale},
     markdown::{self, Link},
     relations::Relations,
     search::{self, Batch, Mode},
@@ -78,7 +79,7 @@ impl Host {
             .as_ref()
             .filter(|vault| vault.session == id && vault.running())
             .cloned()
-            .ok_or_else(|| Error::new("session", "工作区已切换"))
+            .ok_or_else(|| Error::new("session", "error.sessionChanged"))
     }
 
     fn activate(
@@ -91,7 +92,7 @@ impl Host {
         if expected.is_some_and(|location| location.identity != identity) {
             return Err(Error::new(
                 "authorization",
-                "笔记库位置已改变，请重新选择文件夹",
+                "error.libraryLocationChanged",
             ));
         }
         let settings_path = Settings::path(&self.data);
@@ -200,7 +201,7 @@ fn workspace(vault: &Vault) -> Workspace {
 async fn task<T: Send + 'static>(action: impl FnOnce() -> Result<T> + Send + 'static) -> Result<T> {
     tauri::async_runtime::spawn_blocking(action)
         .await
-        .map_err(|_| Error::new("task", "操作中断，请重试"))?
+        .map_err(|_| Error::new("task", "error.interrupted"))?
 }
 
 #[tauri::command]
@@ -231,7 +232,7 @@ async fn restore_workspace(app: AppHandle, state: State<'_, Arc<Host>>) -> Resul
             .map_err(|_| {
                 Error::new(
                     "authorization",
-                    "上次的笔记库暂时无法访问，请重新选择文件夹",
+                    "error.lastLibraryUnavailable",
                 )
             })
             .and_then(|result| result)
@@ -255,14 +256,14 @@ async fn open_vault(app: AppHandle, state: State<'_, Arc<Host>>) -> Result<Optio
         let Some(folder) = app
             .dialog()
             .file()
-            .set_title("打开笔记文件夹")
+            .set_title(dialog_text(&app, "native.openFolder"))
             .blocking_pick_folder()
         else {
             return Ok(None);
         };
         let path = folder
             .into_path()
-            .map_err(|_| Error::new("path", "请选择本地文件夹"))?;
+            .map_err(|_| Error::new("path", "error.chooseLocalFolder"))?;
         host.activate(&app, open_directory(path)?, None).map(Some)
     })
     .await
@@ -482,6 +483,37 @@ async fn create_folder(state: State<'_, Arc<Host>>, session_id: Uuid, path: Stri
 }
 
 #[tauri::command]
+async fn set_folder_order(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    order: Vec<String>,
+) -> Result<Vec<String>> {
+    let vault = state.vault(session_id)?;
+    task(move || {
+        let _documents = vault.documents.lock().unwrap();
+        vault.require_writer()?;
+        if order.len() < 2 {
+            return Err(Error::new("path", "error.folderOrderScope"));
+        }
+        let parent = files::parent_path(&order[0]).to_owned();
+        let mut unique = HashSet::new();
+        for path in &order {
+            files::validate_path(path)?;
+            if files::parent_path(path) != parent || !unique.insert(path) {
+                return Err(Error::new("path", "error.folderOrderScope"));
+            }
+        }
+        vault
+            .set_preferences(|preferences| {
+                preferences.folder_order.retain(|path| files::parent_path(path) != parent);
+                preferences.folder_order.extend(order);
+            })
+            .map(|preferences| preferences.folder_order)
+    })
+    .await
+}
+
+#[tauri::command]
 async fn change_folder(
     state: State<'_, Arc<Host>>,
     session_id: Uuid,
@@ -524,7 +556,7 @@ async fn rename_doc(
         docs.require_no_draft(&path)?;
         let mut document = documents::read_disk(&vault.root, &path, true)?;
         if document.base_revision.as_deref() != Some(revision.as_str()) {
-            return Err(Error::conflict("磁盘笔记已改变，请重新打开后重命名"));
+            return Err(Error::conflict("error.reopenToRename"));
         }
         documents::rename(&vault.root, &vault.root_path, &path, &to, &revision)?;
         vault.history.relocate(&path, &to);
@@ -571,7 +603,7 @@ async fn move_doc(
         docs.require_no_draft(&path)?;
         let mut document = documents::read_disk(&vault.root, &path, true)?;
         if document.base_revision.as_deref() != Some(revision.as_str()) {
-            return Err(Error::conflict("磁盘笔记已改变，请重新打开后移动"));
+            return Err(Error::conflict("error.reopenToMove"));
         }
         documents::relocate(&vault.root, &vault.root_path, &path, &to, &revision)?;
         vault.history.relocate(&path, &to);
@@ -680,7 +712,7 @@ async fn render_preview(
         vault.require_live()?;
         files::validate_note(&path)?;
         if text.len() as u64 > documents::DOCUMENT_LIMIT {
-            return Err(Error::new("size", "正文超过预览上限"));
+            return Err(Error::new("size", "error.previewTooLarge"));
         }
         Ok(Preview {
             path,
@@ -697,7 +729,7 @@ fn image_bytes(vault: &Vault, relative: &str) -> Result<(Vec<u8>, &'static str)>
     let parent = files::dir_at(&vault.root, files::parent_path(relative))?;
     let bytes = files::read_bytes(&parent, files::basename(relative), IMAGE_LIMIT)?;
     let mime =
-        markdown::image_format(&bytes).ok_or_else(|| Error::new("format", "图片格式不受支持"))?;
+        markdown::image_format(&bytes).ok_or_else(|| Error::new("format", "error.unsupportedImage"))?;
     Ok((bytes, mime))
 }
 
@@ -752,13 +784,13 @@ fn import_image_bytes(
     vault.require_writer()?;
     files::validate_note(note_path)?;
     if bytes.is_empty() {
-        return Err(Error::new("format", "图片内容为空"));
+        return Err(Error::new("format", "error.emptyImage"));
     }
     if bytes.len() as u64 > IMAGE_LIMIT {
-        return Err(Error::new("size", "图片超过 20 MB 上限"));
+        return Err(Error::new("size", "error.imageTooLarge"));
     }
     let mime = markdown::image_format(bytes)
-        .ok_or_else(|| Error::new("format", "仅支持 PNG / JPG / GIF / WEBP / AVIF 图片"))?;
+        .ok_or_else(|| Error::new("format", "error.imageFormats"))?;
     let ext = markdown::image_extension(mime);
     let digest = files::hash(bytes);
     let stem = sanitize_asset_stem(hint_name);
@@ -888,9 +920,9 @@ async fn pick_block_image(
         let Some(file) = app
             .dialog()
             .file()
-            .set_title("选择图片")
+            .set_title(dialog_text(&app, "native.chooseImage"))
             .set_directory(&vault.root_path)
-            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "avif"])
+            .add_filter(dialog_text(&app, "common.image"), &["png", "jpg", "jpeg", "gif", "webp", "avif"])
             .blocking_pick_file()
         else {
             return Ok(None);
@@ -898,14 +930,14 @@ async fn pick_block_image(
         vault.require_live()?;
         let selected = file
             .into_path()
-            .map_err(|_| Error::new("path", "无法读取所选图片路径"))?;
+            .map_err(|_| Error::new("path", "error.unreadableImagePath"))?;
         let selected = fs::canonicalize(selected)?;
         if let Ok(inside) = selected.strip_prefix(&vault.root_path) {
             let parts = inside
                 .components()
                 .map(|part| part.as_os_str().to_str())
                 .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| Error::new("path", "无法读取图片文件名"))?;
+                .ok_or_else(|| Error::new("path", "error.unreadableImageName"))?;
             let asset_path = parts.join("/");
             files::validate_path(&asset_path)?;
             image_bytes(&vault, &asset_path)?;
@@ -913,7 +945,7 @@ async fn pick_block_image(
         }
         let metadata = fs::metadata(&selected)?;
         if metadata.len() > IMAGE_LIMIT {
-            return Err(Error::new("size", "图片超过 20 MB 上限"));
+            return Err(Error::new("size", "error.imageTooLarge"));
         }
         let bytes = fs::read(&selected)?;
         let hint = selected.file_name().and_then(|n| n.to_str());
@@ -952,7 +984,7 @@ fn http_client(
         .read_timeout(Duration::from_secs(45))
         .redirect(redirects)
         .build()
-        .map_err(|err| Error::new("network", format!("初始化网络客户端失败：{err}")))?;
+        .map_err(|err| Error::new("network", "error.networkInit").with_param("detail", err.to_string()))?;
     Ok(slot.get_or_init(|| client))
 }
 
@@ -962,16 +994,16 @@ fn shared_http_client() -> Result<&'static reqwest::Client> {
 }
 
 /// A network failure in words the user can act on. The URL is left out: it may hold a key.
-fn describe_network(error: reqwest::Error) -> String {
+fn describe_network(error: reqwest::Error) -> Error {
     let error = error.without_url();
     let reason = if error.is_timeout() {
-        "连接超时"
+        "error.networkTimeout"
     } else if error.is_connect() {
-        "无法连接到服务器"
+        "error.networkConnect"
     } else if error.is_redirect() {
-        "服务器要求跳转到其他地址"
+        "error.networkRedirect"
     } else {
-        "请求未完成"
+        "error.networkIncomplete"
     };
     let mut detail = String::new();
     let mut source = std::error::Error::source(&error);
@@ -979,26 +1011,24 @@ fn describe_network(error: reqwest::Error) -> String {
         detail = cause.to_string();
         source = cause.source();
     }
-    if detail.is_empty() {
-        reason.to_owned()
-    } else {
-        format!("{reason}（{detail}）")
-    }
+    let reason = Error::new("network", reason);
+    if detail.is_empty() { reason }
+    else { Error::new("network", "error.networkDetail").with_cause(reason).with_param("diagnostic", detail) }
 }
 
 /// Reads a response body, refusing anything past `limit` instead of buffering it.
 async fn read_capped(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
     if response.content_length().is_some_and(|length| length > limit as u64) {
-        return Err(Error::new("size", "服务器返回的内容过大"));
+        return Err(Error::new("size", "error.responseTooLarge"));
     }
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
         .await
-        .map_err(|err| Error::new("network", format!("读取响应失败：{}", describe_network(err))))?
+        .map_err(|err| Error::new("network", "error.readResponse").with_cause(describe_network(err)))?
     {
         if body.len() + chunk.len() > limit {
-            return Err(Error::new("size", "服务器返回的内容过大"));
+            return Err(Error::new("size", "error.responseTooLarge"));
         }
         body.extend_from_slice(&chunk);
     }
@@ -1010,11 +1040,11 @@ fn header_text(request: &tauri::ipc::Request<'_>, name: &str) -> Result<String> 
         .headers()
         .get(name)
         .and_then(|value| value.to_str().ok())
-        .ok_or_else(|| Error::new("request", "请求缺少必要信息"))?;
+        .ok_or_else(|| Error::new("request", "error.requestMissingData"))?;
     percent_encoding::percent_decode_str(value)
         .decode_utf8()
         .map(|text| text.into_owned())
-        .map_err(|_| Error::new("request", "请求信息无法读取"))
+        .map_err(|_| Error::new("request", "error.requestUnreadable"))
 }
 
 /// Binary payload of a command invoked with a byte array instead of JSON arguments.
@@ -1023,10 +1053,10 @@ fn raw_body(request: &tauri::ipc::Request<'_>, limit: usize) -> Result<Vec<u8>> 
     let size = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.len(),
         tauri::ipc::InvokeBody::Json(serde_json::Value::Array(items)) => items.len(),
-        _ => return Err(Error::new("format", "数据编码无效")),
+        _ => return Err(Error::new("format", "error.invalidDataEncoding")),
     };
     if size > limit {
-        return Err(Error::new("size", "文件超过大小限制"));
+        return Err(Error::new("size", "error.fileTooLarge"));
     }
     match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.clone()),
@@ -1035,21 +1065,21 @@ fn raw_body(request: &tauri::ipc::Request<'_>, limit: usize) -> Result<Vec<u8>> 
             .iter()
             .map(|item| item.as_u64().and_then(|byte| u8::try_from(byte).ok()))
             .collect::<Option<Vec<u8>>>()
-            .ok_or_else(|| Error::new("format", "数据编码无效")),
-        _ => Err(Error::new("format", "数据编码无效")),
+            .ok_or_else(|| Error::new("format", "error.invalidDataEncoding")),
+        _ => Err(Error::new("format", "error.invalidDataEncoding")),
     }
 }
 
 fn decode_base64_payload(encoded: &str, max_bytes: usize) -> Result<Vec<u8>> {
     let estimated = encoded.len().saturating_mul(3) / 4;
     if estimated > max_bytes + 64 {
-        return Err(Error::new("size", "上传数据超过大小限制"));
+        return Err(Error::new("size", "error.uploadTooLarge"));
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(encoded.as_bytes())
-        .map_err(|_| Error::new("format", "上传数据编码无效"))?;
+        .map_err(|_| Error::new("format", "error.invalidUploadEncoding"))?;
     if bytes.len() > max_bytes {
-        return Err(Error::new("size", "上传数据超过大小限制"));
+        return Err(Error::new("size", "error.uploadTooLarge"));
     }
     Ok(bytes)
 }
@@ -1084,14 +1114,14 @@ async fn http_upload(
     headers: Vec<(String, String)>,
     body_base64: String,
 ) -> Result<HttpUploadResponse> {
-    let parsed = url::Url::parse(&url).map_err(|_| Error::new("url", "上传地址格式无效"))?;
+    let parsed = url::Url::parse(&url).map_err(|_| Error::new("url", "error.invalidUploadUrl"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(Error::new("url", "仅支持 HTTP / HTTPS 上传地址"));
+        return Err(Error::new("url", "error.uploadUrlScheme"));
     }
     let http_method = match method.trim().to_ascii_uppercase().as_str() {
         "POST" => reqwest::Method::POST,
         "PUT" => reqwest::Method::PUT,
-        _ => return Err(Error::new("method", "仅支持 POST 或 PUT 请求")),
+        _ => return Err(Error::new("method", "error.uploadMethod")),
     };
     let body = decode_base64_payload(&body_base64, 28 * 1024 * 1024)?;
     let client = shared_http_client()?;
@@ -1103,15 +1133,15 @@ async fn http_upload(
         .body(body);
     for (key, value) in headers {
         let name = reqwest::header::HeaderName::from_bytes(key.trim().as_bytes())
-            .map_err(|_| Error::new("header", format!("无效请求头名称：{key}")))?;
+            .map_err(|_| Error::new("header", "error.headerName").with_param("name", key.as_str()))?;
         let val = reqwest::header::HeaderValue::from_str(&value)
-            .map_err(|_| Error::new("header", format!("无效请求头值：{key}")))?;
+            .map_err(|_| Error::new("header", "error.headerValue").with_param("name", key.as_str()))?;
         req = req.header(name, val);
     }
     let resp = req
         .send()
         .await
-        .map_err(|err| Error::new("network", format!("图床请求失败：{}", describe_network(err))))?;
+        .map_err(|err| Error::new("network", "error.imageHostingRequest").with_cause(describe_network(err)))?;
     let status = resp.status().as_u16();
     let text = String::from_utf8_lossy(&read_capped(resp, RESPONSE_LIMIT).await?).into_owned();
     Ok(HttpUploadResponse { status, body: text })
@@ -1122,9 +1152,9 @@ const RESPONSE_LIMIT: usize = 1024 * 1024;
 /// Downloads a remote image for export. Only image content is handed back to the window.
 #[tauri::command]
 async fn fetch_remote_image(url: String) -> Result<tauri::ipc::Response> {
-    let parsed = url::Url::parse(&url).map_err(|_| Error::new("url", "图片地址格式无效"))?;
+    let parsed = url::Url::parse(&url).map_err(|_| Error::new("url", "error.invalidImageUrl"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(Error::new("url", "仅支持 http(s) 图片地址"));
+        return Err(Error::new("url", "error.imageUrlScheme"));
     }
     let client = http_client(&FETCH_CLIENT, reqwest::redirect::Policy::limited(5))?;
     let response = client
@@ -1132,12 +1162,10 @@ async fn fetch_remote_image(url: String) -> Result<tauri::ipc::Response> {
         .timeout(Duration::from_secs(60))
         .send()
         .await
-        .map_err(|err| Error::new("network", format!("图片下载失败：{}", describe_network(err))))?;
+        .map_err(|err| Error::new("network", "error.imageDownload").with_cause(describe_network(err)))?;
     if !response.status().is_success() {
-        return Err(Error::new(
-            "network",
-            format!("图片下载失败（HTTP {}）", response.status().as_u16()),
-        ));
+        return Err(Error::new("network", "error.imageDownloadStatus")
+            .with_param("status", response.status().as_u16()));
     }
     let declared_image = response
         .headers()
@@ -1146,7 +1174,7 @@ async fn fetch_remote_image(url: String) -> Result<tauri::ipc::Response> {
         .is_some_and(|kind| kind.trim_start().to_ascii_lowercase().starts_with("image/"));
     let bytes = read_capped(response, IMAGE_LIMIT as usize).await?;
     if !declared_image && markdown::image_format(&bytes).is_none() {
-        return Err(Error::new("format", "该地址返回的不是图片"));
+        return Err(Error::new("format", "error.responseNotImage"));
     }
     Ok(tauri::ipc::Response::new(bytes))
 }
@@ -1158,13 +1186,13 @@ async fn picgo_upload_temp(
     bytes_base64: String,
 ) -> Result<HttpUploadResponse> {
     let parsed =
-        url::Url::parse(&endpoint).map_err(|_| Error::new("url", "PicGo Server 地址格式无效"))?;
+        url::Url::parse(&endpoint).map_err(|_| Error::new("url", "error.invalidPicgoUrl"))?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
-        return Err(Error::new("url", "PicGo Server 地址必须以 http:// 或 https:// 开头"));
+        return Err(Error::new("url", "error.picgoUrlScheme"));
     }
     let bytes = decode_base64_payload(&bytes_base64, IMAGE_LIMIT as usize)?;
     if bytes.is_empty() {
-        return Err(Error::new("size", "图片内容为空"));
+        return Err(Error::new("size", "error.emptyImage"));
     }
     let temp_dir = tempfile::tempdir()?;
     let file_path = temp_dir.path().join(sanitize_upload_filename(&filename));
@@ -1181,10 +1209,7 @@ async fn picgo_upload_temp(
         .send()
         .await
         .map_err(|err| {
-            Error::new(
-                "network",
-                format!("连接 PicGo Server 失败：{}", describe_network(err)),
-            )
+            Error::new("network", "error.picgoConnect").with_cause(describe_network(err))
         })?;
     let status = resp.status().as_u16();
     let text = String::from_utf8_lossy(&read_capped(resp, RESPONSE_LIMIT).await?).into_owned();
@@ -1202,9 +1227,9 @@ async fn pick_local_image(
         let Some(file) = app
             .dialog()
             .file()
-            .set_title("选择图片")
+            .set_title(dialog_text(&app, "native.chooseImage"))
             .set_directory(&vault.root_path)
-            .add_filter("图片", &["png", "jpg", "jpeg", "gif", "webp", "avif"])
+            .add_filter(dialog_text(&app, "common.image"), &["png", "jpg", "jpeg", "gif", "webp", "avif"])
             .blocking_pick_file()
         else {
             return Ok(None);
@@ -1212,15 +1237,15 @@ async fn pick_local_image(
         vault.require_live()?;
         let selected = file
             .into_path()
-            .map_err(|_| Error::new("path", "无法读取所选图片路径"))?;
+            .map_err(|_| Error::new("path", "error.unreadableImagePath"))?;
         let selected = fs::canonicalize(selected)?;
         let metadata = fs::metadata(&selected)?;
         if metadata.len() > IMAGE_LIMIT {
-            return Err(Error::new("size", "图片超过 20 MB 上限"));
+            return Err(Error::new("size", "error.imageTooLarge"));
         }
         let bytes = fs::read(&selected)?;
         let mime = markdown::image_format(&bytes)
-            .ok_or_else(|| Error::new("format", "仅支持 PNG / JPG / GIF / WEBP / AVIF 图片"))?;
+            .ok_or_else(|| Error::new("format", "error.imageFormats"))?;
         let name = selected
             .file_name()
             .and_then(|n| n.to_str())
@@ -1241,7 +1266,7 @@ async fn save_image_asset(
     request: tauri::ipc::Request<'_>,
 ) -> Result<String> {
     let session = Uuid::parse_str(&header_text(&request, "x-session-id")?)
-        .map_err(|_| Error::new("session", "工作区已切换"))?;
+        .map_err(|_| Error::new("session", "error.sessionChanged"))?;
     let path = header_text(&request, "x-note-path")?;
     let name = header_text(&request, "x-file-name").ok();
     let bytes = raw_body(&request, IMAGE_LIMIT as usize)?;
@@ -1307,7 +1332,7 @@ fn import_file_bytes(
     vault.require_writer()?;
     files::validate_note(note_path)?;
     if bytes.is_empty() {
-        return Err(Error::new("format", "文件内容为空"));
+        return Err(Error::new("format", "error.emptyFile"));
     }
     let digest = files::hash(bytes);
     let (stem, extension) = attachment_name(hint_name);
@@ -1363,7 +1388,7 @@ fn import_file_bytes(
         }
         return Ok(relative_asset_link(note_path, &format!("assets/{filename}")));
     }
-    Err(Error::new("exists", "附件的文件名已被占用，请改名后再添加"))
+    Err(Error::new("exists", "error.attachmentExists"))
 }
 
 /// Stores any file beside the images. Same transport as `save_image_asset`.
@@ -1373,12 +1398,12 @@ async fn save_file_asset(
     request: tauri::ipc::Request<'_>,
 ) -> Result<String> {
     let session = Uuid::parse_str(&header_text(&request, "x-session-id")?)
-        .map_err(|_| Error::new("session", "工作区已切换"))?;
+        .map_err(|_| Error::new("session", "error.sessionChanged"))?;
     let path = header_text(&request, "x-note-path")?;
     let name = header_text(&request, "x-file-name").ok();
     let bytes = match raw_body(&request, FILE_LIMIT) {
         Err(error) if error.code == "size" => {
-            return Err(Error::new("size", "附件超过 100 MB 上限"))
+            return Err(Error::new("size", "error.attachmentTooLarge"))
         }
         other => other?,
     };
@@ -1432,7 +1457,7 @@ async fn open_asset(
         files::validate_note(&path)?;
         let relative = markdown::relative_target(&path, &target)?;
         if files::markdown_name(&relative) {
-            return Err(Error::new("path", "这是一篇笔记，请在 Nolora 中打开"));
+            return Err(Error::new("path", "error.openNoteInNolora"));
         }
         let parent = files::dir_at(&vault.root, files::parent_path(&relative))?;
         let meta = files::normal_metadata(&parent, files::basename(&relative))?;
@@ -1443,11 +1468,11 @@ async fn open_asset(
             return app
                 .opener()
                 .reveal_item_in_dir(absolute)
-                .map_err(|_| Error::new("reveal", "无法在文件管理器中显示"));
+                .map_err(|_| Error::new("reveal", "error.revealFailed"));
         }
         app.opener()
             .open_path(absolute.to_string_lossy(), None::<&str>)
-            .map_err(|_| Error::new("open", "没有可以打开这个文件的应用"))
+            .map_err(|_| Error::new("open", "error.noFileApp"))
     })
     .await
 }
@@ -1460,13 +1485,13 @@ fn secret_entry(app: &AppHandle, key: &str) -> Result<keyring::Entry> {
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
     if !valid {
-        return Err(Error::new("key", "密钥名称无效"));
+        return Err(Error::new("key", "error.invalidSecretName"));
     }
     keyring::Entry::new(&app.config().identifier, key).map_err(keychain_error)
 }
 
 fn keychain_error(_: keyring::Error) -> Error {
-    Error::new("keychain", "系统钥匙串不可用")
+    Error::new("keychain", "error.keychainUnavailable")
 }
 
 #[tauri::command]
@@ -1516,16 +1541,16 @@ async fn backup_vault(
         let Some(target) = app
             .dialog()
             .file()
-            .set_title("备份笔记库为 ZIP")
+            .set_title(dialog_text(&app, "native.backupZip"))
             .set_file_name(default_name)
-            .add_filter("ZIP 压缩包", &["zip"])
+            .add_filter(dialog_text(&app, "native.zipFilter"), &["zip"])
             .blocking_save_file()
         else {
             return Ok(None);
         };
         let dest = target
             .into_path()
-            .map_err(|_| Error::new("path", "请选择本地保存位置"))?;
+            .map_err(|_| Error::new("path", "error.chooseLocalDestination"))?;
         backup::write_zip_backup(&vault, &dest).map(Some)
     })
     .await
@@ -1544,14 +1569,14 @@ async fn pick_backup_dir(app: AppHandle) -> Result<Option<String>> {
         let Some(folder) = app
             .dialog()
             .file()
-            .set_title("选择自动备份的文件夹")
+            .set_title(dialog_text(&app, "native.chooseBackupFolder"))
             .blocking_pick_folder()
         else {
             return Ok(None);
         };
         let path = folder
             .into_path()
-            .map_err(|_| Error::new("path", "请选择本地文件夹"))?;
+            .map_err(|_| Error::new("path", "error.chooseLocalFolder"))?;
         Ok(Some(path.to_string_lossy().into_owned()))
     })
     .await
@@ -1579,15 +1604,15 @@ async fn restore_backup(app: AppHandle, state: State<'_, Arc<Host>>) -> Result<O
         let Some(file) = app
             .dialog()
             .file()
-            .set_title("选择要恢复的备份")
-            .add_filter("ZIP 压缩包", &["zip"])
+            .set_title(dialog_text(&app, "native.chooseBackup"))
+            .add_filter(dialog_text(&app, "native.zipFilter"), &["zip"])
             .blocking_pick_file()
         else {
             return Ok(None);
         };
         let archive = file
             .into_path()
-            .map_err(|_| Error::new("path", "请选择本地的备份文件"))?;
+            .map_err(|_| Error::new("path", "error.chooseLocalBackup"))?;
         let restored = backup::restore_zip(&archive)?;
         host.restored
             .lock()
@@ -1609,7 +1634,7 @@ async fn open_restored(
     task(move || {
         let path = PathBuf::from(path);
         if !host.restored.lock().unwrap().contains(&path) {
-            return Err(Error::new("path", "只能直接打开刚恢复的文件夹"));
+            return Err(Error::new("path", "error.restoredFolderOnly"));
         }
         host.activate(&app, open_directory(path)?, None)
     })
@@ -1638,7 +1663,7 @@ async fn pick_export_target(
         let Some(target) = app
             .dialog()
             .file()
-            .set_title("导出")
+            .set_title(dialog_text(&app, "common.export"))
             .set_file_name(default_name)
             .add_filter(&filter_name, &[extension.as_str()])
             .blocking_save_file()
@@ -1647,7 +1672,7 @@ async fn pick_export_target(
         };
         let dest = target
             .into_path()
-            .map_err(|_| Error::new("path", "请选择本地保存位置"))?;
+            .map_err(|_| Error::new("path", "error.chooseLocalDestination"))?;
         let token = Uuid::new_v4();
         let mut exports = host.exports.lock().unwrap();
         if exports.len() >= 64 {
@@ -1666,7 +1691,7 @@ fn export_path(host: &Host, token: &str) -> Result<PathBuf> {
     Uuid::parse_str(token)
         .ok()
         .and_then(|token| host.exports.lock().unwrap().get(&token).cloned())
-        .ok_or_else(|| Error::new("path", "导出位置已失效，请重新导出"))
+        .ok_or_else(|| Error::new("path", "error.exportTargetExpired"))
 }
 
 /// Writes an export to the destination picked earlier. The window cannot name a path itself.
@@ -1678,14 +1703,14 @@ async fn write_export_file(
     let dest = export_path(state.inner(), &header_text(&request, "x-export-token")?)?;
     let bytes = match raw_body(&request, EXPORT_LIMIT) {
         Err(error) if error.code == "size" => {
-            return Err(Error::new("size", "导出的文件超过 512 MB，请拆分后再导出"))
+            return Err(Error::new("size", "error.exportTooLarge"))
         }
         other => other?,
     };
     task(move || {
         let parent = dest
             .parent()
-            .ok_or_else(|| Error::new("path", "保存路径无效"))?;
+            .ok_or_else(|| Error::new("path", "error.invalidSavePath"))?;
         fs::create_dir_all(parent)?;
         let mut temp = tempfile::NamedTempFile::new_in(parent)?;
         temp.write_all(&bytes)?;
@@ -1711,7 +1736,7 @@ async fn reveal_export(app: AppHandle, state: State<'_, Arc<Host>>, token: Strin
         fs::metadata(&dest)?;
         app.opener()
             .reveal_item_in_dir(dest)
-            .map_err(|_| Error::new("reveal", "无法在文件管理器中显示"))
+            .map_err(|_| Error::new("reveal", "error.revealFailed"))
     })
     .await
 }
@@ -1775,11 +1800,11 @@ async fn resolve_link(
 #[tauri::command]
 fn open_external(app: AppHandle, url: String) -> Result<()> {
     if !markdown::external_url(&url) {
-        return Err(Error::new("link", "此链接无法在浏览器打开"));
+        return Err(Error::new("link", "error.browserLinkUnsupported"));
     }
     app.opener()
         .open_url(url, None::<&str>)
-        .map_err(|_| Error::new("link", "无法打开浏览器"))
+        .map_err(|_| Error::new("link", "error.browserUnavailable"))
 }
 
 #[tauri::command]
@@ -1796,7 +1821,7 @@ async fn reveal_doc(
         let absolute = files::checked_absolute(&vault.root_path, &path)?;
         app.opener()
             .reveal_item_in_dir(absolute)
-            .map_err(|_| Error::new("reveal", "无法在文件管理器中显示"))
+            .map_err(|_| Error::new("reveal", "error.revealFailed"))
     })
     .await
 }
@@ -1813,7 +1838,7 @@ async fn reveal_folder(
         let absolute = files::checked_directory(&vault.root, &vault.root_path, &path)?;
         app.opener()
             .reveal_item_in_dir(absolute)
-            .map_err(|_| Error::new("reveal", "无法在文件管理器中显示"))
+            .map_err(|_| Error::new("reveal", "error.revealFailed"))
     })
     .await
 }
@@ -1825,7 +1850,7 @@ fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Resu
         Some("dark") => Some(tauri::Theme::Dark),
         _ => None,
     };
-    window.set_theme(parsed).map_err(|error| Error::new("window", error.to_string()))
+    window.set_theme(parsed).map_err(|error| Error::new("window", "error.windowTheme").with_param("detail", error.to_string()))
 }
 
 #[tauri::command]
@@ -1858,7 +1883,7 @@ fn drag_titlebar(window: tauri::WebviewWindow) -> Result<()> {
     });
     #[cfg(not(target_os = "macos"))]
     let result = window.start_dragging();
-    result.map_err(|error| Error::new("window", error.to_string()))
+    result.map_err(|error| Error::new("window", "error.windowDrag").with_param("detail", error.to_string()))
 }
 
 const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
@@ -1895,14 +1920,15 @@ fn request_close(app: &AppHandle) {
         std::thread::sleep(Duration::from_secs(4));
         if host.close_guard.is_silent(host.closing.load(Ordering::Acquire)) {
             use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind};
+            let locale = *app.state::<Mutex<Locale>>().lock().unwrap();
             let quit = app
                 .dialog()
-                .message("界面没有响应，最近的编辑可能还没有保存。仍要退出吗？")
-                .title("退出 Nolora")
+                .message(locale.text("native.unresponsive"))
+                .title(locale.text("native.quit"))
                 .kind(MessageDialogKind::Warning)
                 .buttons(MessageDialogButtons::OkCancelCustom(
-                    "仍要退出".to_owned(),
-                    "继续等待".to_owned(),
+                    locale.text("native.quitAnyway").to_owned(),
+                    locale.text("native.keepWaiting").to_owned(),
                 ))
                 .blocking_show();
             if quit {
@@ -1914,108 +1940,142 @@ fn request_close(app: &AppHandle) {
     });
 }
 
-fn app_menu(app: &AppHandle) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
-    use tauri::menu::Menu;
+fn dialog_text(app: &AppHandle, key: &str) -> &'static str {
+    app.state::<Mutex<Locale>>().lock().unwrap().text(key)
+}
+
+#[tauri::command]
+fn app_locale(state: State<'_, Mutex<Locale>>) -> &'static str {
+    state.lock().unwrap().id()
+}
+
+#[tauri::command]
+fn set_locale(app: AppHandle, host: State<'_, Arc<Host>>, locale: Locale) -> Result<()> {
+    let state = app.state::<Mutex<Locale>>();
+    let changed = *state.lock().unwrap() != locale;
+    let menu_error = |error: tauri::Error| Error::new("window", "error.menuUpdate").with_param("detail", error.to_string());
+    let menu = changed.then(|| app_menu(&app, locale)).transpose().map_err(menu_error)?;
+    // A WebView preference update can still be pending when the user quits.
+    files::atomic_json(&host.data.join(locale::PREFERENCE_FILE), &locale)?;
+    if let Some(menu) = menu {
+        app.set_menu(menu).map_err(menu_error)?;
+        *state.lock().unwrap() = locale;
+    }
+    Ok(())
+}
+
+fn app_menu(app: &AppHandle, locale: Locale) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
+    use tauri::menu::{AboutMetadata, Menu, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
+
+    let package = app.package_info();
+    let bundle = &app.config().bundle;
+    let about = AboutMetadata {
+        name: Some(package.name.clone()),
+        version: Some(package.version.to_string()),
+        copyright: bundle.copyright.clone(),
+        authors: bundle.publisher.clone().map(|publisher| vec![publisher]),
+        ..Default::default()
+    };
 
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     // Route Quit through the app so the WebView can save before exit.
     let quit = tauri::menu::MenuItem::with_id(
         app,
         "nolora-quit",
-        "退出 Nolora",
+        locale.text("native.quit"),
         true,
         Some("CmdOrCtrl+Q"),
     )?;
 
+    // The window handles MENU_ACTIONS accelerators so nested editors see those keys first.
     #[cfg(target_os = "macos")]
-    {
-        use tauri::menu::{AboutMetadata, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
-
-        let package = app.package_info();
-        let bundle = &app.config().bundle;
-        let about = AboutMetadata {
-            name: Some(package.name.clone()),
-            version: Some(package.version.to_string()),
-            copyright: bundle.copyright.clone(),
-            authors: bundle.publisher.clone().map(|publisher| vec![publisher]),
-            ..Default::default()
-        };
-        // The items with ids from MENU_ACTIONS carry no accelerators: the window handles those
-        // keys itself, and a menu shortcut would take them before a nested editor sees them.
-        let application = SubmenuBuilder::new(app, &package.name)
-            .about_with_text(format!("关于 {}", package.name), Some(about))
-            .separator()
-            .text("settings", "设置…")
-            .separator()
-            .services_with_text("服务")
-            .separator()
-            .hide_with_text(format!("隐藏 {}", package.name))
-            .hide_others_with_text("隐藏其他")
-            .separator()
-            .item(&quit)
-            .build()?;
-        let file = SubmenuBuilder::new(app, "文件")
-            .text("new-note", "新建笔记")
-            .text("daily-note", "今日笔记")
-            .text("open-vault", "打开笔记库…")
-            .separator()
-            .text("save", "保存")
-            .separator()
-            .text("export-pdf", "导出为 PDF…")
-            .text("export-html", "导出为 HTML…")
-            .text("history", "历史版本…")
-            .separator()
-            // No accelerators: ⌘W closes a tab in the webview, and a menu key would take it first.
-            .text("close-tab", "关闭标签页")
-            .text("reopen-tab", "重新打开关闭的标签页")
-            .text("close-window", "关闭窗口")
-            .build()?;
-        let edit = SubmenuBuilder::new(app, "编辑")
-            .undo_with_text("撤销")
-            .redo_with_text("重做")
-            .separator()
-            .cut_with_text("剪切")
-            .copy_with_text("拷贝")
-            .paste_with_text("粘贴")
-            .select_all_with_text("全选")
-            .separator()
-            .text("find", "在笔记中查找")
-            .text("search", "搜索笔记")
-            .build()?;
-        let view = SubmenuBuilder::new(app, "显示")
-            .text("toggle-sidebar", "切换侧栏")
-            .text("toggle-source", "切换 Markdown 源码")
-            .text("read-mode", "阅读模式")
-            .text("outline", "大纲")
-            .text("focus-mode", "专注模式")
-            .separator()
-            .fullscreen_with_text("切换全屏幕")
-            .build()?;
-        let go = SubmenuBuilder::new(app, "前往")
-            .text("back", "后退")
-            .text("forward", "前进")
-            .build()?;
-        let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, "窗口")
-            .minimize_with_text("最小化")
-            .maximize_with_text("缩放")
-            .separator()
-            .text("close-window", "关闭窗口")
-            .build()?;
-        let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, "帮助").build()?;
-        Menu::with_items(app, &[&application, &file, &edit, &view, &go, &window, &help])
-    }
-
+    let application = SubmenuBuilder::new(app, &package.name)
+        .about_with_text(locale.text("native.about"), Some(about))
+        .separator()
+        .text("settings", locale.text("native.settings"))
+        .separator()
+        .services_with_text(locale.text("native.services"))
+        .separator()
+        .hide_with_text(locale.text("native.hide"))
+        .hide_others_with_text(locale.text("native.hideOthers"))
+        .separator()
+        .item(&quit)
+        .build()?;
+    #[cfg(target_os = "macos")]
+    let file = SubmenuBuilder::new(app, locale.text("native.file"))
+        .text("new-note", locale.text("note.new"))
+        .text("daily-note", locale.text("note.today"))
+        .text("open-vault", locale.text("native.openLibrary"))
+        .separator()
+        .text("save", locale.text("common.save"))
+        .separator()
+        .text("export-pdf", locale.text("native.exportPdf"))
+        .text("export-html", locale.text("native.exportHtml"))
+        .text("history", locale.text("native.history"))
+        .separator()
+        .text("close-tab", locale.text("tab.close"))
+        .text("reopen-tab", locale.text("tab.reopen"))
+        .text("close-window", locale.text("native.closeWindow"))
+        .build()?;
+    #[cfg(target_os = "windows")]
+    let file = SubmenuBuilder::new(app, locale.text("native.file"))
+        .close_window_with_text(locale.text("native.closeWindow"))
+        .item(&quit)
+        .build()?;
+    let edit = SubmenuBuilder::new(app, locale.text("native.edit"))
+        .undo_with_text(locale.text("common.undo"))
+        .redo_with_text(locale.text("common.redo"))
+        .separator()
+        .cut_with_text(locale.text("common.cut"))
+        .copy_with_text(locale.text("common.copy"))
+        .paste_with_text(locale.text("common.paste"))
+        .select_all_with_text(locale.text("common.selectAll"));
+    #[cfg(target_os = "macos")]
+    let edit = edit
+        .separator()
+        .text("find", locale.text("editor.findInNote"))
+        .text("search", locale.text("search.notes"));
+    let edit = edit.build()?;
+    #[cfg(target_os = "macos")]
+    let view = SubmenuBuilder::new(app, locale.text("native.view"))
+        .text("toggle-sidebar", locale.text("native.toggleSidebar"))
+        .text("toggle-source", locale.text("native.toggleSource"))
+        .text("read-mode", locale.text("editor.readMode"))
+        .text("outline", locale.text("editor.outline"))
+        .text("focus-mode", locale.text("editor.focusMode"))
+        .separator()
+        .fullscreen_with_text(locale.text("native.fullscreen"))
+        .build()?;
+    #[cfg(target_os = "macos")]
+    let go = SubmenuBuilder::new(app, locale.text("native.go"))
+        .text("back", locale.text("nav.back"))
+        .text("forward", locale.text("nav.forward"))
+        .build()?;
+    let window = SubmenuBuilder::with_id(app, WINDOW_SUBMENU_ID, locale.text("native.window"))
+        .minimize_with_text(locale.text("native.minimize"))
+        .maximize_with_text(locale.text("native.maximize"));
+    #[cfg(target_os = "macos")]
+    let window = window.separator().text("close-window", locale.text("native.closeWindow"));
     #[cfg(not(target_os = "macos"))]
-    {
-        let menu = Menu::default(app)?;
-        #[cfg(target_os = "windows")]
-        if let Some(group) = menu.items()?.first().and_then(|item| item.as_submenu()) {
-            let items = group.items()?;
-            group.remove_at(items.len() - 1)?;
-            group.append(&quit)?;
-        }
-        Ok(menu)
-    }
+    let window = window.close_window_with_text(locale.text("native.closeWindow"));
+    let window = window.build()?;
+    let help = SubmenuBuilder::with_id(app, HELP_SUBMENU_ID, locale.text("native.help"));
+    #[cfg(not(target_os = "macos"))]
+    let help = help.about_with_text(locale.text("native.about"), Some(about));
+    let help = help.build()?;
+    Menu::with_items(app, &[
+        #[cfg(target_os = "macos")]
+        &application,
+        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        &file,
+        &edit,
+        #[cfg(target_os = "macos")]
+        &view,
+        #[cfg(target_os = "macos")]
+        &go,
+        &window,
+        &help,
+    ])
 }
 
 /// Menu items that only tell the window what was chosen, as a `menu-action` event.
@@ -2043,7 +2103,14 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .menu(app_menu)
+        .menu(|app| {
+            let data = app.path().app_data_dir()?;
+            let initial = files::read_json(&data.join(locale::PREFERENCE_FILE))
+                .unwrap_or(None)
+                .unwrap_or_else(locale::system_locale);
+            app.manage(Mutex::new(initial));
+            app_menu(app, initial)
+        })
         .on_menu_event(|app, event| match event.id().as_ref() {
             "nolora-quit" => {
                 if app.state::<Arc<Host>>().active.lock().unwrap().is_some() {
@@ -2063,6 +2130,13 @@ pub fn run() {
             _ => (),
         })
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            if let Some(window) = app.get_webview_window("main") {
+                extern "C" {
+                    fn nolora_install_native_input(webview: *mut std::ffi::c_void);
+                }
+                let _ = window.with_webview(|webview| unsafe { nolora_install_native_input(webview.inner()) });
+            }
             let data = app.path().app_data_dir()?;
             let cache = app.path().app_cache_dir()?;
             app.manage(Arc::new(Host {
@@ -2087,6 +2161,8 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            app_locale,
+            set_locale,
             restore_workspace,
             open_vault,
             close_vault,
@@ -2105,6 +2181,7 @@ pub fn run() {
             resolve_draft,
             create_folder,
             change_folder,
+            set_folder_order,
             rename_doc,
             move_doc,
             trash_doc,

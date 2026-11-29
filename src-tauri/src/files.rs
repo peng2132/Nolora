@@ -17,30 +17,44 @@ pub type Result<T> = std::result::Result<T, Error>;
 #[serde(rename_all = "camelCase")]
 pub struct Error {
     pub code: &'static str,
-    pub message: String,
+    pub message_key: &'static str,
+    #[serde(skip_serializing_if = "serde_json::Map::is_empty")]
+    pub params: serde_json::Map<String, serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cause: Option<Box<Error>>,
 }
 
 impl Error {
-    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(code: &'static str, message_key: &'static str) -> Self {
         Self {
             code,
-            message: message.into(),
+            message_key,
+            params: serde_json::Map::new(),
+            cause: None,
         }
     }
-    pub fn conflict(message: impl Into<String>) -> Self {
-        Self::new("conflict", message)
+    pub fn conflict(message_key: &'static str) -> Self {
+        Self::new("conflict", message_key)
+    }
+    pub fn with_param(mut self, name: &str, value: impl Into<serde_json::Value>) -> Self {
+        self.params.insert(name.to_owned(), value.into());
+        self
+    }
+    pub fn with_cause(mut self, cause: Self) -> Self {
+        self.cause = Some(Box::new(cause));
+        self
     }
 }
 
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         let (code, message) = match e.kind() {
-            ErrorKind::NotFound => ("missing", "文件或文件夹已移动"),
-            ErrorKind::PermissionDenied => ("permission", "没有访问权限"),
-            ErrorKind::AlreadyExists => ("exists", "同名项目已存在"),
-            _ => ("io", "磁盘操作未完成"),
+            ErrorKind::NotFound => ("missing", "error.missingOnDisk"),
+            ErrorKind::PermissionDenied => ("permission", "error.permissionDenied"),
+            ErrorKind::AlreadyExists => ("exists", "error.alreadyExists"),
+            _ => ("io", "error.diskOperation"),
         };
-        Self::new(code, format!("{message}（{e}）"))
+        Self::new(code, message).with_param("detail", e.to_string())
     }
 }
 
@@ -61,7 +75,7 @@ pub fn validate_path(path: &str) -> Result<()> {
     if path.split('/').all(eligible_name) {
         Ok(())
     } else {
-        Err(Error::new("path", "请选择笔记库内的普通文件"))
+        Err(Error::new("path", "error.fileOutsideLibrary"))
     }
 }
 
@@ -70,7 +84,7 @@ pub fn validate_note(path: &str) -> Result<()> {
     if markdown_name(path) {
         Ok(())
     } else {
-        Err(Error::new("path", "请选择 Markdown 文件"))
+        Err(Error::new("path", "error.chooseMarkdown"))
     }
 }
 
@@ -155,7 +169,7 @@ pub fn read_bytes(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>> {
         .take(limit + 1)
         .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(Error::new("size", "文件超过打开上限"));
+        return Err(Error::new("size", "error.fileTooLargeToOpen"));
     }
     Ok(bytes)
 }
@@ -472,7 +486,7 @@ pub fn relocate(
 pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
     let parent = path
         .parent()
-        .ok_or_else(|| Error::new("path", "应用数据路径无效"))?;
+        .ok_or_else(|| Error::new("path", "error.invalidAppDataPath"))?;
     fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(&mut temp, value).map_err(io::Error::other)?;
@@ -486,7 +500,7 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
     match fs::File::open(path) {
         Ok(file) => serde_json::from_reader(std::io::BufReader::new(file))
             .map(Some)
-            .map_err(|_| Error::new("record", "恢复记录无法读取，原件已保留")),
+            .map_err(|_| Error::new("record", "error.recoveryRecordUnreadable")),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -565,7 +579,7 @@ pub fn checked_absolute(root_path: &Path, relative: &str) -> Result<PathBuf> {
     validate_path(relative)?;
     let path = root_path.join(relative);
     if fs::canonicalize(&path)? != path {
-        return Err(Error::new("permission", "文件路径已改变"));
+        return Err(Error::new("permission", "error.filePathChanged"));
     }
     Ok(path)
 }
@@ -576,7 +590,7 @@ pub fn checked_directory(root: &Dir, root_path: &Path, relative: &str) -> Result
     if fs::canonicalize(&path)? != path
         || directory_identity(&directory, &path)? != directory_identity(&root_handle(&path)?, &path)?
     {
-        return Err(Error::new("permission", "文件夹路径已改变"));
+        return Err(Error::new("permission", "error.folderPathChanged"));
     }
     Ok(path)
 }
@@ -593,7 +607,7 @@ pub fn to_trash(path: &Path) -> Result<()> {
     };
     #[cfg(not(target_os = "macos"))]
     let result = trash::delete(path);
-    result.map_err(|_| Error::new("trash", "系统废纸篓不可用"))
+    result.map_err(|_| Error::new("trash", "error.trashUnavailable"))
 }
 
 #[cfg(all(test, unix))]

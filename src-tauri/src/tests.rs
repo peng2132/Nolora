@@ -64,16 +64,19 @@ fn folder_changes_preserve_nested_content_and_path_boundaries() {
         recent: vec![note.into()],
         last_path: Some(note.into()),
         draft_id: Some(saved.draft_id),
+        folder_order: vec!["记录归档".into(), "记录".into(), "记录/周记".into()],
     };
     preferences.relocate_folder("记录", Some("整理"));
     assert_eq!(preferences.favorites, [moved, sibling]);
     assert_eq!(preferences.recent, [moved]);
     assert_eq!(preferences.last_path.as_deref(), Some(moved));
     assert_eq!(preferences.draft_id, None);
+    assert_eq!(preferences.folder_order, ["记录归档", "整理", "整理/周记"]);
     preferences.relocate_folder("整理", None);
     assert_eq!(preferences.favorites, [sibling]);
     assert!(preferences.recent.is_empty());
     assert_eq!(preferences.last_path, None);
+    assert_eq!(preferences.folder_order, ["记录归档"]);
 }
 
 #[cfg(target_os = "macos")]

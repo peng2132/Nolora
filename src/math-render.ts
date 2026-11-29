@@ -33,7 +33,9 @@ export function scanMathRanges(
   let i = start;
 
   while (i < end) {
-    if (source[i] !== '$' || isEscaped(source, i) || insideSkip(i, skip)) {
+    i = source.indexOf('$', i);
+    if (i === -1 || i >= end) break;
+    if (isEscaped(source, i) || insideSkip(i, skip)) {
       i++;
       continue;
     }
@@ -119,4 +121,28 @@ export function cachedFormula(tex: string, display: boolean) {
 
 export function rememberFormula(tex: string, display: boolean, html: string) {
   formulas.set((display ? 'd' : 'i') + tex, html, tex.length + html.length);
+}
+
+let previewStyles: CSSStyleSheet | undefined;
+
+export function setFormulaPreviewStyles(css: string) {
+  if (!('adoptedStyleSheets' in ShadowRoot.prototype) || !('replaceSync' in CSSStyleSheet.prototype)) return;
+  const styles = new CSSStyleSheet();
+  styles.replaceSync(css + `
+    :host(.cm-live-math-block) .katex-display { margin: 0; }
+    :host(.is-display) .katex-display { margin: 2px 0; }
+  `);
+  previewStyles = styles;
+}
+
+export function paintFormulaPreview(element: HTMLElement, html: string) {
+  if (!previewStyles) {
+    element.innerHTML = html;
+    return;
+  }
+  // The KaTeX layout stays in flow, without exposing its internal text runs to the IME.
+  element.replaceChildren();
+  const root = element.attachShadow({ mode: 'open' });
+  root.adoptedStyleSheets = [previewStyles];
+  root.innerHTML = html;
 }

@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { desktop } from './desktop';
 import { baseFormat, folderName, joinPath, noteName, problem, type Commit, type Note, type Snapshot } from './types';
 
@@ -28,7 +29,7 @@ export async function createUntitled(session: string, folder: string, notes: Not
     try { return { path, text: body, commit: await createExclusive(session, path, body) }; }
     catch (error) { if (problem(error).code !== 'exists') throw error; }
   }
-  throw new Error('未能找到可用的笔记名称，请手动新建');
+  throw new Error(t('note.couldNotFindAvailableNoteNameCreate'));
 }
 
 const pad = (value: number) => String(value).padStart(2, '0');

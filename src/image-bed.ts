@@ -1,3 +1,4 @@
+import { formatNumber, t, type MessageKey } from './i18n';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 
 export type ImageBedProvider = 'local' | 'picgo' | 's3' | 'github' | 'custom';
@@ -104,10 +105,10 @@ export function defaultImageBedConfig(): ImageBedConfig {
  * endpoint is left empty and shown as a hint: a made-up host that resolves would receive
  * the user's images.
  */
-export const customPresets: Record<string, { label: string; endpointHint?: string; patch: Partial<ImageBedConfig['custom']> }> = {
+export const customPresets: Record<string, { label: string; endpointHint?: MessageKey; patch: Partial<ImageBedConfig['custom']> }> = {
   lsky: {
-    label: '兰空 Lsky Pro',
-    endpointHint: 'https://你的兰空域名/api/v1/upload',
+    get label() { return t('imageHosting.lskyPreset'); },
+    endpointHint: 'imageHosting.lskyEndpointHint',
     patch: {
       endpoint: '',
       method: 'POST',
@@ -134,7 +135,7 @@ export const customPresets: Record<string, { label: string; endpointHint?: strin
   },
   chevereto: {
     label: 'Chevereto',
-    endpointHint: 'https://你的站点/api/1/upload',
+    endpointHint: 'imageHosting.cheveretoEndpointHint',
     patch: {
       endpoint: '',
       method: 'POST',
@@ -147,8 +148,8 @@ export const customPresets: Record<string, { label: string; endpointHint?: strin
     },
   },
   worker: {
-    label: '自建 HTTP / Worker',
-    endpointHint: 'https://你的上传接口地址',
+    get label() { return t('imageHosting.selfHostedPreset'); },
+    endpointHint: 'imageHosting.customEndpointHint',
     patch: {
       endpoint: '',
       method: 'POST',
@@ -409,7 +410,7 @@ export function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
   if (typeof error === 'string') return error;
   if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') return error.message;
-  return '未知错误';
+  return t('imageHosting.unknownError');
 }
 
 function pad2(n: number) {
@@ -617,7 +618,7 @@ const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 const MAX_BODY_BYTES = 28 * 1024 * 1024;
 
 function megabytes(size: number) {
-  return (size / (1024 * 1024)).toFixed(1) + ' MB';
+  return formatNumber(size / 1024 ** 2, { style: 'unit', unit: 'megabyte', minimumFractionDigits: 1, maximumFractionDigits: 1 });
 }
 
 function asBlob(data: Uint8Array | Blob): Blob {
@@ -637,7 +638,7 @@ export async function encodeBase64(data: Uint8Array | Blob): Promise<string> {
         const result = reader.result as string;
         resolve(result.slice(result.indexOf(',') + 1));
       };
-      reader.onerror = () => reject(new Error('图片数据读取失败'));
+      reader.onerror = () => reject(new Error(t('imageHosting.couldNotReadImageData')));
       reader.readAsDataURL(asBlob(data));
     });
   }
@@ -698,7 +699,7 @@ async function defaultSendHttp(
   if (isTauri()) {
     // Refused here, before megabytes are encoded only for the host to turn them away.
     if (size > MAX_BODY_BYTES) {
-      throw new Error(`上传数据有 ${megabytes(size)}，超过 ${megabytes(MAX_BODY_BYTES)} 的上限`);
+      throw new Error(t('imageHosting.uploadAboveLimit', { size: megabytes(size), size2: megabytes(MAX_BODY_BYTES) }));
     }
     return invoke<HttpUploadResponse>('http_upload', {
       method,
@@ -784,11 +785,11 @@ async function uploadPicGo(
 ): Promise<string> {
   const endpoint = config.picgo.endpoint.trim();
   if (!/^https?:\/\//i.test(endpoint)) {
-    throw new Error('请填写有效的 PicGo Server 地址（如 http://127.0.0.1:36677/upload）');
+    throw new Error(t('imageHosting.enterValidPicgoServerUrlSuchAs'));
   }
   const response = await defaultSendPicGoTemp(endpoint, filename, mime, bytes);
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`PicGo 返回错误状态 ${response.status}：${response.body.slice(0, 160)}`);
+    throw new Error(t('imageHosting.picgoReturnedHttp', { status: response.status, response: response.body.slice(0, 160) }));
   }
   let parsed: unknown;
   try {
@@ -796,14 +797,14 @@ async function uploadPicGo(
   } catch {
     const trimmed = response.body.trim();
     if (/^https?:\/\//i.test(trimmed)) return trimmed;
-    throw new Error('PicGo 响应不是有效的 JSON 或图片地址');
+    throw new Error(t('imageHosting.picgoResponseNotValidJsonOrImage'));
   }
   if (parsed && typeof parsed === 'object' && 'success' in parsed && !(parsed as { success: unknown }).success) {
-    const msg = (parsed as { message?: string }).message || '请检查 PicGo 当前图床设置';
-    throw new Error(`PicGo 上传失败：${msg}`);
+    const msg = (parsed as { message?: string }).message || t('imageHosting.checkImageHostConfigurationInPicgo');
+    throw new Error(t('imageHosting.picgoUploadFailed', { value: msg }));
   }
   const url = autoExtractUrl(parsed);
-  if (!url) throw new Error('未能从 PicGo 响应中提取图片 URL');
+  if (!url) throw new Error(t('imageHosting.picgoResponseDidNotIncludeImageUrl'));
   return url;
 }
 
@@ -815,14 +816,14 @@ async function uploadS3(
 ): Promise<string> {
   const { endpoint, bucket, region, accessKeyId, secretAccessKey, pathPrefix, customDomain, forcePathStyle } = config.s3;
   if (!endpoint.trim() || !bucket.trim() || !accessKeyId.trim() || !secretAccessKey.trim()) {
-    throw new Error('请完整填写 S3 Endpoint、Bucket、AccessKey ID 与 SecretAccessKey');
+    throw new Error(t('imageHosting.enterS3EndpointBucketAccessKeyId'));
   }
   const rawEndpoint = endpoint.trim().replace(/\/+$/, '');
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(/^https?:\/\//i.test(rawEndpoint) ? rawEndpoint : `https://${rawEndpoint}`);
   } catch {
-    throw new Error('S3 Endpoint 格式无效');
+    throw new Error(t('imageHosting.s3EndpointInvalid'));
   }
 
   const prefix = expandPathPrefix(pathPrefix);
@@ -893,7 +894,7 @@ async function uploadS3(
     bytes,
   );
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`S3 上传失败（HTTP ${response.status}）：${response.body.slice(0, 180)}`);
+    throw new Error(t('imageHosting.s3UploadFailedHttp', { status: response.status, response: response.body.slice(0, 180) }));
   }
 
   const domain = customDomain.trim().replace(/\/+$/, '');
@@ -944,10 +945,10 @@ async function uploadGithub(
   const branch = config.github.branch.trim() || 'main';
   const token = config.github.token.trim();
   if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
-    throw new Error('请填写正确的 GitHub 仓库名（格式如 owner/repo）');
+    throw new Error(t('imageHosting.enterGithubRepositoryAsOwnerRepo'));
   }
   if (!token) {
-    throw new Error('请填写 GitHub Personal Access Token');
+    throw new Error(t('imageHosting.enterGithubPersonalAccessToken'));
   }
   const prefix = expandPathPrefix(config.github.pathPrefix);
   const domain = config.github.customDomain.trim().replace(/\/+$/, '');
@@ -992,7 +993,7 @@ async function uploadGithub(
     // is the same every time, so the same picture pasted (or tested) twice lands here.
     const taken = response.status === 422 && /\bsha\b/i.test(response.body);
     if (!taken || attempt >= 3) {
-      throw new Error(`GitHub 上传失败（HTTP ${response.status}）：${response.body.slice(0, 180)}`);
+      throw new Error(t('imageHosting.githubUploadFailedHttp', { status: response.status, response: response.body.slice(0, 180) }));
     }
     if (attempt === 0) {
       const known = githubUploads.get(memoKey);
@@ -1016,10 +1017,10 @@ function parseJsonObject(text: string, label: string): Record<string, string> {
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    throw new Error(`${label} 不是合法的 JSON 格式`);
+    throw new Error(t('imageHosting.notValidJson', { label }));
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error(`${label} 必须是 JSON 对象（如 {"key": "value"}）`);
+    throw new Error(t('imageHosting.invalidJsonObject', { label, example: '{"key": "value"}' }));
   }
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(parsed)) {
@@ -1037,14 +1038,14 @@ async function uploadCustom(
   const { endpoint, method, uploadMode, fileField, headersJson, extraFieldsJson, responseUrlPath, urlPrefix } = config.custom;
   const rawUrl = endpoint.trim();
   if (!/^https?:\/\//i.test(rawUrl)) {
-    throw new Error('请填写有效的自定义图床接口 URL（需以 http:// 或 https:// 开头）');
+    throw new Error(t('imageHosting.enterImageHostingApiUrlStartingHttp'));
   }
   const resolvedUrl = rawUrl
     .replaceAll('{filename}', encodeURIComponent(filename))
     .replaceAll('{name}', encodeURIComponent(filename));
 
-  const customHeaders = parseJsonObject(headersJson, '自定义请求头');
-  const extraFields = parseJsonObject(extraFieldsJson, '附加字段');
+  const customHeaders = parseJsonObject(headersJson, t('imageHosting.customRequestHeaders'));
+  const extraFields = parseJsonObject(extraFieldsJson, t('imageHosting.extraFields'));
   const headerEntries: Array<[string, string]> = Object.entries(customHeaders);
   let body: Uint8Array | Blob;
 
@@ -1075,7 +1076,7 @@ async function uploadCustom(
 
   const response = await defaultSendHttp(method, resolvedUrl, headerEntries, body);
   if (response.status < 200 || response.status >= 300) {
-    throw new Error(`图床上传失败（HTTP ${response.status}）：${response.body.slice(0, 180)}`);
+    throw new Error(t('imageHosting.imageUploadFailedHttp', { status: response.status, response: response.body.slice(0, 180) }));
   }
 
   let extracted: string | null = null;
@@ -1091,7 +1092,7 @@ async function uploadCustom(
     if (method === 'PUT' && uploadMode === 'binary') {
       extracted = resolvedUrl;
     } else {
-      throw new Error('上传成功但未能提取图片 URL，请检查「响应 URL 路径」配置');
+      throw new Error(t('imageHosting.uploadSucceededButNoImageUrlCould'));
     }
   }
 
@@ -1111,17 +1112,17 @@ export async function uploadToImageBed(
 ): Promise<ImageUploadResult> {
   const config = withStoredSecrets(given);
   if (config.provider === 'local') {
-    throw new Error('当前使用本地笔记库存储，请先选择图床服务');
+    throw new Error(t('imageHosting.localStorageSelectedChooseImageHostingService'));
   }
   // Checked before anything is read or encoded; the host would only refuse it afterwards.
   if (blob.size > MAX_IMAGE_BYTES) {
-    throw new Error(`图片有 ${megabytes(blob.size)}，超过图床上传的 ${megabytes(MAX_IMAGE_BYTES)} 上限`);
+    throw new Error(t('imageHosting.imageAboveHostUploadLimit', { size: megabytes(blob.size), size2: megabytes(MAX_IMAGE_BYTES) }));
   }
   const bytes = new Uint8Array(await blob.arrayBuffer());
   // Name and label the file by what it is, not by what the clipboard or extension claims:
   // an unknown type used to go up as "image/png" and never display.
   const kind = sniffImageKind(bytes);
-  if (!kind) throw new Error('无法识别这个文件的图片格式，已取消上传');
+  if (!kind) throw new Error(t('imageHosting.uploadWasCanceledBecauseImageFormatWas'));
   // The fingerprint is only part of the name when the original one is kept.
   const hash = config.timestampRename ? undefined : contentHash(bytes);
   const { filename, mime } = buildImageFileName(config, blob, originalName, new Date(), { kind, hash });

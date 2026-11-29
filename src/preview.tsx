@@ -1,16 +1,19 @@
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { marked, Renderer } from 'marked';
 import DOMPurify from 'dompurify';
-import { CalendarDays, Hash, ListTree, X } from 'lucide-react';
+import { CalendarDays, Hash, X } from 'lucide-react';
 import { attachmentUrl } from './attachment';
 import { blockCard, observeAssets } from './block-card';
 import { renderCodeCard } from './code-highlight';
+import { formatDate, t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import { desktop } from './desktop';
 import { exampleSession } from './examples';
+import { LruCache } from './lru';
 import { scanMathRanges } from './math-render';
 import { prefersReducedMotion } from './motion';
 import { blockLanguage, readBlock } from './note-blocks';
-import { IconButton } from './ui';
 import type { Note, Snapshot } from './types';
 import { noteName, problem } from './types';
 
@@ -75,6 +78,7 @@ interface Rendered {
 }
 
 let previewQueue = Promise.resolve();
+const previews = new LruCache<Rendered>(5, 3_000_000);
 
 function headingId(text: string) {
   return text.toLowerCase().normalize('NFC').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
@@ -122,24 +126,29 @@ async function prepare(html: string, path: string): Promise<Rendered> {
   return { title, headings, html: template.innerHTML };
 }
 
-export function Preview({ session, snapshot, note, outline, onOutline, onTag, onLink, notify, outlineHeader, tagRow }: {
-  session: string; snapshot: Snapshot; note?: Note; outline: boolean; onOutline: (value: boolean) => void;
+export function Preview({ session, snapshot, note, outlineHost, onTag, onLink, notify, tagRow }: {
+  session: string; snapshot: Snapshot; note?: Note; outlineHost: HTMLDivElement | null;
   onTag: (tag: string) => void; onLink: (target: string, wiki: boolean) => Promise<void>; notify: (message: string) => void;
-  /** Replaces the outline's own heading, to share it with other panels. */
-  outlineHeader?: ReactNode;
   /** Replaces the plain list of tags under the title. */
   tagRow?: ReactNode;
 }) {
+  const locale = useLocale();
   const [rendered, setRendered] = useState<Rendered | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
-  const [activeHeading, setActiveHeading] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const { path, text, editSeq } = snapshot;
 
   useEffect(() => {
     let current = true;
+    const key = locale + '\0' + session + '\0' + path + '\0' + text;
+    const cached = previews.get(key);
+    if (cached) {
+      setError(null);
+      setRendered(cached);
+      return;
+    }
     previewQueue = previewQueue.then(async () => {
       if (!current) return;
       setError(null);
@@ -147,13 +156,16 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
         const result = session === exampleSession ? exampleHtml(text) : (await desktop.render(session, path, editSeq, text)).html;
         if (!current) return;
         const prepared = await prepare(result, path);
-        if (current) setRendered(prepared);
+        if (current) {
+          previews.set(key, prepared, key.length + prepared.html.length);
+          setRendered(prepared);
+        }
       } catch (error) {
         if (current) setError(problem(error).message);
       }
     });
     return () => { current = false; };
-  }, [session, path, editSeq, text, retry]);
+  }, [session, path, editSeq, text, retry, locale]);
 
   useEffect(() => {
     if (!rendered || !content.current) return;
@@ -176,24 +188,30 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
   }, [path, rendered, session]);
 
   useEffect(() => {
-    if (!outline || !rendered?.headings.length || !content.current) {
-      setActiveHeading(null);
-      return;
-    }
+    if (!outlineHost || !rendered?.headings.length || !content.current) return;
     const scroller = content.current.closest<HTMLElement>('.preview-scroller');
     if (!scroller) return;
+    const nodes = content.current.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]');
+    if (!nodes.length) return;
+    const buttons = new Map([...outlineHost.querySelectorAll<HTMLButtonElement>('[data-heading-id]')]
+      .map(button => [button.dataset.headingId, button]));
+    let active: HTMLButtonElement | undefined;
     let frame = 0;
     const sync = () => {
       frame = 0;
       const top = scroller.getBoundingClientRect().top + 92;
-      const nodes = content.current?.querySelectorAll<HTMLElement>('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]');
-      if (!nodes?.length) return;
-      let current = nodes[0].id;
-      for (const node of nodes) {
-        if (node.getBoundingClientRect().top <= top) current = node.id;
-        else break;
+      let from = 0, to = nodes.length;
+      while (from < to) {
+        const middle = (from + to) >>> 1;
+        if (nodes[middle].getBoundingClientRect().top <= top) from = middle + 1;
+        else to = middle;
       }
-      setActiveHeading(prev => (prev === current ? prev : current));
+      const next = buttons.get(nodes[Math.max(0, from - 1)].id);
+      if (next !== active) {
+        active?.removeAttribute('aria-current');
+        next?.setAttribute('aria-current', 'location');
+        active = next;
+      }
     };
     const onScroll = () => { if (!frame) frame = requestAnimationFrame(sync); };
     sync();
@@ -201,8 +219,9 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
     return () => {
       cancelAnimationFrame(frame);
       scroller.removeEventListener('scroll', onScroll);
+      active?.removeAttribute('aria-current');
     };
-  }, [outline, rendered]);
+  }, [outlineHost, rendered]);
 
   useEffect(() => {
     if (!lightbox) return;
@@ -239,31 +258,29 @@ export function Preview({ session, snapshot, note, outline, onOutline, onTag, on
     void onLink(target, link.dataset.wiki === 'true').catch(error => notify(problem(error).message));
   }
 
-  return <div className={'preview-layout' + (outline ? ' with-outline' : '')}>
+  return <div className="preview-layout">
     <article className="document">
       <h1 className="document-title">{rendered?.title ?? note?.title ?? noteName(path)}</h1>
       {note && <div className="document-meta">
-        <span><CalendarDays size={14} />{new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' }).format(note.modified)}</span>
+        <span><CalendarDays size={14} />{formatDate(note.modified, { dateStyle: 'long' })}</span>
         {tagRow ?? (note.tags.length > 0 && <div className="document-tags">{note.tags.map(tag =>
           <button key={tag} className="tag" onClick={() => onTag(tag)}><Hash size={12} />{tag}</button>
         )}</div>)}
       </div>}
-      {error && <div className="preview-error">{error}<button className="button" onClick={() => setRetry(retry + 1)}>重试</button></div>}
+      {error && <div className="preview-error">{error}<button className="button" onClick={() => setRetry(retry + 1)}>{t('common.retry')}</button></div>}
       {rendered && <div className="prose" ref={content} onClick={follow} dangerouslySetInnerHTML={{ __html: rendered.html }} />}
-      {rendered && !rendered.html && <p className="empty-preview">这篇笔记还是空的。</p>}
+      {rendered && !rendered.html && <p className="empty-preview">{t('preview.noteEmpty')}</p>}
     </article>
-    {outline && <aside className="outline-panel" aria-label="笔记大纲">
-      {outlineHeader ?? <div className="outline-heading"><ListTree size={15} />大纲<IconButton label="关闭大纲" onClick={() => onOutline(false)}><X size={15} /></IconButton></div>}
-      {rendered?.headings.length ? rendered.headings.map(heading => <button key={heading.id}
-        aria-current={activeHeading === heading.id ? 'location' : undefined}
+    {outlineHost && rendered && createPortal(
+      rendered.headings.length ? rendered.headings.map(heading => <button type="button" key={heading.id}
+        title={heading.text} data-heading-id={heading.id}
         style={{ paddingInlineStart: 10 + Math.max(0, heading.level - 2) * 12 }}
-        onClick={() => [...(content.current?.querySelectorAll<HTMLElement>('[id]') ?? [])]
-          .find(node => node.id === heading.id)?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })}>{heading.text}</button>)
-        : <p>暂无小标题</p>}
-    </aside>}
-    {lightbox && <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={lightbox.alt || '图片预览'}
+        onClick={() => content.current?.querySelector('#' + CSS.escape(heading.id))
+          ?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })}>{heading.text}</button>)
+        : <p>{t('editor.noHeadingsYet')}</p>, outlineHost)}
+    {lightbox && <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={lightbox.alt || t('preview.imagePreview')}
       onClick={() => setLightbox(null)}>
-      <button type="button" className="image-lightbox-close" aria-label="关闭大图预览" onClick={() => setLightbox(null)}>
+      <button type="button" className="image-lightbox-close" aria-label={t('preview.closeImagePreview')} onClick={() => setLightbox(null)}>
         <X size={18} />
       </button>
       <div className="image-lightbox-body" onClick={event => event.stopPropagation()}>

@@ -92,23 +92,6 @@
   border-radius: 10px 10px 0 0;
 }
 
-.code-card-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-}
-.code-card-dots i {
-  display: block;
-  width: 9px;
-  height: 9px;
-  border-radius: 50%;
-  background: var(--code-border);
-}
-.code-card-dots i:nth-child(1) { background: #e86b5e; opacity: .78; }
-.code-card-dots i:nth-child(2) { background: #e5b74f; opacity: .78; }
-.code-card-dots i:nth-child(3) { background: #65be64; opacity: .78; }
-
 .code-card-controls {
   display: flex;
   align-items: center;
@@ -494,3 +477,26 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/*
+ * A code block reads as text: its language sits quietly at the top left, and the tools (theme,
+ * wrap, copy, edit) appear when the pointer or the keyboard reaches the block. The header shown
+ * while the caret is inside a fence keeps every tool visible.
+ */
+.code-card-header { min-height: 32px; padding: 3px 8px 3px 10px; }
+.code-card-header .code-card-controls { flex: 1; margin-inline-start: 0; }
+/* The language (a label, or a picker in an editable note) comes first and always shows. */
+.code-card-header .code-card-controls > :first-child { margin-inline-end: auto; }
+.code-card-header .code-card-controls > .code-card-lang:first-child { padding-inline: 2px; }
+.code-card-header .code-card-controls > .code-card-select:first-child:not(:hover):not(:focus-visible) {
+  border-color: transparent; background-color: transparent;
+}
+.code-card-header .code-card-controls > :not(:first-child) {
+  opacity: 0; transition: opacity var(--dur-fast) var(--ease-standard);
+}
+.code-card:is(:hover, :focus-within) .code-card-header .code-card-controls > :not(:first-child) { opacity: 1; }
+@media (hover: none) { .code-card-header .code-card-controls > :not(:first-child) { opacity: 1; } }
+
+/* A formula sits in the text like a line of its own, without a card; in the editor a faint ground on hover says it can be opened. */
+.cm-live-math-block, .prose .math-block { border-color: transparent; background: none; box-shadow: none; padding-block: 10px; }
+.cm-live-math-block:hover { border-color: transparent; background: var(--hover); }

@@ -247,7 +247,7 @@ impl Documents {
         if self.drafts()?.iter().any(|draft| draft.path == path) {
             return Err(Error::new(
                 "draft",
-                "这篇笔记有待处理的草稿，请先打开笔记处理草稿",
+                "error.pendingDraft",
             ));
         }
         Ok(())
@@ -261,7 +261,7 @@ impl Documents {
         {
             return Err(Error::new(
                 "draft",
-                "文件夹内有待处理的草稿，请先恢复并保存草稿",
+                "error.folderPendingDrafts",
             ));
         }
         Ok(())
@@ -318,7 +318,7 @@ impl Documents {
             }
             if files::revision(&parent, target)? != draft.latest.base_revision {
                 return Err(Error::conflict(
-                    "磁盘笔记已改变，磁盘版本与本地草稿均已保留",
+                    "error.diskConflict",
                 ));
             }
             Ok(true)
@@ -356,7 +356,7 @@ impl Documents {
         let existing = self.read_draft(snapshot.draft_id)?;
         if let Some(old) = &existing {
             if old.latest.path != snapshot.path {
-                return Err(Error::new("record", "草稿路径已改变"));
+                return Err(Error::new("record", "error.draftPathChanged"));
             }
             if old.latest.edit_seq >= snapshot.edit_seq {
                 return Ok(());
@@ -388,7 +388,7 @@ impl Documents {
         let mut existing = self.read_draft(snapshot.draft_id)?;
         if let Some(draft) = &mut existing {
             if draft.latest.path != snapshot.path {
-                return Err(Error::new("record", "草稿路径已改变"));
+                return Err(Error::new("record", "error.draftPathChanged"));
             }
             if let Some(pending) = draft.pending.clone() {
                 match verify(&parent, &snapshot.path, &pending) {
@@ -422,20 +422,20 @@ impl Documents {
                 }
             }
             if draft.latest.edit_seq > snapshot.edit_seq {
-                return Err(Error::new("stale", "已有更新的编辑，请重新保存"));
+                return Err(Error::new("stale", "error.newerEdits"));
             }
             snapshot.base_revision = draft.latest.base_revision.clone();
             snapshot.format = draft.latest.format;
         }
         if let Some((path, known)) = self.confirmed.get(&snapshot.draft_id) {
             if path != &snapshot.path {
-                return Err(Error::new("record", "草稿路径已改变"));
+                return Err(Error::new("record", "error.draftPathChanged"));
             }
             if known.edit_seq == snapshot.edit_seq && !overwrite {
                 return Ok(known.clone());
             }
             if known.edit_seq > snapshot.edit_seq {
-                return Err(Error::new("stale", "已有更新的编辑，请重新保存"));
+                return Err(Error::new("stale", "error.newerEdits"));
             }
             snapshot.base_revision = Some(known.revision.clone());
         }
@@ -444,7 +444,7 @@ impl Documents {
             if overwrite {
                 snapshot.base_revision = revision.clone();
             } else if existing.is_none() && snapshot.base_revision.is_none() && revision.is_some() {
-                return Err(Error::new("exists", "同名笔记已存在"));
+                return Err(Error::new("exists", "error.noteExists"));
             }
         }
         let mut draft = Draft {
@@ -462,7 +462,7 @@ impl Documents {
                 self.persist(&draft)?;
                 outcome?;
                 return Err(Error::conflict(
-                    "磁盘笔记已改变，磁盘版本与本地草稿均已保留",
+                    "error.diskConflict",
                 ));
             }
         };
@@ -513,7 +513,7 @@ impl Documents {
                 draft.pending = None;
                 let _ = self.persist(&draft);
                 operation?;
-                Err(Error::new("pending", "保存尚未确认，草稿已保留"))
+                Err(Error::new("pending", "error.savePending"))
             }
         }
     }
@@ -528,7 +528,7 @@ impl Documents {
             None if overwrite => {
                 return Err(Error::new(
                     "size",
-                    "磁盘上的版本超过 32 MiB，无法先存入历史版本，未覆盖",
+                    "error.historyTooLarge",
                 ))
             }
             _ => return Ok(()),
@@ -536,10 +536,7 @@ impl Documents {
         self.history
             .record(path, kind, bytes.unwrap_or_default())
             .map_err(|error| {
-                Error::new(
-                    "history",
-                    format!("未能把磁盘上的版本存入历史版本，未保存，草稿已保留（{}）", error.message),
-                )
+                Error::new("history", "error.historyWriteFailed").with_cause(error)
             })
     }
 
@@ -553,19 +550,19 @@ impl Documents {
         }
         let mut draft = self
             .read_draft(id)?
-            .ok_or_else(|| Error::new("record", "找不到保存记录"))?;
+            .ok_or_else(|| Error::new("record", "error.saveRecordMissing"))?;
         let pending = draft
             .pending
             .clone()
             .filter(|pending| pending.id == commit_id)
-            .ok_or_else(|| Error::new("stale", "这次保存已被更新版本替代"))?;
+            .ok_or_else(|| Error::new("stale", "error.saveSuperseded"))?;
         let parent = files::note_parent(root, &draft.latest.path)?;
         match verify(&parent, &draft.latest.path, &pending)? {
             Verification::Applied => {
                 self.finalize(&parent, &mut draft, pending)?;
                 Ok(draft.latest.path)
             }
-            Verification::Unapplied => Err(Error::new("pending", "保存尚未确认，草稿已保留")),
+            Verification::Unapplied => Err(Error::new("pending", "error.savePending")),
         }
     }
 
@@ -617,7 +614,7 @@ impl Documents {
     pub fn discard(&mut self, id: Uuid, seq: u64) -> Result<()> {
         if let Some(draft) = self.read_draft(id)? {
             if draft.latest.edit_seq != seq {
-                return Err(Error::new("stale", "草稿已更新"));
+                return Err(Error::new("stale", "error.draftUpdated"));
             }
             if draft.pending.is_some() {
                 // Keep the operation record and its intermediate files available for recovery.
@@ -634,10 +631,10 @@ impl Documents {
 fn validate_snapshot(snapshot: &Snapshot) -> Result<()> {
     files::validate_note(&snapshot.path)?;
     if snapshot.text.len() as u64 > DOCUMENT_LIMIT {
-        return Err(Error::new("size", "正文超过 32 MiB，编辑内容仍在窗口中"));
+        return Err(Error::new("size", "error.noteTooLarge"));
     }
     if snapshot.format.line_ending == LineEnding::Mixed {
-        return Err(Error::new("format", "混合换行的笔记可另存为 UTF-8"));
+        return Err(Error::new("format", "error.saveMixedLineEndings"));
     }
     Ok(())
 }
@@ -673,7 +670,7 @@ fn write_candidate(parent: &Dir, target: &str, pending: &Pending, encoded: &[u8]
     files::sync_file(&candidate)?;
     drop(candidate);
     if files::revision(parent, target)? != pending.before {
-        return Err(Error::conflict("磁盘笔记在保存期间发生变化，草稿已保留"));
+        return Err(Error::conflict("error.changedWhileSaving"));
     }
     Ok(())
 }
@@ -699,14 +696,12 @@ fn verify(parent: &Dir, path: &str, pending: &Pending) -> Result<Verification> {
     if target == pending.before && (backup.is_none() || ours) {
         return Ok(Verification::Unapplied);
     }
-    Err(Error::conflict(if backup.is_some() {
-        format!(
-            "磁盘版本与本地编辑均已保留。换下的文件位于「{}」",
-            files::join(files::parent_path(path), &pending.backup())
-        )
+    Err(if backup.is_some() {
+        Error::conflict("error.displacedFileKept")
+            .with_param("path", files::join(files::parent_path(path), &pending.backup()))
     } else {
-        "无法确认上次写入，磁盘版本与本地草稿均已保留".to_owned()
-    }))
+        Error::conflict("error.previousWriteUnconfirmed")
+    })
 }
 
 /// Where the filesystem has no atomic exchange (exFAT, SMB), `files::replace` swaps through
@@ -763,7 +758,7 @@ pub fn decode_as(bytes: &[u8], encoding: Option<&str>) -> Result<String> {
         return decode_any(bytes).map(|(text, _)| text);
     };
     let encoding = encoding_rs::Encoding::for_label(label.as_bytes())
-        .ok_or_else(|| Error::new("encoding", "不支持这种编码"))?;
+        .ok_or_else(|| Error::new("encoding", "error.unsupportedEncoding"))?;
     decode_text(&encoding.decode(bytes).0, false).map(|(text, _)| text)
 }
 
@@ -771,7 +766,7 @@ pub fn decode(bytes: &[u8]) -> Result<(String, Format)> {
     let original = bytes.strip_prefix(b"\xef\xbb\xbf");
     let bom = original.is_some();
     let raw = std::str::from_utf8(original.unwrap_or(bytes))
-        .map_err(|_| Error::new("encoding", "这篇笔记无法按 UTF-8 打开，原文件已保留"))?;
+        .map_err(|_| Error::new("encoding", "error.invalidUtf8"))?;
     decode_text(raw, bom)
 }
 
@@ -820,22 +815,21 @@ pub fn read_disk(root: &Dir, path: &str, writable: bool) -> Result<Document> {
     let legacy = decode(&bytes).is_err();
     let (text, mut format) = decode_any(&bytes)?;
     // Neither case blocks editing: the next save writes one consistent form, and the notice says so.
-    let mut notes = Vec::new();
-    if legacy {
-        notes.push("原文件为 GBK 编码，保存后转为 UTF-8".to_owned());
-    }
-    if format.line_ending == LineEnding::Mixed {
+    let mixed = format.line_ending == LineEnding::Mixed;
+    let problem = if mixed {
         format.line_ending = dominant_line_ending(&bytes);
-        notes.push(format!(
-            "文件含混合换行，保存后统一为 {}",
+        let key = if legacy { "error.legacyAndMixed" } else { "error.mixedLineEndings" };
+        Some(Error::new("format", key).with_param(
+            "ending",
             if format.line_ending == LineEnding::Crlf {
                 "CRLF"
             } else {
                 "LF"
-            }
-        ));
-    }
-    let problem = (!notes.is_empty()).then(|| Error::new("format", notes.join("；")));
+            },
+        ))
+    } else {
+        legacy.then(|| Error::new("format", "error.legacyEncoding"))
+    };
     Ok(Document {
         path: path.to_owned(),
         draft_id: Uuid::new_v4(),
@@ -862,7 +856,7 @@ pub fn rename_folder(root: &Dir, root_path: &Path, path: &str, to: &str) -> Resu
     files::validate_path(to)?;
     let containing = files::parent_path(path);
     if containing != files::parent_path(to) {
-        return Err(Error::new("path", "请在当前目录内重命名文件夹"));
+        return Err(Error::new("path", "error.renameFolderLocation"));
     }
     files::dir_at(root, path)?;
     let parent = files::dir_at(root, containing)?;
@@ -885,13 +879,13 @@ pub fn trash_folder(root: &Dir, root_path: &Path, path: &str) -> Result<()> {
 pub fn rename(root: &Dir, root_path: &Path, path: &str, to: &str, base: &str) -> Result<()> {
     files::validate_note(to)?;
     if files::parent_path(path) != files::parent_path(to) {
-        return Err(Error::new("path", "请在当前文件夹内重命名"));
+        return Err(Error::new("path", "error.renameNoteLocation"));
     }
     let parent = files::note_parent(root, path)?;
     let source = files::basename(path);
     let target = files::basename(to);
     if files::revision(&parent, source)?.as_deref() != Some(base) {
-        return Err(Error::conflict("磁盘笔记已改变，请重新打开后重命名"));
+        return Err(Error::conflict("error.reopenToRename"));
     }
     files::replace(
         &parent,
@@ -912,7 +906,7 @@ pub fn relocate(root: &Dir, root_path: &Path, path: &str, to: &str, base: &str) 
     let destination = files::note_parent(root, to)?;
     let source = files::basename(path);
     if files::revision(&from, source)?.as_deref() != Some(base) {
-        return Err(Error::conflict("磁盘笔记已改变，请重新打开后移动"));
+        return Err(Error::conflict("error.reopenToMove"));
     }
     files::relocate(
         &from,
@@ -941,7 +935,7 @@ pub(crate) fn trash_with(
     let parent = files::note_parent(root, path)?;
     let name = files::basename(path);
     if files::revision(&parent, name)?.as_deref() != Some(base) {
-        return Err(Error::conflict("磁盘笔记已改变，请重新打开后移到废纸篓"));
+        return Err(Error::conflict("error.reopenToTrash"));
     }
     // Trash APIs take an absolute path. The exact revision is first moved into a private
     // folder and checked again there, so a file that replaced the note meanwhile is put back
@@ -965,7 +959,7 @@ pub(crate) fn trash_with(
         if files::revision(&staging, name)?.as_deref() != Some(base)
             || fs::canonicalize(&absolute_folder)? != absolute_folder
         {
-            return Err(Error::conflict("文件在移动期间发生变化"));
+            return Err(Error::conflict("error.changedWhileMoving"));
         }
         dispose(&absolute_folder.join(name))
     })();
@@ -973,10 +967,8 @@ pub(crate) fn trash_with(
         && files::relocate(&staging, &absolute_folder, name, &parent, &absolute_parent, name)
             .is_err()
     {
-        return Err(Error::conflict(format!(
-            "文件已保留在「{}」",
-            files::join(files::parent_path(path), &format!("{folder}/{name}"))
-        )));
+        return Err(Error::conflict("error.fileKeptAt")
+            .with_param("path", files::join(files::parent_path(path), &format!("{folder}/{name}"))));
     }
     drop(staging);
     let _ = parent.remove_dir(&folder);

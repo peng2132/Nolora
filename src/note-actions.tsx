@@ -1,4 +1,5 @@
-import { Fragment, useSyncExternalStore, type DragEvent } from 'react';
+import { t } from './i18n';
+import { Fragment, useEffect, useRef, useSyncExternalStore, type DragEvent } from 'react';
 import { mac } from './desktop';
 import {
   FavoriteIcon, LinkIcon, MoveFolderIcon, NewTabIcon, RenameIcon, RevealIcon, TrashIcon, UnfavoriteIcon,
@@ -47,26 +48,27 @@ export interface NoteActionOptions {
   move(target: NoteTarget, folder: string): void;
 }
 
-export function NoteActions({ note, favorite, options, context = false }: {
+export function NoteActions({ note, favorite, options, actions, context = false }: {
   note: NoteTarget;
   favorite: boolean;
   options: NoteActionOptions;
+  actions?: readonly NoteAction[];
   context?: boolean;
 }) {
   const busy = useBusy(options.busy);
   const Divider = context ? ContextMenu.Separator : Menu.Separator;
   const rows = [
-    { action: 'tab', label: '在新标签页打开', icon: NewTabIcon },
-    { action: 'favorite', label: favorite ? '取消收藏' : '收藏笔记', icon: favorite ? UnfavoriteIcon : FavoriteIcon },
-    { action: 'link', label: '复制 Markdown 链接', icon: LinkIcon },
-    { action: 'rename', label: '重命名文件…', icon: RenameIcon },
-    { action: 'move', label: '移动到…', icon: MoveFolderIcon },
-    { action: 'reveal', label: mac ? '在访达中显示' : '在文件管理器中显示', icon: RevealIcon },
-    { action: 'trash', label: '移到废纸篓…', icon: TrashIcon },
+    { action: 'tab', label: t('tab.openInNew'), icon: NewTabIcon },
+    { action: 'favorite', label: favorite ? t('note.removeFromFavorites') : t('note.addNoteFavorites'), icon: favorite ? UnfavoriteIcon : FavoriteIcon },
+    { action: 'link', label: t('note.copyMarkdownLink'), icon: LinkIcon },
+    { action: 'rename', label: t('note.renameFileLabel'), icon: RenameIcon },
+    { action: 'move', label: t('nav.move'), icon: MoveFolderIcon },
+    { action: 'reveal', label: mac ? t('common.revealInFinder') : t('common.revealInFileManager'), icon: RevealIcon },
+    { action: 'trash', label: t('nav.moveTrash'), icon: TrashIcon },
   ] as const;
-  return rows.slice(0, options.files ? rows.length : 3).map(({ action, label, icon: Icon }) => (
+  return rows.slice(0, options.files ? rows.length : 3).filter(({ action }) => !actions || actions.includes(action)).map(({ action, label, icon: Icon }) => (
     <Fragment key={action}>
-      {(action === 'favorite' || action === 'rename' || action === 'trash') && <Divider className="menu-separator" />}
+      {!actions && (action === 'favorite' || action === 'rename' || action === 'trash') && <Divider className="menu-separator" />}
       <MenuItem context={context} danger={action === 'trash'} icon={<Icon />} textValue={label}
         disabled={busy || ((action === 'rename' || action === 'move' || action === 'trash') && !options.writable)}
         onSelect={() => options.select(action, note)}>
@@ -90,6 +92,26 @@ export function startNoteDrag(event: DragEvent, note: NoteTarget) {
 
 /** The note a drag event carries, or null for any other drag (files, text, images). */
 export const draggedNote = (event: DragEvent) => Array.from(event.dataTransfer.types).includes(noteDrag) ? dragged : null;
+
+/**
+ * Props for a control that reveals the folders (「显示侧边栏」): resting a dragged note on it for a
+ * moment opens the sidebar, so a note dragged from the list has a folder to land on.
+ */
+export function useSpringOpen(open: () => void) {
+  const timer = useRef(0);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  const cancel = () => { window.clearTimeout(timer.current); timer.current = 0; };
+  return {
+    onDragOver(event: DragEvent) {
+      if (!draggedNote(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'none';
+      if (!timer.current) timer.current = window.setTimeout(() => { timer.current = 0; open(); }, 550);
+    },
+    onDragLeave: cancel,
+    onDrop: cancel,
+  };
+}
 
 /** Accepts the drag when it carries a note that is not already in `folder`, and returns that note. */
 export function noteDropTarget(event: DragEvent, folder: string) {

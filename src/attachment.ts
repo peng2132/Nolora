@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { desktop } from './desktop';
 
 const MAX_CACHE = 64;
@@ -74,7 +75,7 @@ export async function attachmentUrl(session: string, path: string, target: strin
 
   const task: Promise<string> = desktop.assetVersion(session, path, target).then(async version => {
     const cached = urlCache.get(key);
-    if (inflight.get(key) !== task) throw new Error('图片已更新');
+    if (inflight.get(key) !== task) throw new Error(t('attachment.imageHasChanged'));
     if (cached?.version === version) {
       cached.used = performance.now();
       urlCache.delete(key);
@@ -82,7 +83,7 @@ export async function attachmentUrl(session: string, path: string, target: strin
       return cached.url;
     }
     const blob = await desktop.asset(session, path, target);
-    if (inflight.get(key) !== task) throw new Error('图片已更新');
+    if (inflight.get(key) !== task) throw new Error(t('attachment.imageHasChanged'));
     if (cached) URL.revokeObjectURL(cached.url);
     const url = URL.createObjectURL(blob);
     // Re-insert so a replaced picture also moves to the recent end.

@@ -1,27 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { CloseIcon, LinkIcon, OutlineIcon } from './icons';
+import { t } from './i18n';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { backlinksTo } from './catalog';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
 import { wikiName } from './link-complete';
 import { editStoredNote } from './note-edits';
 import { linkedPath } from './relink-notes';
-import { IconButton } from './ui';
 import { noteName, problem, type Match, type Note } from './types';
-
-export type PanelKind = 'outline' | 'backlinks';
-export const isPanel = (value: unknown): value is PanelKind | '' => value === 'outline' || value === 'backlinks' || value === '';
-
-/** The heading of the side panel: its two tabs and a close button. */
-export function PanelTabs({ kind, onKind }: { kind: PanelKind; onKind: (kind: PanelKind | '') => void }) {
-  return <div className="outline-heading panel-tabs" role="tablist" aria-label="侧栏">
-    {([['outline', '大纲', OutlineIcon], ['backlinks', '反向链接', LinkIcon]] as const).map(([value, label, Icon]) =>
-      <button type="button" role="tab" key={value} aria-selected={kind === value} onClick={() => onKind(value)}>
-        <Icon size={14} />{label}
-      </button>)}
-    <IconButton label="关闭侧栏" onClick={() => onKind('')}><CloseIcon size={15} /></IconButton>
-  </div>;
-}
 
 interface Mention { line: number; text: string }
 // Lines around the links, per note revision: reopening the panel does not read the notes again.
@@ -68,8 +53,8 @@ function linkMention(text: string, line: number, term: string, name: string) {
 }
 
 /** Notes that link here, each with the lines that do, and notes that name this one without linking to it. */
-export function BacklinksPanel({ session, path, notes, title, writable, header, onOpen, notify }: {
-  session: string; path: string; notes: Note[]; title: string; writable: boolean; header: ReactNode;
+export function BacklinksPanel({ session, path, notes, title, writable, onOpen, notify }: {
+  session: string; path: string; notes: Note[]; title: string; writable: boolean;
   onOpen: (path: string, line?: number) => void; notify: (message: string) => void;
 }) {
   const linking = useMemo(() => backlinksTo(notes, path), [notes, path]);
@@ -137,31 +122,31 @@ export function BacklinksPanel({ session, path, notes, title, writable, header, 
     const name = wikiName(notes, path);
     try {
       const result = await editStoredNote(session, match.path, text => linkMention(text, match.line!, term, name));
-      if (result === 'draft') { notify('这篇笔记有待处理的草稿，请先打开它处理'); return; }
+      if (result === 'draft') { notify(t('backlinks.noteHasPendingDraftOpenNoteResolveLabel')); return; }
       setMentions(previous => previous?.filter(item => item !== match) ?? null);
-      notify(result === 'saved' ? '已添加链接' : '这一行里的提及已经是链接了');
+      notify(result === 'saved' ? t('backlinks.linkAdded') : t('backlinks.mentionOnLineAlreadyLinked'));
     } catch (error) { notify(problem(error).message); }
   }
 
   const titleOf = (target: string) => notes.find(note => note.path === target)?.title || noteName(target);
-  return <aside className="outline-panel side-panel" aria-label="反向链接">
-    {header}
-    <div className="panel-section">链接到这里 · {linking.length}</div>
+  return <>
+    <div className="panel-section">{t('backlinks.count', { count: linking.length })}</div>
     {linking.length ? linking.slice(0, shown).map(note => <div key={note.path} className="backlink">
       <button type="button" className="backlink-title" onClick={() => onOpen(note.path, lines[note.path]?.[0]?.line)}>{titleOf(note.path)}</button>
       {lines[note.path]?.map(item => <button type="button" key={item.line} className="backlink-line"
         onClick={() => onOpen(note.path, item.line)}>{item.text}</button>)}
-    </div>) : <p>还没有其他笔记链接到这里。</p>}
-    {linking.length > shown && <button type="button" className="text-button" onClick={() => setShown(shown + 30)}>显示更多</button>}
-    <div className="panel-section">未链接的提及{mentions && mentions.length ? ' · ' + mentions.length : ''}</div>
+    </div>) : <p>{t('backlinks.noOtherNotesLinkNoteYet')}</p>}
+    {linking.length > shown && <button type="button" className="text-button" onClick={() => setShown(shown + 30)}>{t('common.showMore')}</button>}
+    <div className="panel-section">{mentions?.length
+      ? t('backlinks.mentionCount', { count: mentions.length }) : t('backlinks.mentions')}</div>
     {mentions === null ? <button type="button" className="text-button panel-action" onClick={() => void findMentions()}>
-      查找提到「{term}」的笔记</button>
+      {t('backlinks.findMentions', { title: term })}</button>
       : mentions.length ? mentions.map(match => <div key={match.path + ':' + match.line} className="backlink">
         <button type="button" className="backlink-title" onClick={() => onOpen(match.path, match.line ?? undefined)}>{titleOf(match.path)}</button>
         <div className="backlink-mention">
           <button type="button" className="backlink-line" onClick={() => onOpen(match.path, match.line ?? undefined)}>{match.text}</button>
-          {writable && <button type="button" className="text-button" onClick={() => void link(match)}>链接</button>}
+          {writable && <button type="button" className="text-button" onClick={() => void link(match)}>{t('common.link')}</button>}
         </div>
-      </div>) : <p>{searching ? '正在查找…' : '没有找到未链接的提及。'}</p>}
-  </aside>;
+      </div>) : <p>{searching ? t('backlinks.searching') : t('backlinks.noUnlinkedMentionsFound')}</p>}
+  </>;
 }

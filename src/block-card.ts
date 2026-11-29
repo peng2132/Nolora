@@ -1,3 +1,4 @@
+import { t } from './i18n';
 import { onAssetChange } from './attachment';
 import boardIcon from 'lucide-static/icons/presentation.svg?raw';
 import mindIcon from 'lucide-static/icons/network.svg?raw';
@@ -45,7 +46,7 @@ function graphPreview(block: GraphBlock) {
     const icon = element('span', 'note-block-empty-icon');
     icon.setAttribute('aria-hidden', 'true');
     icon.innerHTML = icons[block.kind];
-    empty.append(icon, element('p', 'note-block-empty', block.kind === 'board' ? '空白画板，点击开始绘制' : '空白' + blockName(block) + '，点击开始编辑'));
+    empty.append(icon, element('p', 'note-block-empty', block.kind === 'board' ? t('block.blankWhiteboardClickDraw') : t('block.emptyClickEdit', { value: blockName(block) })));
     return empty;
   }
   const bounds = nodes.flatMap(node => {
@@ -201,9 +202,9 @@ function dataPreview(stored: DataBlock) {
   const view = block.views.find(item => item.id === block.active) ?? block.views[0];
   const records = viewRecords(block, view);
   const primary = block.fields[0];
-  const title = (record: DataRecord) => cellText(primary, record.values[primary.id]) || '未命名记录';
+  const title = (record: DataRecord) => cellText(primary, record.values[primary.id]) || t('data.untitledRecord');
   // An empty table and a filter that hides every row are different things to tell the reader.
-  if (!records.length) return element('p', 'note-block-empty', block.records.length ? '当前视图的筛选条件下没有记录' : '暂无记录');
+  if (!records.length) return element('p', 'note-block-empty', block.records.length ? t('block.noRecordsMatchViewFilters') : t('data.noRecords'));
   const dateField = block.fields.find(field => field.id === view.date && field.type === 'date');
   if (view.type === 'calendar' && dateField) {
     // Upcoming first: what a calendar card is for when glanced at inside a note.
@@ -219,7 +220,7 @@ function dataPreview(stored: DataBlock) {
       item.append(element('time', day < today ? 'past' : '', day.slice(5).replace('-', '/')), element('span', '', title(record)));
       list.append(item);
     }
-    if (!upcoming.length) return element('p', 'note-block-empty', '还没有安排日期的记录');
+    if (!upcoming.length) return element('p', 'note-block-empty', t('block.noRecordsHaveDatesYet'));
     return list;
   }
   const stack = block.fields.find(field => field.id === view.stack && field.type === 'select');
@@ -247,7 +248,7 @@ function dataPreview(stored: DataBlock) {
         picture.dataset.asset = image;
         picture.alt = title(record);
         frame.append(picture);
-      } else frame.textContent = '暂无封面';
+      } else frame.textContent = t('block.noCover');
       card.append(frame, element('span', '', title(record)));
       gallery.append(card);
     }
@@ -264,7 +265,7 @@ function dataPreview(stored: DataBlock) {
     for (const field of fields) previewCell(row.insertCell(), field, record.values[field.id]);
   }
   frame.append(table);
-  if (records.length > 6) frame.append(element('p', 'note-block-more', '还有 ' + (records.length - 6) + ' 条记录'));
+  if (records.length > 6) frame.append(element('p', 'note-block-more', t('block.moreRecords', { count: (records.length - 6) })));
   return frame;
 }
 
@@ -278,13 +279,13 @@ export function blockCard(block: NoteBlock, edit?: () => void) {
   icon.innerHTML = icons[block.kind === 'data' ? (block.views.find(view => view.id === block.active) ?? block.views[0]).type : block.kind];
   header.append(icon, element('strong', '', name));
   if (block.kind === 'data' && block.records.length) {
-    header.append(element('span', 'note-block-count', String(block.records.length) + ' 条记录'));
+    header.append(element('span', 'note-block-count', t('block.records', { count: block.records.length })));
   }
   if (edit) {
     card.classList.add('note-block-editable');
-    const button = element('button', 'note-block-edit', '打开');
+    const button = element('button', 'note-block-edit', t('common.open'));
     button.type = 'button';
-    button.setAttribute('aria-label', '打开' + name);
+    button.setAttribute('aria-label', t('block.open', { name }));
     const arrow = element('span', 'note-block-open-icon');
     arrow.setAttribute('aria-hidden', 'true');
     arrow.innerHTML = openIcon;

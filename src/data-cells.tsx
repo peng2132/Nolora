@@ -3,6 +3,8 @@ import {
   CalendarDays, CircleChevronDown, CircleUserRound, Hash, Image as ImageIcon, Link2, ListChecks, Percent, Sigma, SquareCheck, Star, Type, X,
 } from 'lucide-react';
 import { BlockImage } from './block-image';
+import { formatDate as localDate, formatNumber as localNumber, t } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import type { BlockImages } from './block-workspace';
 import {
   cellText, formatNumber, isFormulaError, optionsOf, ratingMax, ratingOf, validDate,
@@ -35,26 +37,28 @@ export function Avatar({ option, size = 20 }: { option: SelectOption; size?: num
 export function Tag({ option, onRemove, person }: { option: SelectOption; onRemove?: () => void; person?: boolean }) {
   if (person) return <span className="data-person">
     <Avatar option={option} />{option.name}
-    {onRemove && <button type="button" aria-label={'移除' + option.name} onMouseDown={event => event.preventDefault()}
+    {onRemove && <button type="button" aria-label={t('data.remove', { name: option.name })} onMouseDown={event => event.preventDefault()}
       onClick={event => { event.stopPropagation(); onRemove(); }}><X size={11} /></button>}
   </span>;
   return <span className="data-tag" data-color={option.color}>
     {option.name}
-    {onRemove && <button type="button" aria-label={'移除' + option.name} onMouseDown={event => event.preventDefault()}
+    {onRemove && <button type="button" aria-label={t('data.remove', { name: option.name })} onMouseDown={event => event.preventDefault()}
       onClick={event => { event.stopPropagation(); onRemove(); }}><X size={11} /></button>}
   </span>;
 }
 
 export function formatDate(value: string) {
-  const [year, month, day] = value.split('-').map(Number);
   if (!validDate(value)) return value;
-  return year === new Date().getFullYear() ? month + '月' + day + '日' : year + '/' + month + '/' + day;
+  const [year, month, day] = value.split('-').map(Number);
+  return localDate(new Date(year, month - 1, day), {
+    year: year === new Date().getFullYear() ? undefined : 'numeric', month: 'numeric', day: 'numeric',
+  });
 }
 
 export function Rating({ value, max, onChange }: { value: number; max: number; onChange?: (value: number) => void }) {
-  return <span className="data-rating" role={onChange ? 'radiogroup' : undefined} aria-label={'评分 ' + value + ' / ' + max}>
+  return <span className="data-rating" role={onChange ? 'radiogroup' : undefined} aria-label={t('data.rating', { value, max })}>
     {Array.from({ length: max }, (_, i) => onChange
-      ? <button key={i} type="button" role="radio" aria-checked={value === i + 1} aria-label={i + 1 + ' 星'} className={i < value ? 'on' : ''}
+      ? <button key={i} type="button" role="radio" aria-checked={value === i + 1} aria-label={t('data.stars', { count: i + 1 })} className={i < value ? 'on' : ''}
         onMouseDown={event => event.preventDefault()}
         onClick={event => { event.stopPropagation(); onChange(value === i + 1 ? 0 : i + 1); }}><Star size={14} /></button>
       : <Star key={i} size={13} className={i < value ? 'on' : ''} aria-hidden="true" />)}
@@ -93,6 +97,7 @@ export const CellView = memo(function CellView({ field, value, images, onToggle,
   field: DataField; value: CellValue | undefined; images?: BlockImages['loadImage'];
   onToggle?: () => void; onRate?: (value: number) => void;
 }): ReactNode {
+  const locale = useLocale();
   switch (field.type) {
     case 'select': case 'multi':
       return <span className="data-tags">{optionsOf(field, value).map(item => <Tag key={item.id} option={item} />)}</span>;
@@ -100,12 +105,14 @@ export const CellView = memo(function CellView({ field, value, images, onToggle,
       return <span className="data-tags">{optionsOf(field, value).map(item => <Tag key={item.id} option={item} person />)}</span>;
     case 'formula':
       if (isFormulaError(value)) return <span className="data-formula-error" title={cellText(field, value).slice(1)}>{cellText(field, value)}</span>;
-      if (typeof value === 'boolean') return <span className={'data-formula-bool' + (value ? ' on' : '')}>{value ? '是' : '否'}</span>;
-      return <span className={typeof value === 'number' ? 'data-number' : 'data-text'}>{cellText(field, value)}</span>;
+      if (typeof value === 'boolean') return <span className={'data-formula-bool' + (value ? ' on' : '')}>{value ? t('data.yes') : t('data.no')}</span>;
+      return <span className={typeof value === 'number' ? 'data-number' : 'data-text'}>{
+        typeof value === 'number' ? formatNumber(field, value, false, locale) : cellText(field, value)
+      }</span>;
     case 'checkbox':
       return <Checkbox checked={value === true} label={field.name} onToggle={onToggle} />;
     case 'number':
-      return typeof value === 'number' ? <span className="data-number">{formatNumber(field, value, true)}</span> : null;
+      return typeof value === 'number' ? <span className="data-number">{formatNumber(field, value, true, locale)}</span> : null;
     case 'date':
       return typeof value === 'string' && value ? <span className="data-date">{formatDate(value)}</span> : null;
     case 'url':
@@ -115,7 +122,7 @@ export const CellView = memo(function CellView({ field, value, images, onToggle,
     case 'progress': {
       if (typeof value !== 'number') return null;
       const percent = Math.round(value * 100);
-      return <span className="data-progress"><span><span style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent)) / 100})` }} data-done={percent >= 100 || undefined} /></span>{percent}%</span>;
+      return <span className="data-progress"><span><span style={{ transform: `scaleX(${Math.max(0, Math.min(100, percent)) / 100})` }} data-done={percent >= 100 || undefined} /></span>{localNumber(value, { style: 'percent' })}</span>;
     }
     case 'image':
       return Array.isArray(value) && value.length && images

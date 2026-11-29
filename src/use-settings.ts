@@ -1,5 +1,7 @@
-import { useEffect, useLayoutEffect, useState } from 'react';
-import { desktop } from './desktop';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { desktop, native } from './desktop';
+import { applyLocale, loadLocale, t, type Locale } from './i18n';
+import { useLocale } from './i18n/use-locale';
 import { prefersReducedMotion } from './motion';
 import { hydrateImageBedSecrets, loadImageBedConfig, saveImageBedConfig, type ImageBedConfig } from './image-bed';
 import type { Theme } from './types';
@@ -13,8 +15,8 @@ export const fontFamilies = {
   serif: 'var(--serif)',
   mono: 'var(--mono), "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", monospace',
 } as const;
-export const headingStyles = { sans: '现代', serif: '书卷' } as const;
-export const paragraphGaps = { normal: '常规', loose: '宽松' } as const;
+export const headingStyles = { get sans() { return t('settings.headingSans'); }, get serif() { return t('settings.headingSerif'); } } as const;
+export const paragraphGaps = { get normal() { return t('settings.paragraphNormal'); }, get loose() { return t('settings.paragraphLoose'); } } as const;
 type LineHeight = keyof typeof lineHeights;
 type FontFamily = keyof typeof fontFamilies;
 
@@ -25,6 +27,15 @@ function stored<T extends string>(key: string, allowed: Record<T, unknown>, fall
 
 /** Lightweight settings hook kept separate from SettingsDialog so initial bundle skips heavy modal UI. */
 export function useSettings() {
+  const locale = useLocale();
+  const localeRequest = useRef(0);
+  async function setLocale(next: Locale) {
+    const request = ++localeRequest.current;
+    await loadLocale(next);
+    if (request !== localeRequest.current) return;
+    if (native) await desktop.setLocale(next);
+    if (request === localeRequest.current) applyLocale(next, !native);
+  }
   const [theme, setTheme] = useState<Theme>(() => {
     const saved = localStorage.getItem('nolora.theme') as Theme | null;
     return saved && themeModes.includes(saved) ? saved : 'system';
@@ -57,7 +68,9 @@ export function useSettings() {
       if (root.dataset.theme === next) return;
       // A whole window turning from light to dark in one frame is a flash; cross-fade it instead.
       // The first paint sets the theme directly, and reduced motion keeps the instant switch.
-      const fade = root.dataset.theme && !prefersReducedMotion()
+      // The native window material behind a Mac window switches at once; fading only the page over it would
+      // show the two out of step, so there both change together.
+      const fade = root.dataset.theme && !prefersReducedMotion() && !root.classList.contains('mac-native-root')
         && (document as Document & { startViewTransition?: (update: () => void) => unknown }).startViewTransition;
       if (fade) fade.call(document, () => { root.dataset.theme = next; });
       else root.dataset.theme = next;
@@ -110,7 +123,7 @@ export function useSettings() {
     localStorage.setItem('nolora.daily-template', dailyTemplate);
   }, [dailyFolder, templateFolder, dailyTemplate]);
 
-  return { theme, setTheme, width, setWidth, showFormatBar, setShowFormatBar, imageBed, setImageBed,
+  return { locale, setLocale, theme, setTheme, width, setWidth, showFormatBar, setShowFormatBar, imageBed, setImageBed,
     fontSize, setFontSize, lineHeight, setLineHeight, fontFamily, setFontFamily,
     headingStyle, setHeadingStyle, paragraph, setParagraph, autospace, setAutospace,
     dailyFolder, setDailyFolder, templateFolder, setTemplateFolder, dailyTemplate, setDailyTemplate };

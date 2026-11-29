@@ -1,5 +1,6 @@
 import { Marked, type Token, type TokenizerAndRendererExtension, type Tokens } from 'marked';
 import { cellText, materialize, viewRecords } from './data-model';
+import { formatDate, t } from './i18n';
 import { desktop } from './desktop';
 import { renderGraphPng } from './graph-export';
 import { blockLanguage, blockName, readBlock, type DataBlock, type GraphBlock } from './note-blocks';
@@ -269,10 +270,10 @@ function inlineTokensToRuns(tokens: Token[] | undefined, inherited: Partial<Expo
         const img = token as Tokens.Image;
         const media = context.image?.(img);
         if (media) {
-          runs.push({ ...inherited, text: img.text || '图片', image: media });
+          runs.push({ ...inherited, text: img.text || t('common.image'), image: media });
         } else {
           context.onMissingImage?.();
-          runs.push({ ...inherited, text: `[${context.image ? '图片未能载入' : '图片'}: ${img.text || img.href}]` });
+          runs.push({ ...inherited, text: `[${context.image ? t('export.imageCouldNotBeLoadedLabel') : t('common.image')}: ${img.text || img.href}]` });
         }
         break;
       }
@@ -335,7 +336,7 @@ function decodeImage(blob: Blob): Promise<HTMLImageElement> {
     const img = new Image();
     // A decoded image stays drawable after its object URL is released.
     img.onload = () => { objectUrls.revoke(url); resolve(img); };
-    img.onerror = () => { objectUrls.revoke(url); reject(new Error('图片解码失败')); };
+    img.onerror = () => { objectUrls.revoke(url); reject(new Error(t('export.couldNotDecodeImage'))); };
     img.src = url;
   });
 }
@@ -373,7 +374,7 @@ async function normalizeMediaBlob(blob: Blob, embed: boolean): Promise<MediaImag
   canvas.height = Math.max(1, Math.round(height * scale));
   try {
     canvas.getContext('2d')!.drawImage(element, 0, 0, canvas.width, canvas.height);
-    const png = await canvasBlob(canvas, 'image/png', undefined, 'PNG 编码失败');
+    const png = await canvasBlob(canvas, 'image/png', undefined, t('export.couldNotEncodePng'));
     return { bytes: new Uint8Array(await png.arrayBuffer()), mime: 'image/png', ext: 'png', width, height };
   } finally {
     releaseCanvas(canvas);
@@ -418,7 +419,7 @@ async function loadImages(tokens: Token[], { loadImageBlob, onProgress, signal, 
       images.set(target, await abortable(loadImageBlob(target, signal).then(blob => normalizeMediaBlob(blob, embed)), signal));
     } catch { /* reported where the picture is used */ }
     throwIfAborted(signal);
-    onProgress?.(`正在载入图片 ${++loaded}/${targets.size}`);
+    onProgress?.(t('export.loadingImage', { current: ++loaded, count: targets.size }));
   }, signal);
   return images;
 }
@@ -443,10 +444,10 @@ async function prepareBlocks(tokens: Token[], options: PrepareOptions): Promise<
   function image(img: Tokens.Image, indent: number) {
     const media = images.get(img.href);
     if (media) {
-      push({ type: 'image', image: media, alt: img.text || '图片', caption: img.text || undefined }, indent);
+      push({ type: 'image', image: media, alt: img.text || t('common.image'), caption: img.text || undefined }, indent);
     } else {
       skippedImages++;
-      push({ type: 'paragraph', runs: [{ text: `[图片未能载入: ${img.text || img.href}]` }] }, indent);
+      push({ type: 'paragraph', runs: [{ text: t('export.imageCouldNotBeLoadedLabel2', { text: img.text || img.href }) }] }, indent);
     }
   }
 
@@ -550,7 +551,7 @@ async function prepareBlocks(tokens: Token[], options: PrepareOptions): Promise<
               } catch { /* reported below */ }
               throwIfAborted(signal);
               skippedImages++;
-              push({ type: 'paragraph', runs: [{ text: `[${blockName(parsed)}未能渲染]` }] }, indent);
+              push({ type: 'paragraph', runs: [{ text: t('export.couldNotBeRendered', { value: blockName(parsed) }) }] }, indent);
               break;
             }
           }
@@ -1573,7 +1574,7 @@ async function renderLongImagePngBlob(
   const totalH = Math.max(240, Math.ceil(padY * 2 + bodyH + footerH));
   // Canvases have a maximum edge length; a very long note is drawn smaller rather than blank.
   const maxEdge = 30000;
-  if (totalH * 0.5 > maxEdge) throw new Error('笔记过长，无法生成单张长图，请改为导出 PDF');
+  if (totalH * 0.5 > maxEdge) throw new Error(t('export.noteTooLongForSingleImageExport'));
   const scale = Math.min(2, Math.max(1, Math.floor((14000 / totalH) * 10) / 10), maxEdge / totalH);
 
   const canvas = document.createElement('canvas');
@@ -1597,9 +1598,9 @@ async function renderLongImagePngBlob(
     ctx.fillStyle = palette.muted;
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
-    ctx.fillText('由 Nolora 导出', pageWidth - padX, totalH - padY + 4);
+    ctx.fillText(t('export.byNolora'), pageWidth - padX, totalH - padY + 4);
 
-    return await canvasBlob(canvas, 'image/png', undefined, '生成长图失败');
+    return await canvasBlob(canvas, 'image/png', undefined, t('export.couldNotCreateImage'));
   } finally {
     releaseCanvas(canvas);
   }
@@ -1825,7 +1826,7 @@ async function renderPdfBlob(
 
     for (let p = 0; p < pages.length; p++) {
       throwIfAborted(signal);
-      onProgress?.(`正在生成第 ${p + 1}/${pages.length} 页`);
+      onProgress?.(t('export.generatingPage', { current: p + 1, count: pages.length }));
       texts = [];
       const links: LinkArea[] = [];
       linkSink = area => links.push(area);
@@ -1844,9 +1845,9 @@ async function renderPdfBlob(
       ctx.fillStyle = palette.muted;
       ctx.textAlign = 'center';
       ctx.textBaseline = 'middle';
-      ctx.fillText(`第 ${p + 1} / ${pages.length} 页`, pageW / 2, pageH - 28);
+      ctx.fillText(t('export.page', { current: p + 1, count: pages.length }), pageW / 2, pageH - 28);
 
-      const jpegBlob = await canvasBlob(canvas, 'image/jpeg', 0.92, 'PDF 页面生成失败');
+      const jpegBlob = await canvasBlob(canvas, 'image/jpeg', 0.92, t('export.couldNotGeneratePdfPage'));
       renderedPages.push({
         jpeg: new Uint8Array(await jpegBlob.arrayBuffer()),
         widthPx: canvas.width,
@@ -1866,11 +1867,11 @@ async function renderPdfBlob(
 /* ==================== Public Entry Point ==================== */
 
 const formatSpecs: Record<NoteExportFormat, { ext: string; filter: string; label: string }> = {
-  docx: { ext: 'docx', filter: 'Word 文档', label: 'Word 文档' },
-  pdf: { ext: 'pdf', filter: 'PDF 文档', label: 'PDF 文档' },
-  md: { ext: 'md', filter: 'Markdown 文档', label: 'Markdown' },
-  png: { ext: 'png', filter: 'PNG 图片', label: '长图' },
-  html: { ext: 'html', filter: 'HTML 网页', label: 'HTML 网页' },
+  docx: { ext: 'docx', get filter() { return t('export.wordDocument'); }, get label() { return t('export.wordDocument'); } },
+  pdf: { ext: 'pdf', get filter() { return t('export.pdfDocument'); }, get label() { return t('export.pdfDocument'); } },
+  md: { ext: 'md', get filter() { return t('export.markdownDocument'); }, label: 'Markdown' },
+  png: { ext: 'png', get filter() { return t('graph.pngImage'); }, get label() { return t('export.longImage'); } },
+  html: { ext: 'html', get filter() { return t('export.htmlPage'); }, get label() { return t('export.htmlPage'); } },
 };
 
 type Lexed = ReturnType<typeof lexNoteForExport>;
@@ -1892,7 +1893,7 @@ export async function renderNoteExport(options: NoteExportOptions, lexed?: Lexed
   }
 
   const mergedTags = [...new Set([...tags, ...frontTags])];
-  const dateText = modified ? new Intl.DateTimeFormat('zh-CN', { dateStyle: 'long' }).format(modified) : '';
+  const dateText = modified ? formatDate(modified, { dateStyle: 'long' }) : '';
   if (format === 'html') {
     return renderHtmlExport({
       title: finalTitle,
@@ -1914,11 +1915,11 @@ export async function renderNoteExport(options: NoteExportOptions, lexed?: Lexed
   const metaLine = [dateText, format === 'docx' && mergedTags.length ? mergedTags.map(t => '#' + t).join('  ') : '']
     .filter(Boolean)
     .join('   ·   ');
-  onProgress?.('正在整理内容');
+  onProgress?.(t('export.preparingContent'));
   const { blocks, skippedImages, rawFormulas } = await prepareBlocks(tokens, { ...options, embed: format === 'docx' });
   throwIfAborted(signal);
 
-  onProgress?.('正在排版');
+  onProgress?.(t('export.preparingLayout'));
   let blob: Blob;
   if (format === 'docx') {
     blob = renderDocxBlob(finalTitle, metaLine, blocks);
@@ -1953,13 +1954,13 @@ export async function exportNote(options: NoteExportOptions): Promise<NoteExport
   }
   if (signal?.aborted) return cancelled;
   const { blob, skippedImages, rawFormulas } = rendered;
-  onProgress?.('正在写入文件');
+  onProgress?.(t('export.writingFile'));
   try {
     const savedPath = await desktop.writeExportFile(target, blob);
     return { savedPath, label: spec.label, skippedImages, rawFormulas, target };
   } catch (error) {
     if (problem(error).code !== 'size') throw error;
     const megabytes = Math.max(1, Math.round(blob.size / (1024 * 1024)));
-    throw new Error(`导出的${spec.label}有 ${megabytes} MB，超过单个文件的导出上限，请拆分笔记或换一种格式`);
+    throw new Error(t('export.exportedMbAndExceedsExportLimitSplit', { label: spec.label, size: megabytes }));
   }
 }
