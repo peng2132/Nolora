@@ -7,7 +7,7 @@ For a local diff or PR, read the [root rules](AGENTS.md), then follow its links 
 - Check file boundaries, revision checks, and failure behavior on the actual paths for saves, recovery, moves, deletion, or cleanup. Loss of existing notes, drafts, attachments, or backups blocks merging.
 - After a note or workspace switch, check whether a stale save confirmation, search result, or file notification can change the new state. For input changes, check composition, confirmation, and undo order.
 - Check compatibility with existing notes and backups, IPC between the frontend and Rust, platform behavior, and index or sort results. Describe what users would see after upgrading.
-- For CI and release changes, use the [maintainer guide](docs/maintainers.en.md) to check triggers, versions, and assets. Review where signing credentials are used and how official installers are verified.
+- For CI and release changes, use the [maintainer guide](docs/maintainers.en.md) to check triggers, versions, and assets. Review where signing credentials are used and how each update signature is verified. For updater changes, check the upgrade path for each installer format and confirm that a failed save keeps the installer from starting.
 
 ## Record the outcome
 

@@ -20,13 +20,55 @@ npm run desktop -- build --ci --no-sign --target aarch64-apple-darwin --bundles 
 
 默认输出目录是 `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/`。贡献者提交打包相关改动时，在 PR 里记录试装的平台、架构和实际结果。
 
+## 更新签名
+
+桌面客户端从 GitHub Releases 的 `latest.json` 检查更新。正式构建将公钥嵌入客户端，并用对应私钥为更新包及其版本签名。Apple 签名与公证继续使用 `release` 环境中已有的 Apple 凭据。 [更新清单](https://github.com/peng2132/Nolora/releases/latest/download/latest.json)
+
+首次启用更新时，由维护者在本机生成 Tauri 更新密钥。把示例路径替换为仓库外的私密路径。 [Tauri 更新签名文档](https://v2.tauri.app/plugin/updater/#signing-updates)
+
+```sh
+npm run desktop -- signer generate --write-keys /path/to/private/nolora-updater.key
+```
+
+在 GitHub 的 **Settings → Secrets and variables → Actions** 和 **Settings → Environments → release** 中配置以下值。
+
+| 配置 | 位置 | 值 |
+| --- | --- | --- |
+| `NOLORA_UPDATER_PUBLIC_KEY` | 仓库 Actions 变量 | `.key.pub` 文件的完整内容 |
+| `TAURI_SIGNING_PRIVATE_KEY` | `release` 环境 Secret | `.key` 文件的完整内容 |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `release` 环境 Secret | 生成密钥时设置的密码，只有设置了密码才需要填写 |
+
+后续正式版继续使用同一对密钥。私钥和密码由维护者保管并安全备份。若丢失私钥，已安装的客户端无法用现有公钥验证新密钥签名的包，用户需要手动安装采用新公钥的版本。普通的源码开发和试用打包可以直接运行，只有注入更新公钥的发行构建才显示更新入口。
+
+## 发版规则
+
+每次发版都按下面的规则走，谁来准备都一样。遇到这里没写到的情况，先停下来问维护者。
+
+1. **有人要求才发版。** 维护者在当前任务里明确提出后才开始。合并发布准备 PR、启动正式发布、推送标签、部署官网，每一步都要先得到同意。上一次发版的同意不能沿用到下一次。
+2. **一个发布准备 PR。** 功能和修复的 PR 先合并。发布准备 PR 只改三处：版本号、发行说明、官网下载链接旁显示的版本号。`node scripts/check-release-version.mjs vMAJOR.MINOR.PATCH` 会检查这三处，必须通过。
+3. **版本号先商量。** 版本号高于当前 Latest。开 PR 前先和维护者确认。
+4. **发行说明写给用户看。** [`docs/releases/`](releases/) 里每个版本一个文件，先写 `## 更新内容`，再写 `## What's new`。两段讲的是同一批改动，每一条都说清楚用户会看到什么变化。升级需要手动操作时要写明。不写 PR 列表、贡献者名单、变更对比链接，也不写用户看不到的改动。下载说明由工作流补在后面，发行页上没有自动生成的内容。 [v0.1.1 的发行说明](releases/v0.1.1.md)
+5. **只通过工作流发布。** 标签、Release、附件、`latest.json` 和 `SHA256SUMS.txt` 都由 `main` 上的 `Desktop release` 生成。先勾选 `verify_only` 跑一遍，看过产物再正式发布。工作流之外保持 Release、附件和更新清单原样。
+6. **发布后保持原样。** 保留每一个已发布的标签和附件。有问题就发一个更高的补丁版本。
+7. **保证能升级。** 每个版本都用同一对更新密钥和同一个 WiX `upgradeCode`。安装包格式、附件文件名或签名方式要变动时，先由维护者决定，并把每条升级路径都测一遍。
+8. **验收后如实汇报。** 发布后核对发行页、附件和 `latest.json`，再做下面的试装。把应用图标和其他应用放在一起对比，分别看 macOS 程序坞、Windows 任务栏和 Linux 启动器。汇报版本号、标签、提交和工作流运行，列出实际试装过的平台，并写明还没验证的平台。
+9. **最后部署官网。** 新版本成为 Latest 后，征得维护者同意，在 `web/` 里运行 `npm run deploy`，让官网显示同一个版本号。
+
 ## 生成和验收发行版
 
-正式安装包的签名、公证和发布由维护者负责。
+1. 在发布准备 PR 中选一个高于当前 Latest 的版本，同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json`。新增 `docs/releases/v0.1.2.md` 写发行说明，并更新 `web/index.html` 和 `web/src/locales/` 各文件里下载链接旁的版本号。在仓库根目录用 Rust 1.95 运行 `node scripts/check-release-version.mjs v0.1.2`，将示例标签替换成待发布版本。等 `Nolora CI` 通过后合并。
+2. 从 `main` 运行 GitHub Actions 中的 `Desktop release`。要先验收，勾选 `verify_only`，在 `verified-release-assets` 中查看完整产物；这次运行不会创建标签或 Release。正式发布时取消勾选再运行，或为 `main` 上的待发布提交推送 `vMAJOR.MINOR.PATCH` 标签。手动发布时，工作流会在需要时创建标签。
+3. 工作流会核对标签、重跑回归测试，收齐下表的产物并验证每个更新签名绑定到同一版本。然后生成 `latest.json` 和 `SHA256SUMS.txt`。发行页先显示 `docs/releases/` 里的发行说明，后面接下载说明。附件齐全后，GitHub Release 才公开并成为 Latest。相同或更低版本无法覆盖当前稳定版。 [发布工作流](../.github/workflows/release.yml)
+4. 核对 GitHub 的发行说明和附件，并确认 Latest 的 `latest.json` 指向对应标签。将要校验的文件与 `SHA256SUMS.txt` 下载到同一目录，用 `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` 核对。首次安装及跨版本升级都使用临时笔记库，检查打开、新建、编辑、保存和重启后读取。
 
-1. 在发布准备 PR 中同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json` 的应用版本。在仓库根目录用 Rust 1.95 运行 `node scripts/check-release-version.mjs v0.1.0`，把示例标签替换成实际版本。
-2. PR 合并后，在 GitHub Actions 的 `Desktop release` 中从 `main` 运行工作流。也可以为 `main` 上的待发布提交推送 `vMAJOR.MINOR.PATCH` 标签。[发布工作流](../.github/workflows/release.yml) 会核对版本并重跑回归测试。
-3. 工作流生成 macOS Apple Silicon 签名 DMG，内含已公证的应用。Windows x64 提供可选择语言的 EXE，以及中英文两个 MSI。Linux x64 提供 DEB 和 AppImage。回归和安装包检查通过后，工作流计算 `SHA256SUMS.txt` 并公开发布 GitHub Release。从 `main` 手动运行时，版本标签在发布时创建。需要先验收时，勾选 `verify_only`，在 Actions 的产物中查看安装包。
-4. 核对发行说明与各平台下载文件。将要校验的安装包与 `SHA256SUMS.txt` 下载到同一目录，用 `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` 核对。试装时用临时笔记库验证打开、新建、编辑、保存和重启后读取。
+| 平台 | 下载安装 | 应用内更新 |
+| --- | --- | --- |
+| macOS（Apple 芯片） | 含已公证应用的签名 DMG | `Nolora.app.tar.gz` |
+| Windows（x64） | 可选语言的 EXE、英文 MSI、简体中文 MSI | 对应已安装的 EXE 或同语言 MSI；若无法确认 MSI 语言，客户端会提供发行页链接 |
+| Linux（x64） | DEB、AppImage | 对应已安装的包格式；DEB 可能会请求系统授权 |
 
-已有同标签发行版时，工作流会停止。若上传中断留下不完整草稿，维护者先检查已有附件，再决定补传或重建草稿。
+支持应用内更新的客户端启动后及运行期间每隔 6 小时检查一次。发现新版时，设置图标会显示小圆点。进入**设置 → 软件更新**可以手动检查、查看发行说明并选择安装时机。更新功能加入前的版本需要手动安装一次新版。
+
+试装时确认后台检查完成后编辑器仍保有焦点，设置图标显示小圆点。选择「稍后」后继续编辑，再确认安装并检查重启后能打开原笔记。Windows 分别试装 EXE 和两个语言的 MSI，Linux 分别试装 DEB 和 AppImage。各版本保持 WiX 的 `upgradeCode` 一致，让原有 MSI 可以原地升级。
+
+若上传中断留下草稿，维护者检查附件后再处理草稿。正式发布后保留原标签和产物，修正通过下一个更高的补丁版本发布。单独的 `Package macOS` 仅在 Actions 中保留签名打包产物，稳定版本通过 `Desktop release` 发布。

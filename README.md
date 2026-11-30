@@ -57,6 +57,8 @@ The library is a folder of `.md` files. Whiteboards, diagrams, and tables are st
 
 Find the installers and SHA-256 checksums on the [latest release page](https://github.com/peng2132/Nolora/releases/latest).
 
+When a new version is available, a small dot appears on the Settings icon. Open **Settings → Software update** to check your version, read the release notes, or install when you are ready.
+
 On first launch, select **Open folder** to choose an existing Markdown folder or create an empty one for your notes. In an editable note, use **Insert block** on the toolbar or type `/` on a new line to add a block. Use ⌘K or Ctrl+K to search the library.
 
 ## Run from source
