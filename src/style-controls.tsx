@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react';
+import type { CSSProperties, ReactNode } from 'react';
 import { formatNumber, t } from './i18n';
 import * as Popover from '@radix-ui/react-popover';
 import { Type } from 'lucide-react';
@@ -26,6 +26,22 @@ export function SegmentedControl<T extends string>({ name, label, options, value
         </label>
       ))}
     </div>
+  );
+}
+
+/** One switch on a settings row: the label on the leading side, the switch on the trailing side. */
+export function ToggleRow({ label, checked, disabled, onChange }: {
+  label: ReactNode; checked: boolean; disabled?: boolean; onChange: (checked: boolean) => void;
+}) {
+  return (
+    <label className="mac-row mac-row-toggle">
+      <span className="mac-row-label">{label}</span>
+      <span className="settings-toggle">
+        <input type="checkbox" role="switch" className="sr-only" checked={checked} disabled={disabled}
+          onChange={event => onChange(event.target.checked)} />
+        <span aria-hidden="true" />
+      </span>
+    </label>
   );
 }
 
@@ -78,14 +94,7 @@ export function StyleControls({ settings, name }: { settings: Settings; name: st
           <span className="mac-row-label">{t('settings.bodyFont')}</span>
           <SegmentedControl name={name + '-family'} label={t('settings.bodyFont')} options={families()} value={settings.fontFamily} onChange={settings.setFontFamily} />
         </div>
-        <label className="mac-row mac-row-toggle">
-          <span className="mac-row-label">{t('settings.autoSpacing')}</span>
-          <span className="settings-toggle">
-            <input type="checkbox" role="switch" className="sr-only" checked={settings.autospace}
-              onChange={event => settings.setAutospace(event.target.checked)} />
-            <span aria-hidden="true" />
-          </span>
-        </label>
+        <ToggleRow label={t('settings.autoSpacing')} checked={settings.autospace} onChange={settings.setAutospace} />
       </div>
     </div>
   );

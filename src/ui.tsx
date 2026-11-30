@@ -108,9 +108,9 @@ export function MenuItem({ children, icon, shortcut, selected, danger, context, 
   </Item>;
 }
 
-export function Modal({ open, onOpenChange, title, description, children, className = '', onOpenAutoFocus }: {
+export function Modal({ open, onOpenChange, title, description, children, className = '', onOpenAutoFocus, closeDisabled }: {
   open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string;
-  children: ReactNode; className?: string;
+  children: ReactNode; className?: string; closeDisabled?: boolean;
   onOpenAutoFocus?: ComponentPropsWithoutRef<typeof Dialog.Content>['onOpenAutoFocus'];
 }) {
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -124,7 +124,7 @@ export function Modal({ open, onOpenChange, title, description, children, classN
         {...(description ? {} : { 'aria-describedby': undefined })}>
         <header className="modal-header">
           <Dialog.Title>{title}</Dialog.Title>
-          <Dialog.Close asChild><IconButton label={t('common.close')}><CloseIcon size={18} /></IconButton></Dialog.Close>
+          <Dialog.Close asChild><IconButton label={t('common.close')} disabled={closeDisabled}><CloseIcon size={18} /></IconButton></Dialog.Close>
         </header>
         {description && <Dialog.Description className="modal-description">{description}</Dialog.Description>}
         {children}

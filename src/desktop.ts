@@ -105,9 +105,17 @@ const local = (sessionId: string) => sessionId === exampleSession;
 const fileLimit = 100 * 1024 * 1024;
 const request = <T>(command: string, sessionId: string, args = {}) => invoke<T>(command, { sessionId, ...args });
 
+export type DesktopUpdateInfo = {
+  version: string;
+  target: string | null;
+  manualInstall: boolean;
+  restartAfterInstall: boolean;
+};
+
 export const desktop = {
   appLocale: () => invoke<Locale>('app_locale'),
   setLocale: (locale: Locale) => invoke<void>('set_locale', { locale }),
+  updateInfo: () => native ? invoke<DesktopUpdateInfo | null>('update_info') : Promise.resolve(null),
   async restore(): Promise<Workspace> {
     return native ? invoke<Workspace>('restore_workspace') : exampleWorkspace();
   },
@@ -115,7 +123,7 @@ export const desktop = {
   /** Opens a folder `restoreBackup` just created; the host refuses any other path. */
   openRestored: (path: string) => invoke<Workspace>('open_restored', { path }),
   closeVault: () => invoke<void>('close_vault'),
-  finishClose: () => invoke<void>('finish_close'),
+  finishClose: (restart = false) => invoke<void>('finish_close', { restart }),
   /** Tells the host the window heard the close request, so it does not offer a forced quit. */
   ackClose: () => native ? invoke<void>('ack_close') : Promise.resolve(),
   copyText: (text: string) => native ? writeText(text) : navigator.clipboard.writeText(text),

@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
-  Archive, CloudUpload, Eye, EyeOff, HardDrive,
-  Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, Sun,
+  Check, CloudUpload, Eye, EyeOff, HardDrive,
+  Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, RefreshCw, Sun,
 } from 'lucide-react';
 import { desktop, mac, modifier, native } from './desktop';
+import { releasesUrl, type DesktopUpdate } from './desktop-update';
 import { exampleSession } from './examples';
-import { CopyIcon, EditIcon, RestoreIcon, RevealIcon, TrashIcon } from './icons';
+import { CopyIcon, EditIcon, RevealIcon } from './icons';
 import { formatMessage, formatNumber, isLocale, languages, t, type MessageKey } from './i18n';
 import {
   customPresets, defaultImageBedConfig, flushImageBedConfig, previewImageTarget, testImageBedConfig,
@@ -15,9 +16,11 @@ import { BackupSettings } from './backup-settings';
 import { shortcutGroups } from './shell-commands';
 import { confirmsUpload, setConfirmsUpload } from './upload-confirm';
 import { problem, type BackupResult, type Vault, type VaultStats } from './types';
-import { Modal } from './ui';
-import { StyleControls } from './style-controls';
+import { IconButton, Modal } from './ui';
+import { StyleControls, ToggleRow } from './style-controls';
 import { useSettings } from './use-settings';
+import { version as buildVersion } from '../package.json';
+import appIcon from '../src-tauri/icons/128x128@2x.png';
 
 export { useSettings };
 
@@ -28,6 +31,7 @@ const sections = [
   ['imageBed', 'settings.imageHosting', CloudUpload],
   ['storage', 'settings.storageBackup', HardDrive],
   ['shortcuts', 'settings.shortcuts', Keyboard],
+  ['updates', 'update.title', RefreshCw],
 ] as const;
 const imageBedProviders: ReadonlyArray<{ id: ImageBedProvider; name: MessageKey; hint: MessageKey }> = [
   { id: 'local', name: 'settings.localLibrary', hint: 'settings.localLibraryHint' },
@@ -51,7 +55,7 @@ function InlineConfirm({ text, action, busy, onCancel, onConfirm, children }: {
   return <div className="settings-confirm" role="alertdialog" aria-label={text}>
     <strong>{text}</strong>
     {children}
-    <div className="settings-backup-actions">
+    <div className="settings-actions">
       <button type="button" className="button" disabled={busy} onClick={onCancel}>{t('common.cancel')}</button>
       <button type="button" className="button destructive" disabled={busy} onClick={onConfirm}>
         {busy && <LoaderCircle size={14} className="spin" />}{action}
@@ -62,7 +66,7 @@ function InlineConfirm({ text, action, busy, onCancel, onConfirm, children }: {
 
 const emptyJson = (text: string) => !text.trim() || text.replace(/\s+/g, '') === '{}';
 
-export function SettingsDialog({ open, onOpenChange, settings, vault, session, onOpenVault, onOpenRestored, onRevealVault, notify, flush, templates = [] }: {
+export function SettingsDialog({ open, onOpenChange, settings, vault, session, onOpenVault, onOpenRestored, onRevealVault, notify, flush, updater, templates = [] }: {
   open: boolean;
   /** Paths of the notes in the template folder. */
   templates?: string[];
@@ -74,11 +78,14 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   /** Opens a folder a backup was just restored into as the library. */
   onOpenRestored?(path: string): void;
   onRevealVault?(): void;
+  updater: DesktopUpdate | null;
   notify?(message: string): void;
   /** Writes unsaved editor text to disk, so storage tools see the notes as they are now. */
   flush?(): Promise<void>;
 }) {
   const [section, setSection] = useState<(typeof sections)[number][0]>('appearance');
+  // The pane title draws a rule once its content has scrolled under it.
+  const [scrolled, setScrolled] = useState(false);
   const [confirmUpload, setConfirmUpload] = useState(confirmsUpload);
   const selectedSection = useRef<HTMLButtonElement>(null);
   const [stats, setStats] = useState<VaultStats | null>(null);
@@ -319,34 +326,31 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
 
   const vaultPathText = stats?.path ?? vault?.path ?? (isExample ? t('settings.exampleMemory') : t('settings.notLoaded'));
   const previewPath = previewImageTarget(bed);
+  const sectionTitle = t(sections.find(([id]) => id === section)![1]);
+  const provider = imageBedProviders.find(item => item.id === bed.provider);
 
-  return <Modal open={open} onOpenChange={onOpenChange} title={t('settings.title')} className="settings-modal" onOpenAutoFocus={event => {
+  return <Modal open={open} onOpenChange={next => { if (!updater?.installing) onOpenChange(next); }} closeDisabled={updater?.installing}
+    title={t('settings.title')} className="settings-modal" onOpenAutoFocus={event => {
     if (!selectedSection.current) return;
     event.preventDefault();
     selectedSection.current.focus();
   }}>
     <div className="settings-layout">
       <nav className="settings-nav" aria-label={t('settings.categories')}>
-        {sections.map(([id, label, Icon]) => <button type="button" key={id} ref={section === id ? selectedSection : undefined}
-          aria-pressed={section === id} aria-controls="settings-content" onClick={() => setSection(id)}><Icon /><span>{t(label)}</span></button>)}
+        {sections.map(([id, label, Icon]) => {
+          const version = id === 'updates' ? updater?.noticeVersion : undefined;
+          return <button type="button" key={id} ref={section === id ? selectedSection : undefined}
+            aria-pressed={section === id} aria-controls="settings-content" disabled={updater?.installing}
+            data-update-available={!!version || undefined} aria-description={version ? t('update.available', { version }) : undefined}
+            onClick={() => { setSection(id); setScrolled(false); }}><Icon /><span>{t(label)}</span></button>;
+        })}
       </nav>
-      <div id="settings-content" className="settings-content">
-        <div key={section} className="settings-content-inner">
-          {section === 'appearance' && <>
-            <h3 className="mac-section-title">{t('settings.language')}</h3>
-            <div className="mac-group">
-              <label className="mac-row">
-                <span className="mac-row-label">{t('settings.interfaceLanguage')}</span>
-                <select className="mac-row-input" value={settings.locale} onChange={event => {
-                  const next = event.currentTarget.value;
-                  if (isLocale(next)) void settings.setLocale(next).catch(error => notify?.(problem(error).message));
-                }}>
-                  {Object.entries(languages).map(([id, name]) => <option key={id} value={id} lang={id}>{name}</option>)}
-                </select>
-              </label>
-            </div>
-            <h3 className="mac-section-title">{t('settings.appearance')}</h3>
-            <div className="mac-group">
+      <div id="settings-content" className="settings-content" data-scrolled={scrolled || undefined}>
+        <h3 className="settings-pane-title">{sectionTitle}</h3>
+        {/* Keyed by section, so every pane opens at its top. */}
+        <div key={section} className="settings-scroll" onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}>
+          <div className="settings-content-inner">
+            {section === 'appearance' && <div className="mac-group">
               <div className="mac-row">
                 <span className="mac-row-label">{t('settings.theme')}</span>
                 <div className="settings-options" role="radiogroup" aria-label={t('settings.theme')}
@@ -358,326 +362,291 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                   </label>)}
                 </div>
               </div>
-            </div>
-          </>}
-          {section === 'editor' && <>
-            <div className="mac-group">
-              <label className="mac-row mac-row-toggle">
-                <span className="mac-row-label">{t('settings.formatBar')}</span>
-                <span className="settings-toggle">
-                  <input type="checkbox" role="switch" className="sr-only" checked={settings.showFormatBar}
-                    onChange={event => settings.setShowFormatBar(event.target.checked)} />
-                  <span aria-hidden="true" />
-                </span>
-              </label>
-            </div>
-            <h3 className="mac-section-title">{t('settings.pageStyle')}</h3>
-            <StyleControls settings={settings} name="settings" />
-            <h3 className="mac-section-title">{t('settings.dailyTemplates')}</h3>
-            <div className="mac-group">
               <label className="mac-row">
-                <span className="mac-row-label">{t('settings.dailyFolder')}<small>{t('settings.openTodayShortcut', { shortcut: modifier + ' ⇧ D' })}</small></span>
-                <input className="mac-row-input" type="text" value={settings.dailyFolder} placeholder="日记" maxLength={120}
-                  onChange={event => settings.setDailyFolder(event.target.value.replace(/^\/+/, ''))} />
-              </label>
-              <label className="mac-row">
-                <span className="mac-row-label">{t('settings.templateFolder')}</span>
-                <input className="mac-row-input" type="text" value={settings.templateFolder} placeholder="模板" maxLength={120}
-                  onChange={event => settings.setTemplateFolder(event.target.value.replace(/^\/+/, ''))} />
-              </label>
-              <label className="mac-row">
-                <span className="mac-row-label">{t('settings.dailyTemplate')}<small>{t('settings.supportedVariables', { variables: '{{title}} {{date}} {{time}}' })}</small></span>
-                <select className="mac-row-input" value={settings.dailyTemplate} onChange={event => settings.setDailyTemplate(event.target.value)}>
-                  <option value="">{t('settings.noTemplate')}</option>
-                  {settings.dailyTemplate && !templates.includes(settings.dailyTemplate) &&
-                    <option value={settings.dailyTemplate}>{t('settings.missingTemplate', { path: settings.dailyTemplate })}</option>}
-                  {templates.map(path => <option key={path} value={path}>{path}</option>)}
+                <span className="mac-row-label">{t('settings.interfaceLanguage')}</span>
+                <select className="mac-row-input" value={settings.locale} onChange={event => {
+                  const next = event.currentTarget.value;
+                  if (isLocale(next)) void settings.setLocale(next).catch(error => notify?.(problem(error).message));
+                }}>
+                  {Object.entries(languages).map(([id, name]) => <option key={id} value={id} lang={id}>{name}</option>)}
                 </select>
               </label>
-            </div>
-          </>}
-          {section === 'imageBed' && <div className="settings-image-bed">
-            <section className="settings-storage-section">
-              <div className="settings-storage-head"><strong>{t('settings.imageStorage')}</strong></div>
-              <div className="image-bed-providers" role="radiogroup" aria-label={t('settings.imageStorage')}>
+            </div>}
+            {section === 'editor' && <>
+              <div className="mac-group">
+                <ToggleRow label={t('settings.formatBar')} checked={settings.showFormatBar} onChange={settings.setShowFormatBar} />
+              </div>
+              <h4 className="mac-section-title">{t('settings.pageStyle')}</h4>
+              <StyleControls settings={settings} name="settings" />
+              <h4 className="mac-section-title">{t('settings.dailyTemplates')}</h4>
+              <div className="mac-group">
+                <label className="mac-row">
+                  <span className="mac-row-label">{t('settings.dailyFolder')}<small>{t('settings.openTodayShortcut', { shortcut: modifier + ' ⇧ D' })}</small></span>
+                  <input className="mac-row-input" type="text" value={settings.dailyFolder} placeholder="日记" maxLength={120}
+                    onChange={event => settings.setDailyFolder(event.target.value.replace(/^\/+/, ''))} />
+                </label>
+                <label className="mac-row">
+                  <span className="mac-row-label">{t('settings.templateFolder')}</span>
+                  <input className="mac-row-input" type="text" value={settings.templateFolder} placeholder="模板" maxLength={120}
+                    onChange={event => settings.setTemplateFolder(event.target.value.replace(/^\/+/, ''))} />
+                </label>
+                <label className="mac-row">
+                  <span className="mac-row-label">{t('settings.dailyTemplate')}<small>{t('settings.supportedVariables', { variables: '{{title}} {{date}} {{time}}' })}</small></span>
+                  <select className="mac-row-input" value={settings.dailyTemplate} onChange={event => settings.setDailyTemplate(event.target.value)}>
+                    <option value="">{t('settings.noTemplate')}</option>
+                    {settings.dailyTemplate && !templates.includes(settings.dailyTemplate) &&
+                      <option value={settings.dailyTemplate}>{t('settings.missingTemplate', { path: settings.dailyTemplate })}</option>}
+                    {templates.map(path => <option key={path} value={path}>{path}</option>)}
+                  </select>
+                </label>
+              </div>
+            </>}
+            {section === 'imageBed' && <div className="settings-image-bed">
+              <h4 className="mac-section-title">{t('settings.imageStorage')}</h4>
+              <div className="mac-group" role="radiogroup" aria-label={t('settings.imageStorage')}>
                 {imageBedProviders.map(item => (
-                  <button type="button" key={item.id} className="image-bed-card"
+                  <button type="button" key={item.id} className="mac-row settings-choice"
                     role="radio" aria-checked={bed.provider === item.id}
                     onClick={() => patchBed({ provider: item.id })}>
-                    <strong>{t(item.name)}</strong>
-                    <span>{t(item.hint)}</span>
+                    <span className="mac-row-label">{t(item.name)}<small>{t(item.hint)}</small></span>
+                    <Check className="settings-choice-check" aria-hidden="true" />
                   </button>
                 ))}
               </div>
-            </section>
 
-            <section className="settings-storage-section settings-bed-card">
-              <label className="settings-toggle">
-                {t('settings.useTimestampsInFileNamesPreventCollisions')}
-                <input type="checkbox" role="switch" className="sr-only" checked={bed.timestampRename}
-                  onChange={event => patchBed({ timestampRename: event.target.checked })} />
-                <span aria-hidden="true" />
-              </label>
-              {bed.timestampRename && <label className="settings-field">
-                <span>{t('settings.namingTemplate')} <small>{t('settings.supportedVariables', { variables: '{year} {month} {day} {timestamp} {rand} {name}' })}</small></span>
-                <input type="text" value={bed.nameTemplate} placeholder="{timestamp}-{rand}"
-                  onChange={event => patchBed({ nameTemplate: event.target.value })} />
-              </label>}
-              <div className="settings-preview-chip">
-                <span>{t('settings.pathPreview')}</span>
-                <code>{previewPath}</code>
+              <div className="mac-group settings-form">
+                <ToggleRow label={t('settings.useTimestampsInFileNamesPreventCollisions')} checked={bed.timestampRename}
+                  onChange={timestampRename => patchBed({ timestampRename })} />
+                {bed.timestampRename && <Field label={t('settings.namingTemplate')}
+                  hint={t('settings.supportedVariables', { variables: '{year} {month} {day} {timestamp} {rand} {name}' })}>
+                  <input className="mac-row-input" type="text" value={bed.nameTemplate} placeholder="{timestamp}-{rand}"
+                    onChange={event => patchBed({ nameTemplate: event.target.value })} />
+                </Field>}
+                <div className="mac-row">
+                  <span className="mac-row-label">{t('settings.pathPreview')}</span>
+                  <code className="settings-path settings-path-value">{previewPath}</code>
+                </div>
+                {bed.provider !== 'local' && <ToggleRow label={t('settings.askBeforeUploadingPastedOrDroppedImages')} checked={confirmUpload}
+                  onChange={checked => { setConfirmsUpload(checked); setConfirmUpload(checked); }} />}
+                {bed.provider !== 'local' && <ToggleRow label={t('settings.saveLocalAssetsIfUploadFails')} checked={bed.fallbackToLocal}
+                  onChange={fallbackToLocal => patchBed({ fallbackToLocal })} />}
               </div>
-              {bed.provider !== 'local' && <label className="settings-toggle">
-                {t('settings.askBeforeUploadingPastedOrDroppedImages')}
-                <input type="checkbox" role="switch" className="sr-only" checked={confirmUpload}
-                  onChange={event => { setConfirmsUpload(event.target.checked); setConfirmUpload(event.target.checked); }} />
-                <span aria-hidden="true" />
-              </label>}
-              {bed.provider !== 'local' && <label className="settings-toggle">
-                {t('settings.saveLocalAssetsIfUploadFails')}
-                <input type="checkbox" role="switch" className="sr-only" checked={bed.fallbackToLocal}
-                  onChange={event => patchBed({ fallbackToLocal: event.target.checked })} />
-                <span aria-hidden="true" />
-              </label>}
-            </section>
 
-            {bed.provider === 'local' && <div className="settings-bed-info">
-              {formatMessage('settings.localImageStorage', { assets: <code key="assets">assets/</code> })}
-            </div>}
+              {bed.provider === 'local' && <p className="settings-note-tip">
+                {formatMessage('settings.localImageStorage', { assets: <code key="assets">assets/</code> })}
+              </p>}
 
-            {bed.provider === 'picgo' && <section className="settings-storage-section settings-bed-card">
-              <label className="settings-field">
-                <span>{t('settings.picgoServerUrl')}</span>
-                <input type="url" value={bed.picgo.endpoint} placeholder="http://127.0.0.1:36677/upload"
-                  onChange={event => patchBed({ picgo: { endpoint: event.currentTarget.value } })} />
-              </label>
-              <p className="settings-note-tip">
-                {formatMessage('settings.picgoInstructions', { port: <code key="port">36677</code> })}
-              </p>
-            </section>}
+              {bed.provider !== 'local' && provider && <h4 className="mac-section-title">{t(provider.name)}</h4>}
 
-            {bed.provider === 's3' && <section className="settings-storage-section settings-bed-card">
-              <div className="settings-field-grid">
-                <label className="settings-field">
-                  <span>{t('imageHosting.endpoint')}</span>
-                  <input type="text" value={bed.s3.endpoint} placeholder="https://xxx.r2.cloudflarestorage.com"
+              {bed.provider === 'picgo' && <>
+                <div className="mac-group settings-form">
+                  <Field label={t('settings.picgoServerUrl')}>
+                    <input className="mac-row-input" type="url" value={bed.picgo.endpoint} placeholder="http://127.0.0.1:36677/upload"
+                      onChange={event => patchBed({ picgo: { endpoint: event.currentTarget.value } })} />
+                  </Field>
+                </div>
+                <p className="settings-note-tip">
+                  {formatMessage('settings.picgoInstructions', { port: <code key="port">36677</code> })}
+                </p>
+              </>}
+
+              {bed.provider === 's3' && <div className="mac-group settings-form">
+                <Field label={t('imageHosting.endpoint')}>
+                  <input className="mac-row-input" type="text" value={bed.s3.endpoint} placeholder="https://xxx.r2.cloudflarestorage.com"
                     onChange={event => patchS3({ endpoint: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.bucketName')}</span>
-                  <input type="text" value={bed.s3.bucket} placeholder="my-notes-images"
+                </Field>
+                <Field label={t('settings.bucketName')}>
+                  <input className="mac-row-input" type="text" value={bed.s3.bucket} placeholder="my-notes-images"
                     onChange={event => patchS3({ bucket: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.region')}</span>
-                  <input type="text" value={bed.s3.region} placeholder={t('settings.autoOrUsEast1')}
+                </Field>
+                <Field label={t('settings.region')}>
+                  <input className="mac-row-input" type="text" value={bed.s3.region} placeholder={t('settings.autoOrUsEast1')}
                     onChange={event => patchS3({ region: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.pathPrefix')}</span>
-                  <input type="text" value={bed.s3.pathPrefix} placeholder="nolora/{year}/{month}"
+                </Field>
+                <Field label={t('settings.pathPrefix')}>
+                  <input className="mac-row-input" type="text" value={bed.s3.pathPrefix} placeholder="nolora/{year}/{month}"
                     onChange={event => patchS3({ pathPrefix: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>AccessKey ID</span>
-                  <input type="text" value={bed.s3.accessKeyId} placeholder={t('settings.enterAccessKeyId')} autoComplete="off" spellCheck={false}
+                </Field>
+                <Field label="AccessKey ID">
+                  <input className="mac-row-input" type="text" value={bed.s3.accessKeyId} placeholder={t('settings.enterAccessKeyId')} autoComplete="off" spellCheck={false}
                     onChange={event => patchS3({ accessKeyId: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>SecretAccessKey</span>
+                </Field>
+                <Field label="SecretAccessKey">
                   <div className="settings-secret-input">
-                    <input type={showS3Secret ? 'text' : 'password'} value={bed.s3.secretAccessKey} placeholder={t('settings.enterSecretAccessKey')} autoComplete="off" spellCheck={false}
+                    <input className="mac-row-input" type={showS3Secret ? 'text' : 'password'} value={bed.s3.secretAccessKey} placeholder={t('settings.enterSecretAccessKey')} autoComplete="off" spellCheck={false}
                       onChange={event => patchS3({ secretAccessKey: event.target.value })} />
                     <button type="button" aria-label={showS3Secret ? t('settings.hideSecretKey') : t('settings.showSecretKey')} onClick={() => setShowS3Secret(v => !v)}>
                       {showS3Secret ? <EyeOff size={14} /> : <Eye size={14} />}
                     </button>
                   </div>
-                </label>
-              </div>
-              <label className="settings-field">
-                <span>{t('settings.customPublicDomainOrCdnOptional')}</span>
-                <input type="url" value={bed.s3.customDomain} placeholder="https://img.example.com"
-                  onChange={event => patchS3({ customDomain: event.target.value })} />
-              </label>
-              <label className="settings-toggle">
-                {t('settings.usePathStyleUrlsRecommendedForMinio')}
-                <input type="checkbox" role="switch" className="sr-only" checked={bed.s3.forcePathStyle}
-                  onChange={event => patchS3({ forcePathStyle: event.target.checked })} />
-                <span aria-hidden="true" />
-              </label>
-            </section>}
+                </Field>
+                <Field label={t('settings.customPublicDomainOrCdnOptional')}>
+                  <input className="mac-row-input" type="url" value={bed.s3.customDomain} placeholder="https://img.example.com"
+                    onChange={event => patchS3({ customDomain: event.target.value })} />
+                </Field>
+                <ToggleRow label={t('settings.usePathStyleUrlsRecommendedForMinio')} checked={bed.s3.forcePathStyle}
+                  onChange={forcePathStyle => patchS3({ forcePathStyle })} />
+              </div>}
 
-            {bed.provider === 'github' && <section className="settings-storage-section settings-bed-card">
-              <div className="settings-field-grid">
-                <label className="settings-field">
-                  <span>{t('settings.repositoryOwnerRepo')}</span>
-                  <input type="text" value={bed.github.repo} placeholder="username/note-images"
+              {bed.provider === 'github' && <div className="mac-group settings-form">
+                <Field label={t('settings.repositoryOwnerRepo')}>
+                  <input className="mac-row-input" type="text" value={bed.github.repo} placeholder="username/note-images"
                     onChange={event => patchGithub({ repo: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.branch')}</span>
-                  <input type="text" value={bed.github.branch} placeholder="main"
+                </Field>
+                <Field label={t('settings.branch')}>
+                  <input className="mac-row-input" type="text" value={bed.github.branch} placeholder="main"
                     onChange={event => patchGithub({ branch: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.storagePathPrefix')}</span>
-                  <input type="text" value={bed.github.pathPrefix} placeholder="images/{year}/{month}"
+                </Field>
+                <Field label={t('settings.storagePathPrefix')}>
+                  <input className="mac-row-input" type="text" value={bed.github.pathPrefix} placeholder="images/{year}/{month}"
                     onChange={event => patchGithub({ pathPrefix: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('imageHosting.personalAccessToken')}</span>
+                </Field>
+                <Field label={t('imageHosting.personalAccessToken')}>
                   <div className="settings-secret-input">
-                    <input type={showGithubToken ? 'text' : 'password'} value={bed.github.token} placeholder="ghp_... / github_pat_..." autoComplete="off" spellCheck={false}
+                    <input className="mac-row-input" type={showGithubToken ? 'text' : 'password'} value={bed.github.token} placeholder="ghp_... / github_pat_..." autoComplete="off" spellCheck={false}
                       onChange={event => patchGithub({ token: event.target.value })} />
                     <button type="button" aria-label={showGithubToken ? t('settings.hideToken') : t('settings.showToken')} onClick={() => setShowGithubToken(v => !v)}>
                       {showGithubToken ? <EyeOff size={14} /> : <Eye size={14} />}
                     </button>
                   </div>
-                </label>
-              </div>
-              <label className="settings-field">
-                <span>{t('settings.customCdnDomainOptional')}</span>
-                <input type="url" value={bed.github.customDomain} placeholder="https://cdn.jsdelivr.net/gh/user/repo@main"
-                  onChange={event => patchGithub({ customDomain: event.target.value })} />
-              </label>
-            </section>}
+                </Field>
+                <Field label={t('settings.customCdnDomainOptional')}>
+                  <input className="mac-row-input" type="url" value={bed.github.customDomain} placeholder="https://cdn.jsdelivr.net/gh/user/repo@main"
+                    onChange={event => patchGithub({ customDomain: event.target.value })} />
+                </Field>
+              </div>}
 
-            {bed.provider === 'custom' && <section className="settings-storage-section settings-bed-card">
-              <div className="settings-presets">
-                <span>{t('settings.presets')}</span>
-                {Object.entries(customPresets).map(([key, preset]) => (
-                  <button type="button" key={key} className="button"
-                    onClick={() => { if (customFilled) setPendingPreset(key); else applyPreset(key); }}>
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-              {pendingPreset && customPresets[pendingPreset] && <InlineConfirm
-                text={t('settings.applyPresetReplaceUrlRequestHeadersAnd', { label: customPresets[pendingPreset].label })}
-                action={t('settings.replace')} onCancel={() => setPendingPreset(null)} onConfirm={() => applyPreset(pendingPreset)} />}
-              <label className="settings-field">
-                <span>{t('settings.uploadApiUrl')}</span>
-                <input type="url" value={bed.custom.endpoint} placeholder={endpointHint ? t(endpointHint) : 'https://api.example.com/upload'}
-                  onChange={event => patchCustom({ endpoint: event.target.value })} />
-              </label>
-              <div className="settings-field-grid">
-                <label className="settings-field">
-                  <span>{t('settings.requestMethod')}</span>
-                  <select className="block-control" value={bed.custom.method}
-                    onChange={event => patchCustom({ method: event.target.value === 'PUT' ? 'PUT' : 'POST' })}>
-                    <option value="POST">POST</option>
-                    <option value="PUT">PUT</option>
-                  </select>
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.uploadFormat')}</span>
-                  <select className="block-control" value={bed.custom.uploadMode}
-                    onChange={event => patchCustom({ uploadMode: event.target.value as CustomUploadMode })}>
-                    <option value="multipart">multipart/form-data</option>
-                    <option value="binary">{t('settings.rawBinaryBody')}</option>
-                    <option value="json-base64">JSON Base64</option>
-                  </select>
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.fileFieldNameFormOrJson')}</span>
-                  <input type="text" value={bed.custom.fileField} placeholder="file"
-                    onChange={event => patchCustom({ fileField: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.imageUrlInResponseJsonPath')}</span>
-                  <input type="text" value={bed.custom.responseUrlPath} placeholder="data.links.url"
-                    onChange={event => patchCustom({ responseUrlPath: event.target.value })} />
-                </label>
-              </div>
-              <div className="settings-field-grid">
-                <label className="settings-field">
-                  <span>{t('settings.customRequestHeadersJson')}
+              {bed.provider === 'custom' && <>
+                {pendingPreset && customPresets[pendingPreset] && <InlineConfirm
+                  text={t('settings.applyPresetReplaceUrlRequestHeadersAnd', { label: customPresets[pendingPreset].label })}
+                  action={t('settings.replace')} onCancel={() => setPendingPreset(null)} onConfirm={() => applyPreset(pendingPreset)} />}
+                <div className="mac-group settings-form">
+                  <div className="mac-row settings-presets">
+                    <span className="mac-row-label">{t('settings.presets')}</span>
+                    <span className="mac-row-actions">
+                      {Object.entries(customPresets).map(([key, preset]) => (
+                        <button type="button" key={key} className="button"
+                          onClick={() => { if (customFilled) setPendingPreset(key); else applyPreset(key); }}>
+                          {preset.label}
+                        </button>
+                      ))}
+                    </span>
+                  </div>
+                  <Field label={t('settings.uploadApiUrl')}>
+                    <input className="mac-row-input" type="url" value={bed.custom.endpoint} placeholder={endpointHint ? t(endpointHint) : 'https://api.example.com/upload'}
+                      onChange={event => patchCustom({ endpoint: event.target.value })} />
+                  </Field>
+                  <Field label={t('settings.requestMethod')}>
+                    <select className="mac-row-input" value={bed.custom.method}
+                      onChange={event => patchCustom({ method: event.target.value === 'PUT' ? 'PUT' : 'POST' })}>
+                      <option value="POST">POST</option>
+                      <option value="PUT">PUT</option>
+                    </select>
+                  </Field>
+                  <Field label={t('settings.uploadFormat')}>
+                    <select className="mac-row-input" value={bed.custom.uploadMode}
+                      onChange={event => patchCustom({ uploadMode: event.target.value as CustomUploadMode })}>
+                      <option value="multipart">multipart/form-data</option>
+                      <option value="binary">{t('settings.rawBinaryBody')}</option>
+                      <option value="json-base64">JSON Base64</option>
+                    </select>
+                  </Field>
+                  <Field label={t('settings.fileFieldNameFormOrJson')}>
+                    <input className="mac-row-input" type="text" value={bed.custom.fileField} placeholder="file"
+                      onChange={event => patchCustom({ fileField: event.target.value })} />
+                  </Field>
+                  <Field label={t('settings.imageUrlInResponseJsonPath')}>
+                    <input className="mac-row-input" type="text" value={bed.custom.responseUrlPath} placeholder="data.links.url"
+                      onChange={event => patchCustom({ responseUrlPath: event.target.value })} />
+                  </Field>
+                  <Field stack label={<>{t('settings.customRequestHeadersJson')}
                     {!emptyJson(bed.custom.headersJson) && <button type="button" className="text-button settings-reveal"
                       aria-pressed={showHeaders} onClick={event => { event.preventDefault(); setShowHeaders(value => !value); }}>
                       {showHeaders ? <EyeOff size={12} /> : <Eye size={12} />}{showHeaders ? t('settings.hide') : t('common.show')}
-                    </button>}
-                  </span>
-                  {/* Request headers usually carry the token, so they are masked like the other secrets. */}
-                  <textarea rows={3} spellCheck={false} autoComplete="off" value={bed.custom.headersJson} placeholder='{"Authorization": "Bearer ..."}'
-                    className={!showHeaders && !emptyJson(bed.custom.headersJson) ? 'is-masked' : undefined}
-                    onChange={event => patchCustom({ headersJson: event.target.value })} />
-                </label>
-                <label className="settings-field">
-                  <span>{t('settings.extraFormOrJsonFields')}</span>
-                  <textarea rows={3} spellCheck={false} value={bed.custom.extraFieldsJson} placeholder="{}"
-                    onChange={event => patchCustom({ extraFieldsJson: event.target.value })} />
-                </label>
-              </div>
-              <label className="settings-field">
-                <span>{t('settings.customUrlPrefixForRelativePathsOptional')}</span>
-                <input type="url" value={bed.custom.urlPrefix} placeholder="https://img.example.com"
-                  onChange={event => patchCustom({ urlPrefix: event.target.value })} />
-              </label>
-            </section>}
+                    </button>}</>}>
+                    {/* Request headers usually carry the token, so they are masked like the other secrets. */}
+                    <textarea rows={3} spellCheck={false} autoComplete="off" value={bed.custom.headersJson} placeholder='{"Authorization": "Bearer ..."}'
+                      className={'mac-row-input' + (!showHeaders && !emptyJson(bed.custom.headersJson) ? ' is-masked' : '')}
+                      onChange={event => patchCustom({ headersJson: event.target.value })} />
+                  </Field>
+                  <Field stack label={t('settings.extraFormOrJsonFields')}>
+                    <textarea className="mac-row-input" rows={3} spellCheck={false} value={bed.custom.extraFieldsJson} placeholder="{}"
+                      onChange={event => patchCustom({ extraFieldsJson: event.target.value })} />
+                  </Field>
+                  <Field stack label={t('settings.customUrlPrefixForRelativePathsOptional')}>
+                    <input className="mac-row-input" type="url" value={bed.custom.urlPrefix} placeholder="https://img.example.com"
+                      onChange={event => patchCustom({ urlPrefix: event.target.value })} />
+                  </Field>
+                </div>
+              </>}
 
-            {bed.provider !== 'local' && <div className="settings-backup-actions">
-              <button type="button" className="button primary" disabled={testingUpload} onClick={() => void runTestUpload()}>
-                {testingUpload ? <LoaderCircle size={14} className="spin" /> : <CloudUpload size={14} />}
-                {t('imageHosting.test')}
-              </button>
-              <button type="button" className="button" disabled={testingUpload}
-                onClick={() => { if (providerFilled) setConfirmReset(true); else resetCurrentProvider(); }}>
-                <RestoreIcon size={14} />{t('imageHosting.reset')}
-              </button>
+              {bed.provider !== 'local' && <div className="settings-actions">
+                <button type="button" className="button" disabled={testingUpload}
+                  onClick={() => { if (providerFilled) setConfirmReset(true); else resetCurrentProvider(); }}>
+                  {t('imageHosting.reset')}
+                </button>
+                <button type="button" className="button primary" disabled={testingUpload} onClick={() => void runTestUpload()}>
+                  {testingUpload && <LoaderCircle size={14} className="spin" />}
+                  {t('imageHosting.test')}
+                </button>
+              </div>}
+              {confirmReset && bed.provider !== 'local' && <InlineConfirm text={t('settings.restoringDefaultsClearsUrlAndCredentialsFor')}
+                action={t('settings.clearAndRestore')} onCancel={() => setConfirmReset(false)} onConfirm={resetCurrentProvider} />}
+              {testResult && <p className={'settings-test-result ' + (testResult.ok ? 'is-ok' : 'is-error')} role="status">
+                {testResult.text}
+              </p>}
             </div>}
-            {confirmReset && bed.provider !== 'local' && <InlineConfirm text={t('settings.restoringDefaultsClearsUrlAndCredentialsFor')}
-              action={t('settings.clearAndRestore')} onCancel={() => setConfirmReset(false)} onConfirm={resetCurrentProvider} />}
-            {testResult && <p className={'settings-test-result ' + (testResult.ok ? 'is-ok' : 'is-error')} role="status">
-              {testResult.text}
-            </p>}
-          </div>}
-          {section === 'storage' && <div className="settings-storage">
-            <section className="settings-storage-section">
-              <div className="settings-storage-head">
-                <strong>{vault?.name ? t('settings.currentLibraryName', {
-                  name: isExample ? t('library.example') : vault.name,
-                }) : t('settings.currentLibrary')}</strong>
-                {onOpenVault && <button type="button" className="text-button" onClick={onOpenVault}>{t('settings.changeFolder')}</button>}
+            {section === 'storage' && <>
+              <h4 className="mac-section-title">{vault?.name ? t('settings.currentLibraryName', {
+                name: isExample ? t('library.example') : vault.name,
+              }) : t('settings.currentLibrary')}</h4>
+              <div className="mac-group">
+                <div className="mac-row">
+                  <code className="settings-path" title={vaultPathText}>{vaultPathText}</code>
+                  <span className="mac-row-actions">
+                    {stats?.path && !isExample && <>
+                      <IconButton label={t('common.copyPath')} onClick={() => {
+                        void desktop.copyText(stats.path).then(() => notify?.(t('settings.libraryPathCopied')));
+                      }}><CopyIcon size={14} /></IconButton>
+                      {onRevealVault && <IconButton label={mac ? t('settings.showInFinder') : t('settings.openFolder')} onClick={onRevealVault}>
+                        <RevealIcon size={14} />
+                      </IconButton>}
+                    </>}
+                    {onOpenVault && <button type="button" className="button" onClick={onOpenVault}>{t('settings.changeFolder')}</button>}
+                  </span>
+                </div>
               </div>
-              <div className="settings-path-row">
-                <code title={vaultPathText}>{vaultPathText}</code>
-                {stats?.path && !isExample && <>
-                  <button type="button" className="button" title={t('common.copyPath')} onClick={() => {
-                    void desktop.copyText(stats.path).then(() => notify?.(t('settings.libraryPathCopied')));
-                  }}><CopyIcon size={13} />{t('code.copy')}</button>
-                  {onRevealVault && <button type="button" className="button" onClick={onRevealVault}>
-                    <RevealIcon size={13} />{mac ? t('settings.showInFinder') : t('settings.openFolder')}
-                  </button>}
-                </>}
-              </div>
-            </section>
+              <p className="settings-note-tip">
+                {formatMessage('settings.libraryStorage', { extension: <code key="extension">.md</code>, assets: <code key="assets">assets/</code> })}
+              </p>
 
-            <section className="settings-storage-section">
-              <div className="settings-storage-head">
-                <strong>{t('settings.storageUsage')}</strong>
-                {loadingStats && <LoaderCircle size={13} className="spin" />}
-              </div>
-              <div className="settings-stats-grid">
-                <div className="settings-stat-card"><span>{t('backup.notes')}</span><strong>{stats ? formatNumber(stats.notes) : '—'}</strong></div>
-                <div className="settings-stat-card"><span>{t('common.folder')}</span><strong>{stats ? formatNumber(stats.folders) : '—'}</strong></div>
-                <div className="settings-stat-card"><span>{t('backup.images')}</span><strong>{stats ? formatNumber(stats.images) : '—'}</strong></div>
-                <div className="settings-stat-card"><span>{t('settings.totalSize')}</span><strong>{stats ? formatBytes(stats.totalBytes) : '—'}</strong></div>
-              </div>
+              <h4 className="mac-section-title">{t('settings.storageUsage')}{loadingStats && <LoaderCircle size={12} className="spin" />}</h4>
+              <dl className="mac-group settings-stats">
+                <div><dt>{t('backup.notes')}</dt><dd>{stats ? formatNumber(stats.notes) : '—'}</dd></div>
+                <div><dt>{t('common.folder')}</dt><dd>{stats ? formatNumber(stats.folders) : '—'}</dd></div>
+                <div><dt>{t('backup.images')}</dt><dd>{stats ? formatNumber(stats.images) : '—'}</dd></div>
+                <div><dt>{t('settings.totalSize')}</dt><dd>{stats ? formatBytes(stats.totalBytes) : '—'}</dd></div>
+              </dl>
               {!!stats?.leftovers && <p className="settings-note-tip">{t('backup.leftoverFiles', { count: stats.leftovers })}</p>}
-            </section>
 
-            <section className="settings-storage-section">
-              <div className="settings-storage-head"><strong>{t('settings.backupAndImageCleanup')}</strong></div>
-              <div className="settings-backup-actions">
-                <button type="button" className="button primary" disabled={backingUp || isExample} onClick={() => void runBackup()}>
-                  {backingUp ? <LoaderCircle size={14} className="spin" /> : <Archive size={14} />}
-                  {t('backup.exportLibrary')}
-                </button>
-                <button type="button" className="button" disabled={cleaning || backingUp || isExample || !stats?.orphanImages || !!orphans}
-                  onClick={() => void reviewCleanup()}>
-                  {cleaning && !orphans ? <LoaderCircle size={14} className="spin" /> : <TrashIcon size={14} />}
-                  {stats ? t('backup.reviewOrphanCount', { count: stats.orphanImages }) : t('backup.reviewOrphans')}
-                </button>
+              <h4 className="mac-section-title">{t('settings.backupAndImageCleanup')}</h4>
+              <div className="mac-group">
+                <div className="mac-row">
+                  <span className="mac-row-label">{t('backup.exportLibrary')}</span>
+                  <button type="button" className="button" disabled={backingUp || isExample} onClick={() => void runBackup()}>
+                    {backingUp && <LoaderCircle size={14} className="spin" />}{t('common.export')}
+                  </button>
+                </div>
+                <div className="mac-row">
+                  <span className="mac-row-label">{t('backup.orphanImages')}</span>
+                  <span className="mac-row-actions">
+                    <span className="mac-row-value">{stats ? formatNumber(stats.orphanImages) : '—'}</span>
+                    <button type="button" className="button" disabled={cleaning || backingUp || isExample || !stats?.orphanImages || !!orphans}
+                      onClick={() => void reviewCleanup()}>
+                      {cleaning && !orphans && <LoaderCircle size={14} className="spin" />}{t('backup.reviewOrphans')}
+                    </button>
+                  </span>
+                </div>
               </div>
               {orphans && <InlineConfirm text={t('backup.confirmTrashImages', { count: orphans.length })} action={t('note.trash')} busy={cleaning}
                 onCancel={() => setOrphans(null)} onConfirm={() => void runCleanup()}>
@@ -695,24 +664,62 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                   {backup.skipped > backup.skippedPaths.length && <li>{t('backup.moreSkippedItems', { count: backup.skipped - backup.skippedPaths.length })}</li>}
                 </ul>
               </details>}
-              <p className="settings-note-tip">
-                {formatMessage('settings.libraryStorage', { extension: <code key="extension">.md</code>, assets: <code key="assets">assets/</code> })}
-              </p>
-            </section>
-            {vault && session && !isExample && <BackupSettings vault={vault} session={session} disabled={!native}
-              flush={flush ?? (() => Promise.resolve())} notify={notify} onOpenRestored={onOpenRestored} />}
-          </div>}
-          {section === 'shortcuts' && shortcutGroups().map(group => <section key={group.name} className="settings-shortcut-group">
-            <h3 className="mac-section-title">{group.name}</h3>
-            <dl className="settings-shortcuts mac-group">
-              {group.items.map(([label, keys]) => <div key={label} className="mac-row">
-                <dt>{label}</dt>
-                <dd><kbd>{keys}</kbd></dd>
-              </div>)}
-            </dl>
-          </section>)}
+              {vault && session && !isExample && <BackupSettings vault={vault} session={session} disabled={!native}
+                flush={flush ?? (() => Promise.resolve())} notify={notify} onOpenRestored={onOpenRestored} />}
+            </>}
+            {section === 'shortcuts' && shortcutGroups().map(group => <section key={group.name} className="settings-shortcut-group">
+              <h4 className="mac-section-title">{group.name}</h4>
+              <dl className="settings-shortcuts mac-group">
+                {group.items.map(([label, keys]) => <div key={label} className="mac-row">
+                  <dt>{label}</dt>
+                  <dd><kbd>{keys}</kbd></dd>
+                </div>)}
+              </dl>
+            </section>)}
+            {section === 'updates' && <SoftwareUpdates updater={updater} />}
+          </div>
         </div>
       </div>
     </div>
   </Modal>;
+}
+
+/** A labelled control on one row. `stack` puts the control under its label, for values that need the full width. */
+function Field({ label, hint, stack, children }: { label: ReactNode; hint?: string; stack?: boolean; children: ReactNode }) {
+  return <label className={stack ? 'mac-row mac-row-stack' : 'mac-row'}>
+    <span className="mac-row-label">{label}{hint && <small>{hint}</small>}</span>
+    {children}
+  </label>;
+}
+
+function SoftwareUpdates({ updater }: { updater: DesktopUpdate | null }) {
+  const { status = 'idle', version = buildVersion, availableVersion, noticeVersion, installing, manualInstall, progress } = updater ?? {};
+  const hasActions = availableVersion && status !== 'checking' && !installing;
+  const message = status === 'idle' ? null : status === 'available'
+    ? t('update.available', { version: availableVersion })
+    : t(`update.${status}`);
+
+  return <div className="mac-group">
+    <div className="mac-row settings-update-version">
+      <img src={appIcon} alt="" width={40} height={40} draggable={false} />
+      <span className="mac-row-label"><strong>Nolora</strong><small>{t('update.currentVersion', { version })}</small></span>
+      {updater
+        ? <button type="button" className="button" disabled={status === 'checking' || installing} onClick={updater.check}>{t('update.check')}</button>
+        : <button type="button" className="button" onClick={() => void desktop.openExternal(releasesUrl).catch(console.error)}>{t('update.viewRelease')}</button>}
+    </div>
+    {updater && message && <div className="mac-row settings-update-details">
+      <div className="settings-update-message">
+        <p role={status.endsWith('Failed') ? 'alert' : 'status'}>{message}</p>
+        {status === 'downloading' && <progress max={100} value={progress} aria-label={t('update.downloading')} />}
+        {manualInstall && hasActions && <p>{t('update.msiLanguage')}</p>}
+        {!manualInstall && hasActions && <button type="button" className="text-button" onClick={updater.openRelease}>{t('update.releaseNotes')}</button>}
+      </div>
+      {hasActions && <span className="mac-row-actions">
+        {noticeVersion && <button type="button" className="button" onClick={updater.defer}>{t('update.later')}</button>}
+        {manualInstall
+          ? <button type="button" className="button primary" onClick={updater.openRelease}>{t('update.viewRelease')}</button>
+          : <button type="button" className="button primary" onClick={updater.install}>{t('update.install')}</button>}
+      </span>}
+    </div>}
+  </div>;
 }

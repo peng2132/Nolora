@@ -90,6 +90,11 @@ function installHost(spec) {
         case 'plugin:event|unlisten': return;
         case 'app_locale': return locale;
         case 'set_locale': locale = args.locale; return;
+        case 'update_info': return spec.updater ?? null;
+        case 'plugin:updater|check':
+          return spec.updater ? { rid: 81, currentVersion: spec.updater.version, version: '0.1.2', rawJson: {} } : null;
+        case 'plugin:updater|download': return 82;
+        case 'plugin:updater|install': case 'plugin:resources|close': case 'finish_close': case 'open_external': return;
         case 'load_secret': return null;
         case 'store_secret': case 'set_window_theme': case 'refresh_library': case 'checkpoint_draft': case 'confirm_save': return;
         case 'restore_workspace':
@@ -107,6 +112,7 @@ function installHost(spec) {
         case 'read_doc': return documentAt(args.path);
         case 'disk_revision': return 'initial';
         case 'save_doc':
+          if (spec.updateSaveError) throw new Error('Fixture note could not be saved');
           documents[args.snapshot.path] = args.snapshot.text;
           return { id: 'commit', editSeq: args.snapshot.editSeq, revision: 'initial' };
         case 'render_preview':

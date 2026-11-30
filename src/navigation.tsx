@@ -177,12 +177,13 @@ function duplicateLocations(notes: Note[]) {
  * `notes` is the catalog's shape (see `shapeOf`): it, and so this whole tree, stays as it is while
  * autosaves only move a note's modification time.
  */
-export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrder, onFolderOrder, onFolderMove, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onNewNote, onFolderAction, onSettings, onDrafts, onExample, open, drawerState, navigationVisible, listOpen, onToggle, graphOpen, onGraph }: {
+export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrder, onFolderOrder, onFolderMove, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onNewNote, onFolderAction, onSettings, updateNotice, onDrafts, onExample, open, drawerState, navigationVisible, listOpen, onToggle, graphOpen, onGraph }: {
   vault: Vault | null; notes: Note[]; folders: string[]; folderOrder?: string[]; onFolderOrder(order: string[]): Promise<boolean>;
   onFolderMove(from: string, to: string, order: string[]): Promise<boolean>;
   indexing: boolean; favorites: string[]; scope: Scope; onScope: (scope: Scope) => void;
   activePath?: string; onNote: (path: string, click?: RowClick) => void; actions: NoteActionOptions;
   onSearch: () => void; onOpenVault: () => void; onFolder: () => void; onNewNote: () => void; onSettings: () => void;
+  updateNotice?: string;
   onFolderAction: (action: FolderAction, path: string) => void; onRevealVault: () => void;
   onDrafts: () => void; onExample: () => void; open: boolean; drawerState?: 'open' | 'closed'; navigationVisible: boolean;
   listOpen: boolean; onToggle: () => void;
@@ -658,7 +659,8 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
               <LibraryActions options={actions} onOpenVault={onOpenVault} onRevealVault={onRevealVault} onDrafts={onDrafts} onExample={onExample} />
             </MenuContent>
           </Menu.Root>
-          <IconButton className="sidebar-settings" label={t('settings.title')} shortcut={modifier + ' ,'} onClick={onSettings}><SettingsIcon /></IconButton>
+          <IconButton className="sidebar-settings" label={t('settings.title')} shortcut={modifier + ' ,'}
+            aria-description={updateNotice} data-update-available={!!updateNotice || undefined} onClick={onSettings}><SettingsIcon /></IconButton>
         </div>
       </div>
     </aside>}

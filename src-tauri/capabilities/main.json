@@ -6,11 +6,15 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:resources:allow-close",
     "core:window:allow-start-dragging",
     "core:window:allow-internal-toggle-maximize",
     "clipboard-manager:allow-write-text",
     "clipboard-manager:allow-write-image",
-    "clipboard-manager:allow-read-text"
+    "clipboard-manager:allow-read-text",
+    "updater:allow-check",
+    "updater:allow-download",
+    "updater:allow-install"
   ]
 }
 
