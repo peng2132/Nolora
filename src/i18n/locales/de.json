@@ -1046,6 +1046,8 @@
   "library.readOnly": "Diese Bibliothek ist schreibgeschützt.",
   "library.root": "Stammordner",
   "library.viewExample": "Beispielbibliothek anzeigen",
+  "library.welcomeDescription": "Wähle einen Ordner mit deinen Notizen oder erstelle einen leeren Ordner. Nolora speichert deine Notizen dort als Markdown-Dateien.",
+  "library.welcomeTitle": "Mit einem Ordner beginnen",
   "math.applyEnter": "Anwenden ({value} + Eingabetaste)",
   "math.checkBracketsAndCommandSpelling": "Prüfe die Klammern und die Schreibweise der Befehle.",
   "math.formulaPlaceholder": "Gib eine TeX-Formel ein, etwa {example} oder {fraction}",

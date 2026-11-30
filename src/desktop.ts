@@ -109,9 +109,7 @@ export const desktop = {
   appLocale: () => invoke<Locale>('app_locale'),
   setLocale: (locale: Locale) => invoke<void>('set_locale', { locale }),
   async restore(): Promise<Workspace> {
-    if (!native) return exampleWorkspace();
-    const restored = await invoke<Workspace>('restore_workspace');
-    return restored.vault ? restored : { ...exampleWorkspace(), notice: restored.notice };
+    return native ? invoke<Workspace>('restore_workspace') : exampleWorkspace();
   },
   openVault: () => invoke<Workspace | null>('open_vault'),
   /** Opens a folder `restoreBackup` just created; the host refuses any other path. */

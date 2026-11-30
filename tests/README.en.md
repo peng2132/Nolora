@@ -48,6 +48,7 @@ Set `FC_PATH` to the path printed by the failure. Filter by test ID, then pass t
 | Restoring a backup overwrote an existing folder, or a damaged archive left a partial restore | R09 |
 | Corrupt settings or preferences prevented recovery, and repeated close requests reset an already confirmed state | R13, R14 |
 | An unsupported system language fell back to Simplified Chinese or caused a later supported language to be ignored | L01, U10 |
+| A fresh desktop launch opened the example library instead of waiting for a folder, including after the file picker was canceled | U14 |
 | Rich-text context queries exceeded document bounds, composition replaced the wrong range, old actions were submitted twice, or candidate confirmation and Enter were combined incorrectly in undo history | N01, N02, N04 |
 | Changing the clock or pressing keys very close together caused input confirmation to be matched to the wrong action | N03 |
 | On first typing a Markdown heading at any level, its hash signs, space, following text, or indentation reached the editor out of order | N05 |

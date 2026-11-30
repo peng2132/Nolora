@@ -8,7 +8,7 @@ import * as Toolbar from '@radix-ui/react-toolbar';
 import {
   ArrowLeft, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Download, FileCode,
   Globe, Image, ImagePlus, LoaderCircle, Maximize2, Minimize2,
-  PanelRight, PanelTopClose, PanelTopOpen, Printer, Redo2, Undo2,
+  PanelRight, PanelTopClose, PanelTopOpen, Printer, Redo2, Settings2, Undo2,
   Bold, Italic, List, ListChecks, Quote, Code,
 } from 'lucide-react';
 import {
@@ -58,6 +58,7 @@ import {
   type Catalog, type Draft, type ExportTarget, type Match, type NoteDocument, type Preferences, type Scope,
   type SearchScope, type Snapshot, type Vault, type Workspace,
 } from './types';
+import appIcon from '../src-tauri/icons/128x128@2x.png';
 import './styles.css';
 import './settings.css';
 
@@ -115,6 +116,7 @@ function NoteWordCount({ view, text, mode }: { view: () => EditorView | null; te
 export default function App() {
   const buffer = useNoteBuffer();
   const [vault, setVault] = useState<Vault | null>(null);
+  const [restoringLibrary, setRestoringLibrary] = useState(native);
   const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
   const catalogRef = useRef(catalog);
   catalogRef.current = catalog;
@@ -190,11 +192,12 @@ export default function App() {
   const canFormat = mode !== 'read' && !!doc?.writable;
   const session = vault?.sessionId;
   const sample = session === exampleSession;
-  const drawerOpen = compact && sidebar && !focusMode;
+  const needsLibrary = native && !vault;
+  const drawerOpen = !needsLibrary && compact && sidebar && !focusMode;
   const drawerPresence = usePresence(drawerOpen, 200);
   const toastPresence = usePresence(!!message, 150);
-  const navigationVisible = !focusMode && (compact ? drawerPresence.mounted : !hideSidebar);
-  const noteListVisible = !graph && !focusMode && (compact ? true : listOpen);
+  const navigationVisible = !needsLibrary && !focusMode && (compact ? drawerPresence.mounted : !hideSidebar);
+  const noteListVisible = !needsLibrary && !graph && !focusMode && (compact || listOpen);
 
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('mac-native-root', native && mac);
@@ -320,13 +323,17 @@ export default function App() {
   }
 
   function activate(workspace: Workspace) {
+    const { vault, document, notice } = workspace;
+    if (!vault) {
+      if (notice) notify(problem(notice).message);
+      return;
+    }
     clearAttachmentCache();
-    const { vault, document } = workspace;
-    const id = vault?.sessionId ?? exampleSession;
+    const id = vault.sessionId;
     currentSession.current = id;
     catalogGeneration.current = 0;
     setVault(vault);
-    setPreferences(vault?.preferences ?? emptyPreferences);
+    setPreferences(vault.preferences);
     setCatalog(id === exampleSession ? emptyCatalog : { ...emptyCatalog, indexing: true });
     setScope(all);
     setListOpen(false);
@@ -339,7 +346,7 @@ export default function App() {
     setFocusEditor(!!document?.writable && id !== exampleSession);
     setMode('write');
     buffer.load(id, document);
-    if (workspace.notice) notify(problem(workspace.notice).message);
+    if (notice) notify(problem(notice).message);
     void refresh(id).catch(error => notify(problem(error).message));
   }
 
@@ -414,6 +421,7 @@ export default function App() {
 
   async function chooseVault(create = false) {
     if (!native) { notify(t('app.openLocalFolderInNoloraDesktopApp')); return; }
+    if (restoringLibrary) return;
     await run(async () => {
       const workspace = await desktop.openVault();
       if (!workspace?.vault) return;
@@ -976,8 +984,9 @@ export default function App() {
       if (active && !currentSession.current) events.current.activate(workspace);
     }).catch(error => {
       if (!active || currentSession.current) return;
-      events.current.activate(exampleWorkspace());
       events.current.notify(problem(error).message);
+    }).finally(() => {
+      if (active) setRestoringLibrary(false);
     });
     function receiveCatalogUpdate(id: string, generation: number, apply: (previous: Catalog) => Catalog) {
       if (!active || currentSession.current !== id || generation <= catalogGeneration.current) return false;
@@ -1243,11 +1252,12 @@ export default function App() {
   return <TooltipProvider delayDuration={450} skipDelayDuration={200} disableHoverableContent>
     <div className={'app-shell' + (native && mac ? ' mac-native' : '') + (focusMode ? ' focus-mode' : '') +
       (hideSidebar ? ' sidebar-hidden' : '') + (noteListVisible && !compact ? ' with-list' : '') +
-      (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '')} style={panes.style}>
+      (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '') +
+      (needsLibrary ? ' library-setup' : '')} style={panes.style}>
       {panes.separator}
       {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
         tabIndex={-1} aria-label={t('app.closeNavigation')} onClick={() => setSidebar(false)} />}
-      <Sidebar vault={vault} notes={shape} folders={catalog.folders} folderOrder={preferences.folderOrder} onFolderOrder={onFolderOrder} onFolderMove={onFolderMove}
+      {!needsLibrary && <Sidebar vault={vault} notes={shape} folders={catalog.folders} folderOrder={preferences.folderOrder} onFolderOrder={onFolderOrder} onFolderMove={onFolderMove}
         indexing={catalog.indexing} favorites={preferences.favorites} scope={scope} onScope={onScope}
         activePath={graph ? undefined : doc?.path} onNote={onNote} actions={noteActions}
         graphOpen={!!graph} onGraph={onGraph}
@@ -1255,7 +1265,7 @@ export default function App() {
         onRevealVault={onRevealVault} onFolderAction={onFolderAction}
         onSettings={onSettings} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
         drawerState={compact ? drawerPresence.state : undefined}
-        navigationVisible={navigationVisible} listOpen={listOpen} onToggle={onToggleSidebar} onNewNote={onNewNote} />
+        navigationVisible={navigationVisible} listOpen={listOpen} onToggle={onToggleSidebar} onNewNote={onNewNote} />}
       <NoteList notes={shown} scope={scope} activePath={doc?.path} favorites={preferences.favorites} actions={noteActions}
         indexing={catalog.indexing} skipped={catalog.skipped} visible={noteListVisible} inert={drawerOpen}
         swapMotion={!compact && hasSwapped.current} onNew={onNewNote} onSelect={onListNote}
@@ -1263,8 +1273,10 @@ export default function App() {
         onClose={!compact ? onCloseList : undefined}
         showSidebarToggle={compact || hideSidebar}
         onToggleSidebar={onToggleSidebar} />
-      <main className="work-area" aria-label={t('common.note')} hidden={!!graph} inert={drawerOpen}>
-        <header className="workspace-toolbar" data-tauri-drag-region="deep">
+      <main className="work-area" aria-label={t(needsLibrary ? 'library.open' : 'common.note')} hidden={!!graph} inert={drawerOpen}>
+        {needsLibrary ? <header className="workspace-toolbar library-setup-toolbar" data-tauri-drag-region="deep">
+          <IconButton label={t('settings.title')} onClick={onSettings}><Settings2 size={16} /></IconButton>
+        </header> : <header className="workspace-toolbar" data-tauri-drag-region="deep">
           <div className="breadcrumbs">
             <IconButton className="back-to-list" label={t('app.backNoteList')} onClick={() => { setMobileNote(false); setFocusMode(false); }}><ArrowLeft size={18} /></IconButton>
             {!navigationVisible && (!noteListVisible || mobileNote) && !focusMode && (
@@ -1349,7 +1361,7 @@ export default function App() {
               </MenuContent>
             </Menu.Root>
           </div>}
-        </header>
+        </header>}
         {/* One unpinned tab would only repeat the title in the breadcrumb. */}
         {!focusMode && (tabs.tabs.length > 1 || tabs.tabs.some(tab => tab.pinned)) && <TabStrip tabs={tabs.tabs} activePath={doc?.path}
           title={path => noteAt(catalog.notes, path)?.title || noteName(path)}
@@ -1429,7 +1441,19 @@ export default function App() {
               notes={shape} title={note?.title || noteName(doc.path)} writable={!!vault?.writable && !sample}
               view={() => buffer.active.current?.view ?? null} onOpen={openAt} notify={notify} />}
           </div>
-        </> : <div className="empty-document">
+        </> : needsLibrary ? <section className="library-welcome" aria-labelledby="library-welcome-title" aria-busy={restoringLibrary || busy}>
+          <div className="library-welcome-content">
+            <img src={appIcon} alt="" width={92} height={92} draggable={false} />
+            <h1 id="library-welcome-title">{t('library.welcomeTitle')}</h1>
+            <p id="library-welcome-description">{t('library.welcomeDescription')}</p>
+            {restoringLibrary ? <div className="library-welcome-loading" role="status">
+              <LoaderCircle size={17} className="spin" />{t('common.opening')}
+            </div> : <button type="button" className="button primary" aria-describedby="library-welcome-description"
+              autoFocus disabled={busy} onClick={onOpenVault}>
+              <FolderOpenIcon size={17} />{t('library.openFolder')}
+            </button>}
+          </div>
+        </section> : <div className="empty-document">
           <h1>{vault ? t('note.select') : t('library.open')}</h1>
           <div className="empty-document-actions">
             {(sample || vault?.writable) && <button type="button" className="button" onClick={() => newNote()}>

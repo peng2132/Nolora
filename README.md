@@ -1,53 +1,79 @@
-# ![Nolora · Where a single thought slowly grows into a universe.](docs/assets/nolora-readme.en.webp)
+<h1><img src="docs/assets/nolora-readme.en.webp" alt="Nolora · Where a single thought slowly grows into a universe."></h1>
 
-[简体中文](README.zh-CN.md)
+<p align="center">
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-Nolora is an offline Markdown notebook for desktop. Open a folder to browse, edit, and search the Markdown notes inside it. On the first launch, Nolora shows a sample library you can explore.
+<p align="center"><strong>An open-source Markdown notebook for macOS, Windows, and Linux.</strong></p>
 
-Check [GitHub Releases](https://github.com/peng2132/Nolora/releases) for published builds and their supported platforms, or build from source using the steps below.
+<p align="center">
+  Write in a folder on your computer. Add a whiteboard, a mind map, or a multiview table right inside a note. Your library works offline.
+</p>
 
-- Find notes by folder, tag, recent activity, or favorites. Use ⌘K / Ctrl+K to search titles, tags, and note content. You can also search just one of those fields.
-- Right-click a note row or click its ellipsis to favorite the note, copy a Markdown link, or manage the file. Paste the copied link into the note you have open.
-- The editor renders Markdown as you type and shows editable markup on the line containing the cursor. Use ⌘E / Ctrl+E to switch to full source. Open reading mode and the outline from the note menu.
-- In an editable note, type `/` at the start of a line, after a space, or after Chinese text. After Chinese text, also type the first letter of the command. You can search commands with **Insert** in the toolbar. Click a block to open its workspace, or double-click a shape to edit its text. Canvases support freehand drawing, shapes, connectors, and images from the library. **Save** writes changes to the note. **Back to note** saves them too.
-- The editor saves changes after a pause. Use ⌘S / Ctrl+S to save immediately. If there is a write conflict, save a copy, load the version on disk, or keep your edits. If you keep your edits, the replaced version goes into history.
-- **Version History…** in the note menu lists autosaves and replaced disk versions. Compare a version with the current text line by line, copy it, or restore it. Restoring a version can be undone. When viewing a copy of the original bytes, you can select the text encoding.
-- Type `[[` to link to another note, or `[[note#` to choose a heading within it. Type `#` to autocomplete existing tags. The tag row below the title adds or removes tags in front matter. Tags such as `project/client-a` appear in a hierarchy in the sidebar.
-- After you rename or move a note or folder, Nolora offers to update links that point to it.
-- The outline and backlinks are in the right panel. Use ⌘⇧O / Ctrl+Shift+O to open the outline. Backlinks show the line containing each link. You can also find notes that mention the title and turn those mentions into links.
-- Open notes appear as tabs. Use ⌘W to close a tab, ⌘⇧T to reopen it, and ⌘1 through ⌘9 to switch tabs. You can pin and reorder tabs. Command-click or middle-click a note in the sidebar to open it in a new tab.
-- Command-click or Shift-click to select several notes, then move, favorite, or trash them together. You can also drag notes onto a sidebar folder to move them.
-- Use ⌘⇧D / Ctrl+Shift+D to open today's daily note at `日记/YYYY-MM-DD.md`. Notes in the `模板` folder can serve as templates with `{{title}} {{date}} {{time}} {{weekday}}` placeholders. Change these folders and the daily note template in Settings.
-- Paste or drop files to store them in the library and insert links. Command-click a link in the editor, or click it in reading mode, to open the file in a system app. With remote image hosting configured, Nolora asks whether to upload a pasted image or keep it local. You can cancel an upload in progress.
-- Content pasted from the web, Word, or WeChat Official Account articles is converted to Markdown. Use ⌘⇧V to paste plain text.
-- In **Storage & backup**, schedule daily or weekly backups, set how many to keep, or restore a ZIP backup to a new folder. Find the full keyboard shortcut list in Settings.
+<p align="center">
+  <strong><a href="https://github.com/peng2132/Nolora/releases/latest">Download Nolora</a></strong> ·
+  <a href="#screenshots">Screenshots</a> ·
+  <a href="#run-from-source">Run from source</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
-## Run locally
+## Screenshots
 
-Install Node.js 22.12+, Rust 1.95, and the Tauri 2 build dependencies for your platform. Follow the [development setup](CONTRIBUTING.en.md#local-development), then start the desktop development build.
+These screenshots show *The Quiet Atlas*, a fictional field journal opened in Nolora’s English interface on macOS.
+
+### Markdown notes
+
+Write in the live Markdown editor or switch to source or reading mode. Link notes with `[[note title]]`, search titles, tags, or full text, and use the right pane to see the outline or backlinks.
+
+![A field note in Nolora with folders and favorites on the left, Markdown in the center, and the outline on the right.](docs/assets/showcase/notes.en.webp)
+
+### Whiteboards
+
+Sketch a walking route with a pen, shapes, sticky notes, and connectors. You can add images from the library and open the board again from the note that contains it.
+
+![A riverside route drawn on Nolora’s whiteboard, with connected stops, freehand ink, and three sticky notes.](docs/assets/showcase/whiteboard.en.webp)
+
+### Mind maps and flowcharts
+
+Grow a question into branches, keep related ideas together, and switch layouts as the map grows. Use a flowchart block when you want to diagram a process.
+
+![A mind map that organizes the field guide into places, fieldwork, archival material, and publishing.](docs/assets/showcase/mind-map.en.webp)
+
+### Multiview tables
+
+Track visits with typed fields for dates, status, ratings, and checkboxes. Filter, sort, or group records and use the same data in grid, kanban, gallery, and calendar views.
+
+![A visit log in Nolora’s grid view with colored status fields, dates, and star ratings.](docs/assets/showcase/table.en.webp)
+
+The library is a folder of `.md` files. Whiteboards, diagrams, and tables are stored as blocks inside those notes. Nolora includes daily notes and templates, local attachments, version history, and scheduled ZIP backups.
+
+## Get started
+
+| Platform | Installation |
+| --- | --- |
+| macOS (Apple Silicon) | Open the `.dmg` and drag Nolora into Applications. |
+| Windows (x64) | Run the `.msi` or `.exe` installer. |
+| Linux (x64) | Install the `.deb` package, or make the `.AppImage` executable and run it. |
+
+Find the installers and SHA-256 checksums on the [latest release page](https://github.com/peng2132/Nolora/releases/latest).
+
+On first launch, select **Open folder** to choose an existing Markdown folder or create an empty one for your notes. In an editable note, use **Insert block** on the toolbar or type `/` on a new line to add a block. Use ⌘K or Ctrl+K to search the library.
+
+## Run from source
+
+Install Node.js 22.12 or later in the 22.x series, Rust 1.95, and the platform dependencies for Tauri 2. See the [development setup](CONTRIBUTING.en.md#local-development).
 
 ```sh
+git clone https://github.com/peng2132/Nolora.git
+cd Nolora
 npm ci
 npm run desktop -- dev
 ```
 
-`npm run desktop -- build` packages Nolora for the current platform. `npm run dev` opens static examples in the browser so you can inspect the layout. Use the desktop app to work with a folder on disk.
-
-### Regression tests
-
-```sh
-npm test
-npx playwright install chromium
-npm run test:browser
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-```
-
-For the macOS native tests, set `NOLORA_TEST_RUN_DIR` and run `npm run test:native`. The [regression test guide](tests/README.en.md) describes test coverage, how to replay failures, and the regression index.
-
-## Implementation
-
-TypeScript and CodeMirror 6 manage the active editor buffer. Tauri 2 provides the folder picker and asynchronous commands. Rust handles files, draft and write verification, file watching, metadata caching, full-text search, and Markdown previews. Notes remain ordinary `.md` files in the library.
+Use `npm run desktop -- build` to package the desktop app for the current platform. The editor uses React, TypeScript, and CodeMirror 6. Tauri and Rust handle desktop integration, file operations, indexing, and search.
 
 ## Contributing
 
-See the [contribution guide](CONTRIBUTING.en.md), [maintainer guide](docs/maintainers.en.md), and [security reporting policy](SECURITY.en.md). Nolora uses the [Apache-2.0 license](LICENSE).
+Read the [contribution guide](CONTRIBUTING.en.md) to report an issue or open a pull request. The [test guide](tests/README.en.md) covers frontend, browser, Rust, and macOS native checks. For packaging or security reports, see the [maintainer guide](docs/maintainers.en.md) and [security policy](SECURITY.en.md).
+
+Nolora is available under the [Apache-2.0 license](LICENSE).

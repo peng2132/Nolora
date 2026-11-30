@@ -42,6 +42,10 @@ function installHost(spec) {
     format: { bom: false, lineEnding: 'lf' }, text: documents[path] ?? 'Test body\n',
     writable: true, recovered: false, problem: null,
   });
+  const workspace = () => ({
+    vault: { vaultId: 'fixture', sessionId, name: 'Regression fixture', path: '/fixture', writable: true, preferences },
+    document: documentAt(defaultPath), notice: null,
+  });
   const callbacks = new Map();
   const events = new Map();
   const jobs = new Map();
@@ -55,6 +59,7 @@ function installHost(spec) {
   let previewReads = 0;
   let generation = 1;
   let callbackId = 0;
+  let cancelFolderPicker = spec.cancelFirstPick;
   window.fixture = {
     calls, unexpected, input,
     get previewReads() { return previewReads; },
@@ -88,8 +93,13 @@ function installHost(spec) {
         case 'load_secret': return null;
         case 'store_secret': case 'set_window_theme': case 'refresh_library': case 'checkpoint_draft': case 'confirm_save': return;
         case 'restore_workspace':
-          return { vault: { vaultId: 'fixture', sessionId, name: 'Regression fixture', path: '/fixture', writable: true, preferences },
-            document: documentAt(defaultPath), notice: null };
+          return spec.firstLaunch ? { vault: null, document: null, notice: spec.restoreNotice ?? null } : workspace();
+        case 'open_vault':
+          if (cancelFolderPicker) {
+            cancelFolderPicker = false;
+            return null;
+          }
+          return workspace();
         case 'catalog': return structuredClone({ notes, folders, generation, indexing: false, skipped: 0 });
         case 'search_notes': return spec.metadata ?? null;
         case 'list_dir': return { notes: notes.filter(item => sections(item.path) === args.path),
@@ -160,7 +170,7 @@ export async function withPage(spec, run) {
   }, spec.languages);
   try {
     await page.goto(origin);
-    await page.locator('.cm-content').waitFor();
+    await page.locator(spec.firstLaunch ? '.library-welcome button' : '.cm-content').waitFor();
     await run(page, requests);
     assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
     assert.deepEqual(errors, []);

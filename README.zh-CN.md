@@ -1,53 +1,79 @@
-# ![Nolora · 一个人的思想，可以在这里慢慢长成一片宇宙。](docs/assets/nolora-readme.zh-CN.webp)
+<h1><img src="docs/assets/nolora-readme.zh-CN.webp" alt="Nolora · 一个人的思想，可以在这里慢慢长成一片宇宙。"></h1>
 
-[English](README.md)
+<p align="center">
+  <a href="README.md">English</a> · <strong>简体中文</strong>
+</p>
 
-离线 Markdown 桌面笔记。打开自己的文件夹后，即可浏览、编辑和搜索里面的 Markdown 笔记。首次打开会显示可以浏览的示例库。
+<p align="center"><strong>适用于 macOS、Windows 和 Linux 的开源 Markdown 桌面笔记。</strong></p>
 
-访问 [GitHub Releases](https://github.com/peng2132/Nolora/releases) 查看已发布的版本和适用平台，也可按下文从源码构建。
+<p align="center">
+  选一个本地文件夹就能开始写。画板、思维导图和多维表格可以直接放进笔记，整个笔记库离线也能用。
+</p>
 
-- 使用文件夹、标签、最近打开和收藏定位笔记。⌘K / Ctrl+K 打开搜索，默认同时查找标题、标签和正文，也可以只搜其中一项。
-- 右键点击笔记行，或点击行尾的「…」，可以收藏、复制 Markdown 链接和管理笔记文件。复制的链接可粘贴到当前打开的笔记。
-- 写作区实时显示 Markdown 排版，光标所在行会显示可以直接修改的 Markdown 标记。⌘E / Ctrl+E 切换完整源码，阅读模式和大纲可以从笔记菜单打开。
-- 在可编辑笔记的行首、空格后或中文后输入 `/`（中文后需再输入命令的首字母），也可以用工具栏的「插入」搜索命令。点击块打开工作区，双击图形可修改文字。画板支持画笔、图形、连线和库内图片。「保存」将内容写入笔记，「返回文档」也会保存修改。
-- 编辑区在停笔后自动保存。⌘S / Ctrl+S 可立即保存。写入冲突时，可以另存为、载入磁盘版本，或保留自己的版本（被覆盖的磁盘版本存入历史版本）。
-- 笔记菜单的「历史版本…」列出自动保存和被覆盖的版本，可与当前内容逐行比较、复制全文或恢复（恢复可撤销）。原始编码副本可换一种编码查看。
-- 输入 `[[` 链接到其他笔记，`[[笔记#` 选择它的小标题；输入 `#` 补全已有标签。标题下的标签栏可以添加和移除标签（写入 front matter），侧栏的 `项目/客户A` 式标签按层级显示。
-- 重命名或移动笔记、文件夹后，会提示同时更新其他笔记中指向它的链接。
-- 大纲和反向链接在笔记右侧的面板中（⌘⇧O / Ctrl+Shift+O 打开大纲）。反向链接列出链接所在的行，并能找出提到标题却没有链接的笔记，一键加上链接。
-- 打开的笔记显示为标签页，可以固定和拖动排序。按 ⌘W 关闭，⌘⇧T 重新打开，或用 ⌘1 至 ⌘9 切换。按住 ⌘ 点击侧栏笔记，或用中键点击，即可在新标签页打开。
-- 笔记列表中 ⌘ 点击、⇧ 点击可以多选，再批量移动、收藏或移到废纸篓。可以把笔记拖到侧栏的文件夹上移动。
-- ⌘⇧D / Ctrl+Shift+D 打开今天的日记（`日记/YYYY-MM-DD.md`）。「模板」文件夹中的笔记可以作为新建笔记的模板，支持 `{{title}} {{date}} {{time}} {{datetime}} {{weekday}}`；文件夹和日记模板可在设置中修改。
-- 粘贴或拖入任意文件，会存入笔记库并插入链接；写作区按住 ⌘ 点击（阅读模式直接点击）用系统应用打开。配置远程图床后，粘贴图片前会先询问上传到图床还是只存在本地，上传中可以取消。
-- 从网页、Word 或公众号粘贴的内容会转换为 Markdown，⌘⇧V 粘贴纯文本。
-- 设置中的「存储与备份」可以开启定期自动备份（每天或每周，保留指定份数），也可以从备份 ZIP 恢复到新文件夹。全部快捷键见设置中的「快捷键」。
+<p align="center">
+  <strong><a href="https://github.com/peng2132/Nolora/releases/latest">下载 Nolora</a></strong> ·
+  <a href="#功能实拍">功能实拍</a> ·
+  <a href="#从源码运行">从源码运行</a> ·
+  <a href="#参与贡献">参与贡献</a>
+</p>
 
-## 本地运行
+## 功能实拍
 
-准备 Node.js 22.12+、Rust 1.95 和对应平台的 Tauri 2 构建依赖，详见 [开发环境](CONTRIBUTING.md#本地开发)。可用以下命令启动桌面开发版本。
+下面是 Nolora 简体中文界面在 macOS 上的实拍，笔记内容来自虚构的「城市静处图鉴」。
+
+### Markdown 笔记
+
+边写边看 Markdown 排版，也可以切到源码或阅读模式。用 `[[笔记标题]]` 关联另一篇笔记，按标题、标签或正文搜索，在右侧面板查看大纲或反向链接。
+
+![Nolora 中的散步手记，左侧是文件夹和收藏，中间是 Markdown 编辑器，右侧是文档大纲。](docs/assets/showcase/notes.zh-CN.webp)
+
+### 画板
+
+用画笔、图形、便签和连线画出散步路线。也可以插入库里的图片，随时从原笔记打开画板继续改。
+
+![在 Nolora 画板里用连线、手绘笔画和便签标记沿河路线。](docs/assets/showcase/whiteboard.zh-CN.webp)
+
+### 思维导图与流程图
+
+从中心主题展开分支，把相关想法归在一起，内容变多时也可以切换导图布局。要梳理有先后顺序的步骤，可以插入流程图。
+
+![用思维导图整理城市静处图鉴的地点、实地观察、资料整理和发布计划。](docs/assets/showcase/mind-map.zh-CN.webp)
+
+### 多维表格
+
+用日期、状态、评分和复选框记录每次到访，再按需要筛选、排序或分组。同一份记录可以切换为表格、看板、画册或日历。
+
+![Nolora 多维表格中的到访记录，有彩色状态、日期和星级评分。](docs/assets/showcase/table.zh-CN.webp)
+
+笔记库就是一个存放 `.md` 文件的文件夹。画板、导图和多维表格以块的形式写进对应笔记。应用还支持日记、模板、本地附件、历史版本和定期 ZIP 备份。
+
+## 下载与上手
+
+| 平台 | 安装方式 |
+| --- | --- |
+| macOS（Apple 芯片） | 打开 `.dmg`，将 Nolora 拖到「应用程序」。 |
+| Windows（x64） | 运行 `.msi` 或 `.exe` 安装包。 |
+| Linux（x64） | 安装 `.deb`，或给 `.AppImage` 添加执行权限后运行。 |
+
+安装包和 SHA-256 校验文件见 [最新发行版](https://github.com/peng2132/Nolora/releases/latest)。
+
+第一次打开时，点击「打开文件夹」，选择已有 Markdown 笔记的目录，或新建一个空文件夹。在可编辑的笔记中，点击工具栏「插入块」或在新的一行输入 `/` 就能添加块。按 ⌘K 或 Ctrl+K 搜索整个笔记库。
+
+## 从源码运行
+
+安装 Node.js 22.x（至少 22.12）、Rust 1.95 和对应平台的 Tauri 2 构建依赖，详见 [开发环境](CONTRIBUTING.md#本地开发)。
 
 ```sh
+git clone https://github.com/peng2132/Nolora.git
+cd Nolora
 npm ci
 npm run desktop -- dev
 ```
 
-`npm run desktop -- build` 打包当前平台。`npm run dev` 在浏览器打开静态示例，用于查看布局。操作用户文件夹需启动桌面版。
+运行 `npm run desktop -- build` 打包当前平台的桌面应用。编辑器使用 React、TypeScript 和 CodeMirror 6，Tauri 和 Rust 负责桌面集成、文件操作、索引和搜索。
 
-### 回归测试
+## 参与贡献
 
-```sh
-npm test
-npx playwright install chromium
-npm run test:browser
-cargo test --manifest-path src-tauri/Cargo.toml --locked
-```
+提交问题或拉取请求前，请阅读 [贡献指南](CONTRIBUTING.md)。前端、浏览器、Rust 和 macOS 原生测试见 [回归测试说明](tests/README.md)。有打包或安全相关问题，可查看 [维护者手册](docs/maintainers.md) 和 [安全报告说明](SECURITY.md)。
 
-macOS 原生入口为 `npm run test:native`，需要设置 `NOLORA_TEST_RUN_DIR`。测试分层、随机种子重放和历史缺陷索引见 [回归测试维护说明](tests/README.md)。
-
-## 实现
-
-TypeScript 和 CodeMirror 6 管理活动编辑缓冲。Tauri 2 提供系统选目录和异步命令。Rust 负责文件、草稿与提交核验、目录监听、结构缓存、全文搜索和 Markdown 预览。库中的正文仍是普通 `.md` 文件。
-
-## 参与开发
-
-查看 [贡献指南](CONTRIBUTING.md)、[维护者手册](docs/maintainers.md) 和 [安全报告说明](SECURITY.md)。项目采用 [Apache-2.0](LICENSE) 许可证。
+Nolora 采用 [Apache-2.0 许可证](LICENSE)。

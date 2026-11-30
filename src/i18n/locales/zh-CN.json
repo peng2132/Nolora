@@ -1046,6 +1046,8 @@
   "library.readOnly": "此笔记库当前为只读",
   "library.root": "根目录",
   "library.viewExample": "查看示例笔记库",
+  "library.welcomeDescription": "选择已有笔记的文件夹，或新建一个空文件夹。Nolora 会把笔记以 Markdown 文件的形式保存在这里。",
+  "library.welcomeTitle": "从一个文件夹开始",
   "math.applyEnter": "确定({value} + Enter)",
   "math.checkBracketsAndCommandSpelling": "语法提示：请检查括号或命令拼写",
   "math.formulaPlaceholder": "输入 TeX 公式，例如 {example} 或 {fraction}",

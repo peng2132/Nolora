@@ -271,6 +271,36 @@ test('U10 · startup falls back to English and the first supported locale wins o
     }), { numRuns: 3 });
 });
 
+test('U14 · the first desktop launch waits for a folder and stays on the welcome screen after cancellation', async () => {
+  await withPage({ firstLaunch: true, cancelFirstPick: true, locale: 'zh-CN' }, async page => {
+    await page.setViewportSize({ width: 760, height: 560 });
+    const welcome = page.getByRole('heading', { name: '从一个文件夹开始' });
+    const picker = page.getByRole('button', { name: '打开文件夹' });
+    await welcome.waitFor({ state: 'visible' });
+    assert.equal(await editor(page).count(), 0);
+    assert.equal(await page.locator('.sidebar').count(), 0);
+    assert.equal(await picker.evaluate(button => document.activeElement === button), true);
+
+    await page.keyboard.press('Enter');
+    await waitForCall(page, 'open_vault');
+    await page.waitForFunction(() => document.querySelector('.library-welcome button')?.disabled === false);
+    assert.equal(await welcome.isVisible(), true);
+    assert.equal(await editor(page).count(), 0);
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await picker.click();
+    await editor(page).waitFor({ state: 'visible' });
+    assert.equal(await welcome.count(), 0);
+    assert.equal(await docText(page), 'Test body\n');
+  });
+  const restoreNotice = { code: 'authorization', messageKey: 'error.lastLibraryUnavailable' };
+  await withPage({ firstLaunch: true, restoreNotice }, async page => {
+    await page.getByRole('heading', { name: 'Start with a folder' }).waitFor();
+    await page.getByText('The last library is unavailable. Choose its folder again.', { exact: true }).waitFor();
+    assert.equal(await editor(page).count(), 0);
+  });
+});
+
 test('N04 · the editor ignores stale native actions and treats composition and Return as distinct undo steps', { timeout: 60_000 }, async () => {
   const board = '\x60\x60\x60nolora-block\n{"version":1,"kind":"board","nodes":[],"edges":[]}\n\x60\x60\x60';
   await check(fc.asyncProperty(fc.constantFrom('中', '📝', 'e\u0301'), fc.constantFrom('拼音', '中文', '新 📝'),

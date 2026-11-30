@@ -1046,6 +1046,8 @@
   "library.readOnly": "このライブラリは読み取り専用です。",
   "library.root": "ルートフォルダ",
   "library.viewExample": "サンプルライブラリを見る",
+  "library.welcomeDescription": "ノートが入っているフォルダを選ぶか、空のフォルダを作成してください。Nolora はそこにノートを Markdown ファイルとして保存します。",
+  "library.welcomeTitle": "フォルダから始める",
   "math.applyEnter": "適用（{value} + Enter）",
   "math.checkBracketsAndCommandSpelling": "かっこの対応とコマンドのつづりを確認してください。",
   "math.formulaPlaceholder": "TeX 数式を入力してください。例：{example} または {fraction}",

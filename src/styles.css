@@ -144,6 +144,7 @@ button svg { flex-shrink: 0; }
   background: var(--paper);
 }
 .app-shell.mac-native { background: transparent; }
+.app-shell.library-setup { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'main'; }
 .app-shell.with-list {
   grid-template-columns: var(--sidebar-track) var(--list-width) minmax(0, 1fr);
   grid-template-areas: 'sidebar list main';
@@ -776,6 +777,24 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 .empty-document h1 { margin: 0; font-size: 15px; font-weight: 550; color: var(--ink-secondary); }
 .empty-document-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
 .empty-document-actions .button { min-height: 32px; border-radius: 6px; font-size: 12px; }
+.library-setup .library-setup-toolbar { justify-content: flex-end; border-bottom: 0; }
+.library-welcome {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  align-items: safe center;
+  justify-items: center;
+  overflow: auto;
+  padding: 24px;
+  background: radial-gradient(ellipse 380px 270px at 50% 36%, color-mix(in srgb, #6fa388 15%, transparent), transparent);
+}
+.library-welcome-content { display: grid; justify-items: center; max-width: 440px; padding-block: 24px 42px; text-align: center; }
+.library-welcome-content img { display: block; margin-bottom: 20px; }
+.library-welcome h1 { margin: 0; font-size: clamp(26px, 4vw, 38px); line-height: 1.16; font-weight: 650; }
+.library-welcome p { margin: 14px 0 24px; font-size: 15px; line-height: 1.65; color: var(--ink-secondary); }
+.library-welcome .button.primary { min-height: 43px; padding-inline: 18px; font-size: 14px; border-radius: 9px; --accent: #28634c; --accent-ink: #fff; }
+[data-theme="dark"] .library-welcome .button.primary { --accent: #d4eadb; --accent-ink: #18372a; }
+.library-welcome-loading { min-height: 43px; display: flex; align-items: center; gap: 8px; color: var(--ink-muted); }
 .status-bar {
   flex: none; display: flex; align-items: center; justify-content: space-between; height: 32px;
   padding: 0 19px; border-top: 1px solid var(--line); color: var(--ink-muted); font-size: 10.5px; user-select: none;
@@ -1000,7 +1019,7 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 @media (max-width: 800px) {
   .app-shell, .app-shell.with-list { --sidebar-track: 0px; grid-template-columns: minmax(0, 1fr); grid-template-areas: 'list'; }
   .app-shell:is(.mobile-note, .focus-mode, .graph-mode) { grid-template-areas: 'main'; }
-  .app-shell:not(.mobile-note):not(.focus-mode):not(.graph-mode) > .work-area { display: none; }
+  .app-shell:not(.mobile-note):not(.focus-mode):not(.graph-mode):not(.library-setup) > .work-area { display: none; }
   .app-shell.mobile-note > .note-list { display: none; }
   .app-shell:not(.mobile-note) > .note-list { border-right: 0; }
   .list-header { padding-inline: 14px; }

@@ -1046,6 +1046,8 @@
   "library.readOnly": "Esta biblioteca es de solo lectura.",
   "library.root": "Carpeta raíz",
   "library.viewExample": "Ver biblioteca de ejemplo",
+  "library.welcomeDescription": "Elige la carpeta de tus notas o crea una vacía. Nolora guarda allí tus notas como archivos Markdown.",
+  "library.welcomeTitle": "Empieza con una carpeta",
   "math.applyEnter": "Aplicar ({value} + Intro)",
   "math.checkBracketsAndCommandSpelling": "Revisa los paréntesis y la escritura de los comandos.",
   "math.formulaPlaceholder": "Introduce una fórmula TeX, como {example} o {fraction}",

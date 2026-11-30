@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WixLocalization Culture="zh-cn" Codepage="936" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="LaunchApp">启动 Nolora</String>
+  <String Id="DowngradeErrorMessage">本机已安装更新版本的 Nolora。</String>
+  <String Id="PathEnvVarFeature">将 Nolora 的安装目录添加到系统 PATH，以便从任意目录运行 Nolora。</String>
+  <String Id="InstallAppFeature">安装 Nolora。</String>
+</WixLocalization>

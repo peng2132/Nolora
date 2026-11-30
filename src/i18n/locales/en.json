@@ -1046,6 +1046,8 @@
   "library.readOnly": "This library is read-only.",
   "library.root": "Root folder",
   "library.viewExample": "View example library",
+  "library.welcomeDescription": "Choose a folder with your notes or create an empty one. Nolora saves your notes there as Markdown files.",
+  "library.welcomeTitle": "Start with a folder",
   "math.applyEnter": "Apply ({value} + Enter)",
   "math.checkBracketsAndCommandSpelling": "Check the brackets and command spelling.",
   "math.formulaPlaceholder": "Enter a TeX formula, such as {example} or {fraction}",

@@ -1046,6 +1046,8 @@
   "library.readOnly": "Cette bibliothèque est en lecture seule.",
   "library.root": "Dossier racine",
   "library.viewExample": "Voir la bibliothèque d’exemple",
+  "library.welcomeDescription": "Choisissez le dossier de vos notes ou créez un dossier vide. Nolora y enregistre vos notes au format Markdown.",
+  "library.welcomeTitle": "Commencez par un dossier",
   "math.applyEnter": "Appliquer ({value} + Entrée)",
   "math.checkBracketsAndCommandSpelling": "Vérifiez les parenthèses et l’orthographe des commandes.",
   "math.formulaPlaceholder": "Saisissez une formule TeX, par exemple {example} ou {fraction}",

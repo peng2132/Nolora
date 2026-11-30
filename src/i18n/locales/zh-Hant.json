@@ -1046,6 +1046,8 @@
   "library.readOnly": "此筆記庫目前為唯讀。",
   "library.root": "根目錄",
   "library.viewExample": "查看範例筆記庫",
+  "library.welcomeDescription": "選擇已有筆記的資料夾，或新增一個空資料夾。Nolora 會將筆記以 Markdown 檔案儲存在這裡。",
+  "library.welcomeTitle": "從一個資料夾開始",
   "math.applyEnter": "套用（{value} + Enter）",
   "math.checkBracketsAndCommandSpelling": "請檢查括號是否成對，以及指令拼字是否正確。",
   "math.formulaPlaceholder": "輸入 TeX 公式，例如 {example} 或 {fraction}",
