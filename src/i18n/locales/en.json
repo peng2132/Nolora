@@ -1038,6 +1038,7 @@
   "imageHosting.uploadAboveLimit": "The upload is {size}, above the {size2} limit.",
   "imageHosting.uploadSucceededButNoImageUrlCould": "The upload succeeded, but no image URL could be extracted. Check the response JSON path.",
   "imageHosting.uploadWasCanceledBecauseImageFormatWas": "The upload was canceled because the image format was not recognized.",
+  "intro.skip": "Skip",
   "library.example": "Example library",
   "library.exampleReadOnly": "The example library is read-only. Open a folder of your own to start writing.",
   "library.name": "Library",

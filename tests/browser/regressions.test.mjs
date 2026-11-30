@@ -301,6 +301,48 @@ test('U14 · the first desktop launch waits for a folder and stays on the welcom
   });
 });
 
+test('U15 · the intro plays once on a first launch, yields to a key press, and lands on the welcome screen', { timeout: 60_000 }, async () => {
+  const played = page => page.evaluate(() => localStorage.getItem('nolora.intro'));
+  await withPage({ firstLaunch: true, motion: true }, async page => {
+    const intro = page.locator('.intro');
+    const picker = page.getByRole('button', { name: 'Open folder' });
+    await intro.waitFor();
+    assert.equal(await played(page), 'seen');
+
+    // The folder button waits under the stage. A key skips the intro; it must not also press the button.
+    await page.keyboard.press('Enter');
+    await intro.waitFor({ state: 'detached' });
+    assert.equal(await page.evaluate(() => window.fixture.calls.some(call => call.command === 'open_vault')), false);
+    assert.equal(await picker.evaluate(button => document.activeElement === button), true);
+    await page.waitForFunction(() => !document.documentElement.dataset.intro);
+    assert.deepEqual(await page.locator('.library-welcome-content > *')
+      .evaluateAll(items => items.map(item => getComputedStyle(item).opacity)), ['1', '1', '1', '1']);
+
+    await page.reload();
+    await picker.waitFor();
+    assert.equal(await intro.count(), 0);
+  });
+  await withPage({ firstLaunch: true, motion: true }, async page => {
+    // Left alone, the mark comes to rest exactly on the icon of the welcome screen before the stage lets go.
+    const offset = await page.waitForFunction(() => {
+      const mark = document.querySelector('.intro-mark')?.getBoundingClientRect();
+      const icon = document.querySelector('.library-welcome-content > img')?.getBoundingClientRect();
+      return document.documentElement.dataset.intro === 'landed' && mark && icon
+        && [mark.x - icon.x, mark.y - icon.y, mark.width - icon.width, mark.height - icon.height];
+    }, null, { timeout: 10_000, polling: 'raf' });
+    for (const distance of await offset.jsonValue()) assert.ok(Math.abs(distance) < 0.5, 'the mark lands ' + distance + 'px off the icon');
+    await page.locator('.intro').waitFor({ state: 'detached' });
+  });
+  // An installation from before the intro has saved a theme; reduced motion goes straight to the app. Neither is asked again.
+  for (const spec of [{ motion: true, storage: { 'nolora.theme': 'system' } }, {}]) {
+    await withPage({ firstLaunch: true, ...spec }, async page => {
+      assert.equal(await page.locator('.intro').count(), 0);
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.intro), undefined);
+      assert.equal(await played(page), 'seen');
+    });
+  }
+});
+
 test('N04 · the editor ignores stale native actions and treats composition and Return as distinct undo steps', { timeout: 60_000 }, async () => {
   const board = '\x60\x60\x60nolora-block\n{"version":1,"kind":"board","nodes":[],"edges":[]}\n\x60\x60\x60';
   await check(fc.asyncProperty(fc.constantFrom('中', '📝', 'e\u0301'), fc.constantFrom('拼音', '中文', '新 📝'),

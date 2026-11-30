@@ -1,0 +1,248 @@
+/*
+ * The first-launch intro (see intro.tsx). The mark is the app icon redrawn in the icon's own 512-unit
+ * space (`--u` is one unit), so that at the end it can shrink onto the real icon of the welcome screen.
+ * The timeline is all here, as delays; the script only starts the hand-off when `nolora-intro-run` ends.
+ */
+.intro {
+  --s: clamp(232px, 44vmin, 384px);
+  --u: calc(var(--s) / 512);
+  --cream: #f1e3d0;
+  --sage: #adb9a2;
+  --sage-flap: #b3c0a8;
+  --amber: #eabd80;
+  --paper-ease: cubic-bezier(0.3, 1.32, 0.56, 1);
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  overflow: hidden;
+  contain: strict;
+  color: var(--cream);
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  animation: nolora-intro-run 3280ms linear both;
+}
+/*
+ * The stage is the icon's tile, grown until its rounded corners are outside the window (1.13 covers
+ * them for this radius), so the hand-off only has to scale it down.
+ */
+.intro-field {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: calc(max(100vw, 100vh) * 1.13);
+  aspect-ratio: 443 / 438;
+  translate: -50% -50%;
+  border-radius: 17.16% / 17.35%;
+  background: linear-gradient(180deg, #1d352d, #102726);
+}
+.intro-drag { position: absolute; inset: 0 0 auto; height: var(--header-height); }
+
+/* The sky: notes as stars, links as the lines between them. */
+.intro-sky { position: absolute; inset: 0; }
+.intro-glow {
+  position: absolute;
+  left: 50%;
+  top: calc(50% - var(--s) * 0.09);
+  width: calc(var(--s) * 2.7);
+  aspect-ratio: 1;
+  translate: -50% -50%;
+  background: radial-gradient(closest-side, rgb(120 176 146 / 0.26), rgb(120 176 146 / 0.09) 46%, transparent 74%);
+  animation: nolora-intro-glow 1800ms var(--ease-out) both;
+}
+.intro-sky svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.intro-star {
+  fill: var(--cream);
+  transform-box: fill-box;
+  transform-origin: center;
+  animation:
+    nolora-intro-star 900ms var(--ease-out) var(--d) both,
+    nolora-intro-twinkle 2200ms ease-in-out calc(var(--d) + 900ms) infinite alternate;
+}
+.intro-link {
+  fill: none;
+  stroke: var(--cream);
+  stroke-width: 1.3;
+  stroke-linecap: round;
+  opacity: 0.17;
+  stroke-dasharray: 1;
+  animation: nolora-intro-draw 900ms var(--ease-standard) var(--d) both;
+}
+
+.intro-mark {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: var(--s);
+  height: var(--s);
+  margin: calc(var(--s) * -0.6) 0 0 calc(var(--s) * -0.5);
+  perspective: calc(var(--u) * 1500);
+}
+.intro-mark * { position: absolute; }
+
+/* One strip of paper, folded twice: each panel swings open on its left edge, and settles like paper does. */
+.intro-panel { transform-origin: 0 50%; }
+.intro-panel::after { content: ""; position: absolute; inset: 0; background: #0a1c19; opacity: 0; }
+.intro-stem {
+  left: calc(var(--u) * 134);
+  top: calc(var(--u) * 152.5);
+  width: calc(var(--u) * 65);
+  height: calc(var(--u) * 221);
+  background: var(--cream);
+  animation: nolora-intro-unfold 600ms var(--paper-ease) 760ms both;
+}
+/* A unit under each pillar, so no seam shows between the panels. */
+.intro-fold {
+  left: calc(var(--u) * 198);
+  top: calc(var(--u) * 152.5);
+  width: calc(var(--u) * 107);
+  height: calc(var(--u) * 221);
+  background: var(--sage);
+  clip-path: polygon(0 0, 0.93% 0, 99.07% 55.4%, 100% 55.4%, 100% 100%, 99.07% 100%, 0.93% 44.2%, 0 44.2%);
+  animation: nolora-intro-unfold-back 600ms var(--paper-ease) 900ms both;
+}
+.intro-rise {
+  left: calc(var(--u) * 304);
+  top: calc(var(--u) * 152.5);
+  width: calc(var(--u) * 73);
+  height: calc(var(--u) * 221);
+  perspective: calc(var(--u) * 420);
+  animation: nolora-intro-unfold 600ms var(--paper-ease) 1060ms both;
+}
+.intro-stem::after { animation: nolora-intro-shade 600ms var(--ease-out) 760ms both; }
+.intro-fold::after { animation: nolora-intro-shade 600ms var(--ease-out) 900ms both; }
+.intro-rise::after { animation: nolora-intro-shade 600ms var(--ease-out) 1060ms both; }
+.intro-rise-body { inset: 0; background: var(--cream); clip-path: polygon(0 0, 58.9% 0, 100% 13.57%, 100% 100%, 0 100%); }
+/* The dog-ear: the dot clips the corner on its way up, and the corner turns over along its crease to show the back of the paper. */
+.intro-corner {
+  right: 0;
+  top: 0;
+  width: calc(var(--u) * 30);
+  height: calc(var(--u) * 30);
+  background: var(--cream);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
+  animation: nolora-intro-dog-ear 420ms 1800ms both;
+}
+
+/* The caret that writes the letter, then becomes its dot. Its centre sits on a point: x and y move apart for the arc. */
+.intro-caret-x {
+  left: calc(var(--u) * 120);
+  top: calc(var(--u) * 263);
+  animation:
+    nolora-intro-sweep 700ms cubic-bezier(0.3, 0.1, 0.3, 1) 700ms both,
+    nolora-intro-hop-x 540ms cubic-bezier(0.45, 0, 0.35, 1) 1740ms forwards;
+}
+.intro-caret-y { animation: nolora-intro-hop-y 540ms 1740ms both; }
+.intro-caret {
+  width: calc(var(--u) * 9);
+  height: calc(var(--u) * 221);
+  translate: -50% -50%;
+  border-radius: calc(var(--u) * 14.5);
+  background: var(--amber);
+  animation:
+    nolora-intro-blink 700ms linear both,
+    nolora-intro-morph 300ms cubic-bezier(0.3, 0.9, 0.3, 1) 1440ms both,
+    nolora-intro-land 380ms var(--ease-out) 2270ms both;
+}
+.intro-halo, .intro-ring { width: calc(var(--u) * 29); height: calc(var(--u) * 29); translate: -50% -50%; border-radius: 50%; opacity: 0; }
+/* The dot's light, where the dot comes to rest and behind the paper. */
+.intro-halo {
+  left: calc(var(--u) * 272);
+  top: calc(var(--u) * 178);
+  scale: 5.4;
+  background: radial-gradient(closest-side, rgb(234 189 128 / 0.36), rgb(234 189 128 / 0.1) 50%, transparent);
+  animation: nolora-intro-halo 900ms var(--ease-out) 2270ms both;
+}
+.intro-ring { border: 1.5px solid var(--amber); animation: nolora-intro-ring 760ms var(--ease-out) 2270ms forwards; }
+
+.intro-word {
+  position: absolute;
+  inset: calc(50% + var(--s) * 0.215) 0 auto;
+  font: 560 calc(var(--s) * 0.08) / 1.2 var(--ui-font);
+  letter-spacing: 0.22em;
+  text-indent: 0.22em;
+  text-align: center;
+}
+.intro-word span { display: inline-block; animation: nolora-intro-letter 640ms var(--ease-out) calc(2220ms + var(--i) * 55ms) both; }
+
+.intro-skip {
+  position: absolute;
+  left: 50%;
+  bottom: max(26px, 6vh);
+  translate: -50% 0;
+  min-height: 30px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 999px;
+  background: rgb(241 227 208 / 0.08);
+  color: rgb(241 227 208 / 0.7);
+  font-size: 12.5px;
+  letter-spacing: 0.04em;
+  animation: nolora-fade-in 420ms var(--ease-out) 1100ms both;
+  transition: background-color var(--dur-fast) var(--ease-standard), color var(--dur-fast) var(--ease-standard), transform var(--dur-press) var(--ease-press);
+}
+.intro-skip:hover { background: rgb(241 227 208 / 0.16); color: var(--cream); }
+.intro-skip:active { transform: scale(0.96); }
+.intro-skip:focus-visible { outline-color: rgb(241 227 208 / 0.7); }
+
+/*
+ * The welcome screen waits under the intro: its icon is where the mark lands, and its text comes in
+ * once the shrinking stage has cleared it.
+ */
+html[data-intro] .library-welcome-content > * { opacity: 0; }
+html[data-intro="landed"] .library-welcome-content > img { opacity: 1; }
+html:is([data-intro="handoff"], [data-intro="landed"]) .library-welcome-content > :not(img) {
+  animation: nolora-intro-settle 480ms var(--ease-out) 620ms both;
+}
+html:is([data-intro="handoff"], [data-intro="landed"]) .library-welcome-content > h1 { animation-delay: 500ms; }
+html:is([data-intro="handoff"], [data-intro="landed"]) .library-welcome-content > p { animation-delay: 560ms; }
+
+@keyframes nolora-intro-run { from { visibility: visible; } to { visibility: visible; } }
+@keyframes nolora-intro-glow { from { opacity: 0; scale: 0.7; } to { opacity: 1; scale: 1; } }
+@keyframes nolora-intro-star { from { opacity: 0; scale: 0.2; } to { opacity: var(--o); scale: 1; } }
+@keyframes nolora-intro-twinkle { from { opacity: var(--o); } to { opacity: calc(var(--o) * 0.3); } }
+@keyframes nolora-intro-draw { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
+@keyframes nolora-intro-unfold {
+  from { opacity: 0; transform: rotateY(-92deg); }
+  10% { opacity: 1; }
+  to { opacity: 1; transform: rotateY(0deg); }
+}
+@keyframes nolora-intro-unfold-back {
+  from { opacity: 0; transform: rotateY(92deg); }
+  10% { opacity: 1; }
+  to { opacity: 1; transform: rotateY(0deg); }
+}
+@keyframes nolora-intro-shade { from { opacity: 0.62; } to { opacity: 0; } }
+@keyframes nolora-intro-dog-ear {
+  from { transform: rotate3d(1, 1, 0, 0deg); background-color: var(--cream); animation-timing-function: cubic-bezier(0.5, 0, 1, 1); }
+  49.9% { background-color: #cdc1b0; }
+  50% { transform: rotate3d(1, 1, 0, 90deg); background-color: #8b9884; animation-timing-function: cubic-bezier(0, 0, 0.3, 1); }
+  to { transform: rotate3d(1, 1, 0, 180deg); background-color: var(--sage-flap); }
+}
+@keyframes nolora-intro-blink {
+  from { opacity: 0; }
+  22%, 58% { opacity: 1; }
+  64%, 80% { opacity: 0; }
+  86%, to { opacity: 1; }
+}
+@keyframes nolora-intro-sweep { from { translate: 0 0; } to { translate: calc(var(--u) * 271) 0; } }
+@keyframes nolora-intro-morph {
+  from { width: calc(var(--u) * 9); height: calc(var(--u) * 221); }
+  to { width: calc(var(--u) * 29); height: calc(var(--u) * 29); }
+}
+@keyframes nolora-intro-hop-x { from { translate: calc(var(--u) * 271) 0; } to { translate: calc(var(--u) * 152) 0; } }
+@keyframes nolora-intro-hop-y {
+  from { translate: 0 0; animation-timing-function: cubic-bezier(0.2, 0.7, 0.4, 1); }
+  54% { translate: 0 calc(var(--u) * -132); animation-timing-function: cubic-bezier(0.5, 0, 0.85, 0.6); }
+  to { translate: 0 calc(var(--u) * -85); }
+}
+@keyframes nolora-intro-land {
+  from { scale: 1 1; }
+  28% { scale: 1.16 0.86; }
+  62% { scale: 0.95 1.06; }
+  to { scale: 1 1; }
+}
+@keyframes nolora-intro-halo { from { opacity: 0; } to { opacity: 1; } }
+@keyframes nolora-intro-ring { from { opacity: 0.6; scale: 1; } to { opacity: 0; scale: 3.6; } }
+@keyframes nolora-intro-letter { from { opacity: 0; translate: 0 0.55em; } to { opacity: 1; translate: 0 0; } }
+@keyframes nolora-intro-settle { from { opacity: 0; translate: 0 10px; } to { opacity: 1; translate: 0 0; } }

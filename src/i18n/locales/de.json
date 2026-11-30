@@ -1038,6 +1038,7 @@
   "imageHosting.uploadAboveLimit": "Der Upload ist {size} groß und überschreitet das Limit von {size2}.",
   "imageHosting.uploadSucceededButNoImageUrlCould": "Der Upload war erfolgreich, die Bildadresse konnte aber nicht ermittelt werden. Prüfe den JSON-Pfad der Antwort.",
   "imageHosting.uploadWasCanceledBecauseImageFormatWas": "Das Bildformat wurde nicht erkannt. Der Upload wurde abgebrochen.",
+  "intro.skip": "Überspringen",
   "library.example": "Beispielbibliothek",
   "library.exampleReadOnly": "Die Beispielbibliothek ist schreibgeschützt. Öffne einen eigenen Ordner, um Notizen zu schreiben.",
   "library.name": "Bibliothek",
