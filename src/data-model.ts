@@ -423,13 +423,12 @@ export function operatorsFor(type: FieldType): FilterOperator[] {
 
 export const needsValue = (operator: FilterOperator) => !['empty', 'filled', 'checked', 'unchecked'].includes(operator);
 
-function compare(field: DataField, a: CellValue | undefined, b: CellValue | undefined) {
+type OptionRanks = Map<CellValue | undefined, number>;
+
+function compare(field: DataField, a: CellValue | undefined, b: CellValue | undefined, ranks?: OptionRanks) {
   if (isEmpty(a) !== isEmpty(b)) return isEmpty(a) ? 1 : -1;
   if (typeof a === 'number' && typeof b === 'number') return a - b;
-  if (hasOptions(field.type)) {
-    const order = (value: CellValue | undefined) => field.options?.findIndex(item => item.id === optionsOf(field, value)[0]?.id) ?? -1;
-    return order(a) - order(b);
-  }
+  if (ranks) return ranks.get(a)! - ranks.get(b)!;
   if (typeof a === 'boolean' || typeof b === 'boolean') return Number(b === true) - Number(a === true);
   return collator.compare(cellText(field, a), cellText(field, b));
 }
@@ -483,12 +482,32 @@ export function viewRecords(block: DataBlock, view: DataViewConfig, search = '')
   const term = search.trim().toLowerCase();
   const passes = filterTest(block, view);
   const rows = block.records.filter(record => passes(record) && (!term || searchText(block.fields, record).includes(term)));
-  const sorts = view.sorts.filter(rule => fields.has(rule.field));
+  if (rows.length < 2) return rows;
+  const sorts = view.sorts.flatMap(rule => {
+    const field = fields.get(rule.field);
+    if (!field) return [];
+    let ranks: OptionRanks | undefined;
+    if (hasOptions(field.type)) {
+      const positions = new Map<string, number>();
+      field.options?.forEach(({ id }, index) => {
+        if (!positions.has(id)) positions.set(id, index);
+      });
+      // Keep the first valid choice in the cell and the first position of a repeated option ID.
+      ranks = new Map();
+      for (const { values } of rows) {
+        const value = values[field.id];
+        if (ranks.has(value)) continue;
+        const ids = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+        const first = ids.find(id => positions.has(id));
+        ranks.set(value, first === undefined ? -1 : positions.get(first)!);
+      }
+    }
+    return [{ field, descending: rule.descending, ranks }];
+  });
   if (sorts.length) rows.sort((a, b) => {
-    for (const rule of sorts) {
-      const field = fields.get(rule.field)!;
-      const order = compare(field, a.values[field.id], b.values[field.id]);
-      if (order) return rule.descending ? -order : order;
+    for (const { field, descending, ranks } of sorts) {
+      const order = compare(field, a.values[field.id], b.values[field.id], ranks);
+      if (order) return descending ? -order : order;
     }
     return 0;
   });

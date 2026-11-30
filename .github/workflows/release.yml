@@ -1,0 +1,194 @@
+name: Desktop release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-release
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Verify release commit and version
+        id: version
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.95.0
+        run: |
+          case "$GITHUB_REF" in
+            refs/heads/main) tag="v$(node -p 'require("./src-tauri/tauri.conf.json").version')" ;;
+            refs/tags/v*) tag="$GITHUB_REF_NAME" ;;
+            *) echo "::error::Run this workflow from main or push a version tag."; exit 1 ;;
+          esac
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The release commit must be on main."
+            exit 1
+          fi
+          node scripts/check-release-version.mjs "$tag"
+          printf 'tag=%s\nversion=%s\n' "$tag" "${tag#v}" >> "$GITHUB_OUTPUT"
+
+  regression:
+    needs: prepare
+    uses: ./.github/workflows/regression.yml
+
+  macos:
+    needs: prepare
+    uses: ./.github/workflows/macos-package.yml
+
+  packages:
+    name: Package ${{ matrix.platform }}
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+            bundles: msi,nsis
+            files: |
+              target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+              target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+          - platform: linux-x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            bundles: deb,appimage
+            files: |
+              target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+              target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Linux package dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 xdg-utils
+      - run: rustup toolchain install 1.95.0 --profile minimal --target "${{ matrix.target }}"
+      - run: npm ci
+      - name: Build installers
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: npm run desktop -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" -- --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nolora-${{ matrix.platform }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  publish:
+    name: Publish GitHub Release
+    needs: [prepare, regression, macos, packages]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+      RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+          pattern: Nolora-*
+      - name: Verify all installers and generate SHA-256 checksums
+        shell: bash
+        run: |
+          shopt -s globstar nullglob
+          mkdir release-assets
+          collect_package() {
+            local platform="$1" pattern="$2"
+            local matches=( "packages/$platform"/**/$pattern )
+            if [ "${#matches[@]}" -ne 1 ] || [ ! -s "${matches[0]}" ]; then
+              echo "::error::Expected one nonempty $pattern from $platform."
+              return 1
+            fi
+            cp -- "${matches[0]}" release-assets/
+          }
+          collect_package Nolora-macos-arm64 "Nolora_${RELEASE_VERSION}_aarch64.dmg"
+          collect_package Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64*.msi"
+          collect_package Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64*.exe"
+          collect_package Nolora-linux-x64 "*_${RELEASE_VERSION}_amd64.deb"
+          collect_package Nolora-linux-x64 "*_${RELEASE_VERSION}_amd64.AppImage"
+          cd release-assets
+          test "$(dpkg-deb -f ./*.deb Version)" = "$RELEASE_VERSION"
+          test "$(dpkg-deb -f ./*.deb Architecture)" = amd64
+          file -- ./*.dmg ./*.msi ./*.exe ./*.deb ./*.AppImage
+          sha256sum -- ./*.dmg ./*.msi ./*.exe ./*.deb ./*.AppImage > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+      - name: Publish the installer set
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          commit=$(git rev-parse HEAD)
+          if release_status=$(gh release view "$RELEASE_TAG" --json isDraft 2>&1); then
+            echo "::error::A release already exists for $RELEASE_TAG."
+            exit 1
+          elif [ "$release_status" != 'release not found' ]; then
+            printf '%s\n' "$release_status" >&2
+            exit 1
+          fi
+          tag_options=()
+          remote_tag=$(git ls-remote origin "refs/tags/$RELEASE_TAG")
+          if [ -n "$remote_tag" ]; then
+            tagged_commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$RELEASE_TAG" --jq .sha)
+            if [ "$tagged_commit" != "$commit" ]; then
+              echo "::error::$RELEASE_TAG points to a different commit."
+              exit 1
+            fi
+            tag_options=(--verify-tag)
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then
+            echo "::error::The release tag disappeared during the build."
+            exit 1
+          fi
+          notes=$(cat <<'NOTES'
+          ## Downloads
+
+          - macOS Apple Silicon: signed and notarized DMG
+          - Windows x64: MSI and EXE installers
+          - Linux x64: DEB and AppImage
+
+          Use `SHA256SUMS.txt` to verify your download.
+
+          ## 下载
+
+          - macOS Apple Silicon 提供已签名及公证的 DMG
+          - Windows x64 提供 MSI 和 EXE 安装包
+          - Linux x64 提供 DEB 和 AppImage
+
+          可用 `SHA256SUMS.txt` 核对下载文件。
+          NOTES
+          )
+          gh release create "$RELEASE_TAG" release-assets/* "${tag_options[@]}" \
+            --target "$commit" --title "Nolora $RELEASE_TAG" --generate-notes --notes "$notes"

@@ -1,6 +1,6 @@
 use crate::{files, library::Note, markdown};
 use serde::Serialize;
-use std::collections::{HashMap, HashSet};
+use std::{borrow::Borrow, collections::{HashMap, HashSet}};
 use unicode_normalization::UnicodeNormalization;
 
 #[derive(Serialize)]
@@ -27,11 +27,12 @@ fn add_match(index: &mut HashMap<String, Option<usize>>, key: String, id: usize)
 }
 
 impl Relations {
-    pub fn from_notes(notes: Vec<Note>) -> Self {
+    pub fn from_notes(notes: &[impl Borrow<Note>]) -> Self {
         let mut exact = HashMap::<&str, usize>::with_capacity(notes.len());
         let mut normalized = HashMap::with_capacity(notes.len());
         let mut names = HashMap::with_capacity(notes.len());
         for (id, note) in notes.iter().enumerate() {
+            let note = note.borrow();
             let path = note.path.as_str();
             exact.insert(path, id);
             add_match(&mut normalized, path.nfc().collect(), id);
@@ -42,6 +43,7 @@ impl Relations {
         let mut edges = Vec::new();
         let mut seen = HashSet::new();
         for (source, note) in notes.iter().enumerate() {
+            let note = note.borrow();
             seen.clear();
             for link in &note.structure.links {
                 let Ok((relative, name)) = markdown::link_target(&note.path, link) else {
@@ -63,10 +65,10 @@ impl Relations {
             }
         }
         let nodes = notes
-            .into_iter()
-            .map(|note| RelationNote {
-                path: note.path,
-                title: note.structure.title,
+            .iter()
+            .map(|note| {
+                let note = note.borrow();
+                RelationNote { path: note.path.clone(), title: note.structure.title.clone() }
             })
             .collect();
         Self { nodes, edges }
@@ -90,10 +92,11 @@ mod tests {
             "[[同名]]\n[同一条](同名.md#片段)\n[资料](../资料/同名.md)\n[[Cafe\u{301}]]\n[网站](https://example.com)\n[本页](#片段)\n[[缺失]]",
             "[[起点]]", "", "", "[[同名]]",
         ]).map(|(path, text)| Note {
-            path: (*path).into(), modified: 0, structure: markdown::parse_structure(text), revision: None,
+            structure: markdown::parse_structure(text),
+            ..Note::fallback((*path).into(), 0)
         }).collect();
 
-        let graph = Relations::from_notes(notes.clone());
+        let graph = Relations::from_notes(&notes);
         assert_eq!(graph.edges, [[0, 1], [0, 2], [0, 3], [1, 0]]);
         for [from, to] in graph.edges {
             assert!(notes[from]

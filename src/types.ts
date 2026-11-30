@@ -93,6 +93,13 @@ export interface Catalog {
   skipped: number;
 }
 
+export interface CatalogPatch {
+  sessionId: string;
+  generation: number;
+  updated: { index: number; note: Note }[];
+  removed: string[];
+}
+
 export interface RelationNote {
   path: string;
   title: string;
@@ -136,6 +143,7 @@ export type SearchScope = 'all' | SearchMode;
 export interface Match {
   path: string;
   line: number | null;
+  title?: string;
   /** The matching line (trimmed around the hit) for body matches. */
   text?: string | null;
 }

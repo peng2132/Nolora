@@ -6,7 +6,7 @@ use cap_std::{
 use serde::Serialize;
 use std::{
     fs,
-    io::{self, ErrorKind, Read},
+    io::{self, BufWriter, ErrorKind, Read, Write},
     path::{Path, PathBuf},
 };
 use uuid::Uuid;
@@ -489,7 +489,11 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
         .ok_or_else(|| Error::new("path", "error.invalidAppDataPath"))?;
     fs::create_dir_all(parent)?;
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    serde_json::to_writer(&mut temp, value).map_err(io::Error::other)?;
+    {
+        let mut writer = BufWriter::new(&mut temp);
+        serde_json::to_writer(&mut writer, value).map_err(io::Error::other)?;
+        writer.flush().map_err(io::Error::other)?;
+    }
     temp.as_file().sync_all()?;
     temp.persist(path).map_err(|error| error.error)?;
     sync_dir(&root_handle(parent)?)?;

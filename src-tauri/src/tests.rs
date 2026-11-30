@@ -10,6 +10,11 @@ use std::{
 };
 use uuid::Uuid;
 
+#[path = "tests/pbt.rs"]
+pub(crate) mod pbt;
+#[path = "tests/vault_properties.rs"]
+mod properties;
+
 // Version history goes beside the drafts, as it does under a library's metadata folder.
 fn documents_at(drafts: PathBuf) -> Documents {
     let history = History::new(drafts.with_file_name("history"));
@@ -93,6 +98,33 @@ fn folder_moves_to_macos_trash() {
     assert!(documents::trash_folder(&root, path, "").is_err());
     documents::trash_folder(&root, path, &folder).unwrap();
     assert!(!path.join(&folder).exists());
+}
+
+#[test]
+fn moving_folders_reparents_without_replacing_or_changing_contents() {
+    let run = tempfile::tempdir().unwrap();
+    let root_path = run.path();
+    fs::create_dir_all(root_path.join("项目/周记")).unwrap();
+    fs::create_dir_all(root_path.join("归档/项目")).unwrap();
+    fs::write(root_path.join("项目/周记/笔记.md"), "原稿").unwrap();
+    fs::write(root_path.join("项目/文件.bin"), [0, 128, 255]).unwrap();
+    fs::write(root_path.join("归档/项目/现有.md"), "已有内容").unwrap();
+    let root = files::root_handle(root_path).unwrap();
+    let cyclic = documents::move_folder(&root, root_path, "项目", "项目/周记/项目").unwrap_err();
+    assert_eq!(cyclic.message_key, "error.folderMoveTarget");
+    let collision = documents::move_folder(&root, root_path, "项目", "归档/项目").unwrap_err();
+    assert_eq!(collision.code, "exists");
+    assert_eq!(collision.params["name"], "项目");
+    assert_eq!(fs::read_to_string(root_path.join("归档/项目/现有.md")).unwrap(), "已有内容");
+    assert!(root_path.join("项目/周记/笔记.md").is_file());
+
+    fs::create_dir(root_path.join("归档/季度")).unwrap();
+    documents::move_folder(&root, root_path, "项目", "归档/季度/项目").unwrap();
+    assert!(!root_path.join("项目").exists());
+    assert_eq!(fs::read(root_path.join("归档/季度/项目/文件.bin")).unwrap(), [0, 128, 255]);
+    documents::move_folder(&root, root_path, "归档/季度/项目", "项目").unwrap();
+    assert!(!root_path.join("归档/季度/项目").exists());
+    assert_eq!(fs::read_to_string(root_path.join("项目/周记/笔记.md")).unwrap(), "原稿");
 }
 
 #[test]

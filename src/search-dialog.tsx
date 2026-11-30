@@ -42,6 +42,16 @@ function mergeByNote(names: Item[], tags: Item[], body: Match[], titleOf: (path:
   return [...names, ...tagged, ...hits.values()];
 }
 const fold = (text: string) => text.normalize('NFC').toLowerCase();
+const foldedNotes = new WeakMap<Note, { note: Note; name: string; title: string; tags: string[] }>();
+
+function searchFields(note: Note) {
+  let entry = foldedNotes.get(note);
+  if (!entry) {
+    entry = { note, name: fold(noteName(note.path)), title: fold(note.title), tags: note.tags.map(fold) };
+    foldedNotes.set(note, entry);
+  }
+  return entry;
+}
 
 /** The matching line with the hit emphasised. Body search ignores case, so the lookup does too. */
 function Snippet({ text, query }: { text: string; query: string }) {
@@ -53,24 +63,30 @@ function Snippet({ text, query }: { text: string; query: string }) {
 /** Title, file-name and tag matches from the catalog in memory: exact names first, then prefixes, then the rest. */
 function localMatches(index: { note: Note; name: string; title: string; tags: string[] }[], term: string) {
   const needle = fold(term), label = needle.replace(/^#/, '');
-  const names: { item: Item; rank: number }[] = [];
+  const ranks: Item[][] = [[], [], []];
   const tags: Item[] = [];
+  let nameCount = 0, tagCount = 0;
   for (const { note, name, title, tags: labels } of index) {
     const rank = name === needle || title === needle ? 0 : name.startsWith(needle) || title.startsWith(needle) ? 1
       : name.includes(needle) || title.includes(needle) ? 2 : -1;
-    if (rank >= 0) names.push({ item: { path: note.path, line: null, group: 'name' }, rank });
-    else if (label) {
+    if (rank >= 0) {
+      nameCount++;
+      if (ranks[rank].length < nameLimit) ranks[rank].push({ path: note.path, line: null, group: 'name' });
+    } else if (label) {
       const at = labels.findIndex(tag => tag.includes(label));
-      if (at >= 0) tags.push({ path: note.path, line: null, group: 'tag', tag: note.tags[at] });
+      if (at >= 0) {
+        tagCount++;
+        if (tags.length < tagLimit) tags.push({ path: note.path, line: null, group: 'tag', tag: note.tags[at] });
+      }
     }
   }
-  // The sort is stable, so equally good matches stay newest first, as the catalog is.
-  return { names: names.sort((a, b) => a.rank - b.rank).map(entry => entry.item), tags };
+  // Each rank is filled in catalog order, with the same newest-first ties.
+  return { names: ranks.flat().slice(0, nameLimit), tags, nameCount, tagCount };
 }
 
-export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing }: {
+export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing, generation }: {
   open: boolean; onOpenChange: (value: boolean) => void; session: string; notes: Note[]; preferences: Preferences;
-  initialMode: SearchScope; onSelect: (match: Match, query: string) => void; indexing: boolean;
+  initialMode: SearchScope; onSelect: (match: Match, query: string) => void; indexing: boolean; generation?: number;
 }) {
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState(initialMode);
@@ -79,19 +95,23 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   const [scrollRow, setScrollRow] = useState(0);
   const [status, setStatus] = useState<{ limit?: boolean; indexing?: boolean; skipped?: number; error?: unknown }>({});
   const [running, setRunning] = useState(false);
+  const [verified, setVerified] = useState<{ session: string; term: string; source: Note[]; rows: Note[] | null } | null>(null);
   const starts = useRef(Promise.resolve());
   const resultsRef = useRef<HTMLDivElement>(null);
   const notesRef = useRef(notes);
   notesRef.current = notes;
+  const generationRef = useRef(generation);
+  generationRef.current = generation;
   const input = useRef<HTMLInputElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
   const tabIndicator = useSlidingIndicator(tabsRef, 'button[aria-pressed="true"]', [mode, open]);
-  const byPath = useMemo(() => new Map(notes.map(note => [note.path, note])), [notes]);
   const term = query.trim().normalize('NFC');
   const localTerm = useDeferredValue(open && mode === 'all' ? term : '');
-  // Folded once per catalog, and only when 全部 is first searched.
-  const folded = useMemo(() => localTerm ? notes.map(note => ({ note, name: fold(noteName(note.path)), title: fold(note.title), tags: note.tags.map(fold) })) : null,
-    [notes, !localTerm]);
+  const localReady = session === exampleSession || verified?.session === session && verified.term === localTerm;
+  const displayNotes = mode === 'all' && localReady && verified?.source === notes ? verified.rows ?? notes : notes;
+  const byPath = useMemo(() => new Map(displayNotes.map(note => [note.path, note])), [displayNotes]);
+  const folded = useMemo(() => localTerm && localReady ? displayNotes.map(searchFields) : null,
+    [displayNotes, !!localTerm, localReady]);
   const local = useMemo(() => folded && localTerm ? localMatches(folded, localTerm) : null, [folded, localTerm]);
 
   useEffect(() => {
@@ -103,6 +123,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
 
   useEffect(() => {
     setResults([]);
+    setVerified(null);
     setStatus({});
     setPosition(0);
     setScrollRow(0);
@@ -111,7 +132,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     if (!open || !term) return;
     let live = true;
     const id = crypto.randomUUID();
-    // 全部 streams the body matches; its titles and tags come from the catalog.
+    // 全部 uses the same live metadata view as the dedicated tabs, then streams body matches.
     const hostMode = mode === 'all' ? 'body' : mode;
     const timer = window.setTimeout(async () => {
       try {
@@ -132,6 +153,11 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
         starts.current = request.catch(() => {});
         await request;
         if (!live) { void desktop.cancelSearch(session, id).catch(() => {}); return; }
+        if (mode === 'all') {
+          const source = notesRef.current;
+          const rows = await desktop.searchNotes(session, id, generationRef.current);
+          if (live) setVerified({ session, term, source, rows });
+        }
         while (live) {
           const batch = await desktop.nextMatches(session, id);
           if (!live || batch.queryId !== id) break;
@@ -143,6 +169,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
           }
         }
       } catch (error) {
+        if (session !== exampleSession) void desktop.cancelSearch(session, id).catch(() => {});
         if (live) { setStatus({ error: problem(error) }); setRunning(false); }
       }
     }, 85);
@@ -158,7 +185,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   const items = useMemo((): Item[] => {
     if (!term) return recents;
     return mode === 'all' && local
-      ? mergeByNote(local.names.slice(0, nameLimit), local.tags.slice(0, tagLimit), results,
+      ? mergeByNote(local.names, local.tags, results,
         path => byPath.get(path)?.title || noteName(path))
       : results.map((match): Item => ({ ...match, group: mode === 'all' ? 'body' : mode }));
   }, [term, recents, results, mode, local, byPath]);
@@ -186,8 +213,8 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     if (group === 'recent') return t('search.recentNotes');
     if (mode !== 'all') return '';
     const cut = (name: string, shown: number, all: number) => all > shown ? t('search.groupLimit', { name, shown, all }) : name;
-    return group === 'name' ? cut(t('search.title'), nameLimit, local?.names.length ?? 0)
-      : group === 'tag' ? cut(t('common.tags'), tagLimit, local?.tags.length ?? 0) : t('search.body');
+    return group === 'name' ? cut(t('search.title'), nameLimit, local?.nameCount ?? 0)
+      : group === 'tag' ? cut(t('common.tags'), tagLimit, local?.tagCount ?? 0) : t('search.body');
   }
 
   function choose(match: Item) {
@@ -214,7 +241,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   function resultRow(index: number) {
     const match = items[index];
     const filename = noteName(match.path);
-    const title = byPath.get(match.path)?.title || filename;
+    const title = (match.title ?? byPath.get(match.path)?.title) || filename;
     return <div key={match.group + ':' + match.path + ':' + (match.line ?? '')} role="option" aria-selected={current === index}
       aria-posinset={index + 1} aria-setsize={items.length}
       id={'search-option-' + index} className={'search-result' + (current === index ? ' current' : '')}

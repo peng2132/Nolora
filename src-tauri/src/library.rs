@@ -3,7 +3,7 @@ use crate::{
     files::{self, Error, Result},
     history::History,
     markdown::{self, Structure},
-    search::SearchSlot,
+    search::{MetadataKeys, SearchSlot},
 };
 use cap_std::fs::Dir;
 use notify::{event::ModifyKind, EventKind, RecursiveMode, Watcher};
@@ -14,9 +14,9 @@ use std::{
     fs,
     path::{Path, PathBuf},
     sync::{
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
     },
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -35,6 +35,11 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    pub fn order_folders(&mut self, parent: &str, order: Vec<String>) {
+        self.folder_order.retain(|path| files::parent_path(path) != parent);
+        self.folder_order.extend(order);
+    }
+
     pub fn relocate_folder(&mut self, folder: &str, to: Option<&str>) {
         for paths in [&mut self.favorites, &mut self.recent] {
             paths.retain_mut(|path| {
@@ -68,7 +73,7 @@ impl Preferences {
     }
 }
 
-#[derive(Clone, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
     pub path: String,
@@ -76,15 +81,30 @@ pub struct Note {
     #[serde(flatten)]
     pub structure: Structure,
     pub revision: Option<String>,
+    #[serde(skip)]
+    pub(crate) version: Option<FileVersion>,
+    #[serde(skip)]
+    pub(crate) search_keys: OnceLock<MetadataKeys>,
+}
+
+impl PartialEq for Note {
+    fn eq(&self, other: &Self) -> bool {
+        self.path == other.path
+            && self.modified == other.modified
+            && self.structure == other.structure
+            && self.revision == other.revision
+    }
 }
 
 impl Note {
-    fn fallback(path: String, modified: u64) -> Self {
+    pub(crate) fn fallback(path: String, modified: u64) -> Self {
         Self {
             path,
             modified,
             structure: Structure::default(),
             revision: None,
+            version: None,
+            search_keys: OnceLock::new(),
         }
     }
 }
@@ -93,8 +113,8 @@ impl Note {
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
     pub generation: u64,
-    pub notes: Vec<Note>,
-    pub folders: Vec<String>,
+    pub notes: Arc<Vec<Arc<Note>>>,
+    pub folders: Arc<Vec<String>>,
     pub indexing: bool,
     pub skipped: u32,
 }
@@ -272,9 +292,50 @@ impl Vault {
         let _ = self.updates.try_send(());
     }
 
-    pub fn refresh_note(&self, path: String) {
-        self.pending.lock().unwrap().notes.insert(path);
+    pub fn refresh_notes(&self, paths: impl IntoIterator<Item = String>) {
+        let mut pending = self.pending.lock().unwrap();
+        for path in paths {
+            pending.notes.entry(path).or_insert(false);
+        }
         let _ = self.updates.try_send(());
+    }
+
+    pub fn catalog_snapshot(&self, generation: Option<u64>) -> Option<Catalog> {
+        let catalog = self.catalog.lock().unwrap();
+        if !catalog.indexing && generation == Some(catalog.generation) {
+            None
+        } else {
+            Some(catalog.clone())
+        }
+    }
+
+    pub fn move_folder(&self, from: &str, to: &str) -> Result<u64> {
+        let mut catalog = self.catalog.lock().unwrap();
+        crate::documents::move_folder(&self.root, &self.root_path, from, to)?;
+        // Publish the move with the rename so a read cannot briefly return the old tree.
+        let follow = |path: &str| {
+            files::descendant_suffix(path, from)
+                .or_else(|| (path == from).then_some(""))
+                .map(|suffix| format!("{to}{suffix}"))
+        };
+        let folders = Arc::make_mut(&mut catalog.folders);
+        for folder in folders.iter_mut() {
+            if let Some(moved) = follow(folder) {
+                *folder = moved;
+            }
+        }
+        folders.sort_unstable();
+        let notes = Arc::make_mut(&mut catalog.notes);
+        for note in notes.iter_mut() {
+            if let Some(moved) = follow(&note.path) {
+                let note = Arc::make_mut(note);
+                note.path = moved;
+                note.search_keys.take();
+            }
+        }
+        notes.sort_by(|a, b| note_order(a, b));
+        catalog.generation += 1;
+        Ok(catalog.generation)
     }
 
     pub fn list_dir(&self, path: &str, after: usize) -> Result<DirectoryPage> {
@@ -289,7 +350,7 @@ impl Vault {
             if entry.is_dir {
                 page.folders.push(entry.path.clone());
             } else {
-                let (time, _) = stamp(&dir, &entry.path).unwrap_or_default();
+                let time = file_version(&dir, &entry.path).map_or(0, |version| version.stamp.0);
                 page.notes
                     .push(Note::fallback(entry.path.clone(), time / 1_000_000));
             }
@@ -343,14 +404,43 @@ impl Settings {
 
 type Stamp = (u64, u64);
 
-fn stamp(dir: &Dir, path: &str) -> Result<Stamp> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(crate) struct FileChange {
+    pub device: u64,
+    pub inode: u64,
+    pub seconds: i64,
+    pub nanos: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileVersion {
+    pub stamp: Stamp,
+    pub change: Option<FileChange>,
+}
+
+pub(crate) fn file_version(dir: &Dir, path: &str) -> Result<FileVersion> {
     let meta = files::normal_metadata(dir, files::basename(path))?;
     let modified = meta
         .modified()?
         .into_std()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
-    Ok((modified.as_nanos() as u64, meta.len()))
+    #[cfg(unix)]
+    let change = {
+        use cap_std::fs::MetadataExt;
+        Some(FileChange {
+            device: meta.dev(),
+            inode: meta.ino(),
+            seconds: meta.ctime(),
+            nanos: meta.ctime_nsec(),
+        })
+    };
+    #[cfg(not(unix))]
+    let change = None;
+    Ok(FileVersion {
+        stamp: (modified.as_nanos() as u64, meta.len()),
+        change,
+    })
 }
 
 const METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("markdown-notes-v3");
@@ -362,8 +452,16 @@ const OUTDATED: [TableDefinition<&str, &[u8]>; 2] = [
 
 #[derive(Deserialize, Serialize)]
 struct Cached {
-    note: Note,
+    note: Arc<Note>,
     stamp: Stamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    change: Option<FileChange>,
+}
+
+impl Cached {
+    fn version(&self) -> FileVersion {
+        FileVersion { stamp: self.stamp, change: self.change }
+    }
 }
 
 fn read_cache(db: &Database) -> Option<HashMap<String, Cached>> {
@@ -374,10 +472,10 @@ fn read_cache(db: &Database) -> Option<HashMap<String, Cached>> {
         .ok()?
         .map(|row| {
             let (path, value) = row.ok()?;
-            Some((
-                path.value().to_owned(),
-                serde_json::from_slice(value.value()).ok()?,
-            ))
+            let mut cached: Cached = serde_json::from_slice(value.value()).ok()?;
+            let version = cached.version();
+            Arc::get_mut(&mut cached.note)?.version = Some(version);
+            Some((path.value().to_owned(), cached))
         })
         .collect()
 }
@@ -386,6 +484,7 @@ fn write_cache<'a>(
     db: &Database,
     reset: bool,
     entries: impl IntoIterator<Item = &'a Cached>,
+    removed: &[String],
 ) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let tx = db.begin_write()?;
     if reset {
@@ -396,6 +495,9 @@ fn write_cache<'a>(
     }
     {
         let mut table = tx.open_table(METADATA)?;
+        for path in removed {
+            table.remove(path.as_str())?;
+        }
         for entry in entries {
             table.insert(
                 entry.note.path.as_str(),
@@ -407,8 +509,9 @@ fn write_cache<'a>(
     Ok(())
 }
 
-fn read_note(dir: &Dir, path: &str, stamp: Stamp) -> Cached {
-    let mut note = Note::fallback(path.to_owned(), stamp.0 / 1_000_000);
+pub(crate) fn read_indexed_note(dir: &Dir, path: &str, version: FileVersion) -> Arc<Note> {
+    let mut note = Note::fallback(path.to_owned(), version.stamp.0 / 1_000_000);
+    note.version = Some(version);
     if let Ok(bytes) =
         files::read_bytes(dir, files::basename(path), crate::documents::DOCUMENT_LIMIT)
     {
@@ -417,10 +520,18 @@ fn read_note(dir: &Dir, path: &str, stamp: Stamp) -> Cached {
             note.structure = markdown::parse_structure(&text);
         }
     }
-    Cached { note, stamp }
+    Arc::new(note)
 }
 
-fn note_order(a: &Note, b: &Note) -> std::cmp::Ordering {
+fn read_note(dir: &Dir, path: &str, version: FileVersion) -> Cached {
+    Cached {
+        note: read_indexed_note(dir, path, version),
+        stamp: version.stamp,
+        change: version.change,
+    }
+}
+
+pub(crate) fn note_order(a: &Note, b: &Note) -> std::cmp::Ordering {
     b.modified
         .cmp(&a.modified)
         .then_with(|| a.path.cmp(&b.path))
@@ -458,6 +569,190 @@ pub fn walk(
     skipped
 }
 
+#[derive(Default)]
+struct DirectoryVersions {
+    folders: Vec<String>,
+    notes: Vec<(String, FileVersion)>,
+    skipped: u32,
+    reliable: bool,
+    #[cfg(target_os = "macos")]
+    stamp: Option<(String, crate::catalog_versions::DirectoryStamp)>,
+}
+
+pub(crate) struct VersionSnapshot {
+    complete: bool,
+    #[cfg(target_os = "macos")]
+    directories: Vec<(String, crate::catalog_versions::DirectoryStamp)>,
+}
+
+impl VersionSnapshot {
+    pub fn new() -> Self {
+        Self {
+            complete: cfg!(target_os = "macos"),
+            #[cfg(target_os = "macos")]
+            directories: Vec::new(),
+        }
+    }
+
+    pub fn complete(&self) -> bool {
+        self.complete
+    }
+
+    pub fn matches(&self, root: &Dir, workers: usize, live: &(impl Fn() -> bool + Sync)) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            if !self.complete {
+                return false;
+            }
+            let next = AtomicUsize::new(0);
+            let matched = AtomicBool::new(true);
+            let verify = || {
+                let mut reader = crate::catalog_versions::DirectoryBuffer::default();
+                while matched.load(Ordering::Relaxed) && live() {
+                    let Some((path, stamp)) = self.directories.get(next.fetch_add(1, Ordering::Relaxed)) else {
+                        break;
+                    };
+                    if !files::dir_at(root, path).is_ok_and(|dir| reader.matches(&dir, stamp)) {
+                        matched.store(false, Ordering::Relaxed);
+                        break;
+                    }
+                }
+            };
+            let width = workers.min(self.directories.len());
+            thread::scope(|scope| {
+                for _ in 1..width {
+                    scope.spawn(&verify);
+                }
+                verify();
+            });
+            return matched.load(Ordering::Relaxed) && live();
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (root, workers, live);
+            false
+        }
+    }
+}
+
+#[derive(Default)]
+struct VersionReader {
+    #[cfg(target_os = "macos")]
+    bulk: crate::catalog_versions::DirectoryBuffer,
+}
+
+impl VersionReader {
+    fn read(&mut self, root: &Dir, path: &str, capture: bool) -> Option<(Dir, DirectoryVersions)> {
+        let dir = files::dir_at(root, path).ok()?;
+        #[cfg(target_os = "macos")]
+        {
+            let mut stamp = capture.then(crate::catalog_versions::DirectoryStamp::default);
+            if let Some((folders, notes, skipped)) = self.bulk.read(&dir, path, stamp.as_mut()) {
+                return Some((dir, DirectoryVersions {
+                    folders, notes, skipped, reliable: true,
+                    stamp: stamp.map(|stamp| (path.to_owned(), stamp)),
+                }));
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = capture;
+        let (entries, skipped) = files::entries(&dir, path).ok()?;
+        let mut listing = DirectoryVersions { skipped, ..DirectoryVersions::default() };
+        for entry in entries {
+            if entry.is_dir {
+                listing.folders.push(entry.path);
+            } else {
+                match file_version(&dir, &entry.path) {
+                    Ok(version) => listing.notes.push((entry.path, version)),
+                    Err(_) => listing.skipped += 1,
+                }
+            }
+        }
+        Some((dir, listing))
+    }
+
+    fn subtree(
+        &mut self, root: &Dir, path: String, capture: bool, live: &impl Fn() -> bool,
+        mut listed: impl FnMut(Option<(Dir, DirectoryVersions)>),
+    ) {
+        let mut directories = vec![path];
+        while let Some(path) = directories.pop().filter(|_| live()) {
+            let directory = self.read(root, &path, capture);
+            if let Some((_, listing)) = &directory {
+                directories.extend(listing.folders.iter().cloned());
+            }
+            listed(directory);
+        }
+    }
+}
+
+/// Visit current file versions without repeating a metadata syscall for each APFS entry.
+/// Visit order is unspecified. The catalog and search index each apply their own order.
+pub(crate) fn walk_versions(
+    root: &Dir,
+    workers: usize,
+    live: impl Fn() -> bool + Sync,
+    mut folder: impl FnMut(&str),
+    mut visit: impl FnMut(&Dir, &str, FileVersion, bool),
+    mut snapshot: Option<&mut VersionSnapshot>,
+) -> u32 {
+    if !live() { return 0; }
+    let mut reader = VersionReader::default();
+    let capture = snapshot.is_some();
+    let Some((top, listing)) = reader.read(root, "", capture) else { return 1 };
+    let parallel = workers > 1 && listing.reliable && listing.folders.len() > 1;
+    let mut skipped = 0;
+    let mut consume = |directory: Option<(Dir, DirectoryVersions)>| {
+        let Some((dir, listing)) = directory else {
+            skipped += 1;
+            return;
+        };
+        #[cfg(target_os = "macos")]
+        if let Some(snapshot) = snapshot.as_deref_mut() {
+            if let Some(stamp) = listing.stamp {
+                snapshot.directories.push(stamp);
+            } else {
+                snapshot.complete = false;
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = &mut snapshot;
+        skipped += listing.skipped;
+        for path in &listing.folders { folder(path); }
+        for (path, version) in listing.notes {
+            if !live() { break; }
+            visit(&dir, &path, version, listing.reliable);
+        }
+    };
+    let branches = listing.folders.clone();
+    consume(Some((top, listing)));
+    if parallel {
+        // Restrict parallel disk work to large local libraries and keep directory results bounded.
+        let (send, recv) = mpsc::sync_channel(4);
+        let next = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..branches.len().min(workers) {
+                let (send, next, branches, live) = (send.clone(), &next, &branches, &live);
+                scope.spawn(move || {
+                    let mut reader = VersionReader::default();
+                    while let Some(path) = branches.get(next.fetch_add(1, Ordering::Relaxed)).filter(|_| live()) {
+                        reader.subtree(root, path.clone(), capture, live, |value| { let _ = send.send(value); });
+                    }
+                });
+            }
+            drop(send);
+            for directory in recv {
+                consume(directory);
+            }
+        });
+    } else {
+        for path in branches {
+            reader.subtree(root, path, capture, &live, &mut consume);
+        }
+    }
+    skipped
+}
+
 /// Whether a watcher event can change what the catalog shows. Saves, drafts and attachments
 /// touch hidden names and non-Markdown files, none of which the catalog lists.
 fn affects_catalog(event: &notify::Event, root: &Path) -> bool {
@@ -488,52 +783,60 @@ fn affects_catalog(event: &notify::Event, root: &Path) -> bool {
         })
 }
 
-// The third value says whether the structure cache differs from what was loaded.
+#[derive(Default)]
+struct CacheChanges {
+    updated: Vec<String>,
+    removed: Vec<String>,
+}
+
 fn scan(
     vault: &Vault,
     mut before: HashMap<String, Cached>,
-) -> Option<(Catalog, HashMap<String, Cached>, bool)> {
-    let mut catalog = Catalog::default();
+) -> Option<(Catalog, HashMap<String, Cached>, CacheChanges)> {
+    let (mut notes, mut folders, mut skipped) = (Vec::new(), Vec::new(), 0);
     let mut current = HashMap::new();
-    let mut reread = false;
-    let failures = walk(
+    let mut changes = CacheChanges::default();
+    let failures = walk_versions(
         &vault.root,
+        if before.len() >= 8192 { 4 } else { 1 },
         || vault.running(),
-        |dir, entry| {
-            if entry.is_dir {
-                catalog.folders.push(entry.path);
-                return;
-            }
-            let path = entry.path;
-            let Ok(stamp) = stamp(dir, &path) else {
-                catalog.skipped += 1;
-                return;
-            };
-            let cached = before.remove(&path).filter(|cached| cached.stamp == stamp);
-            let cached = cached.unwrap_or_else(|| {
-                let entry = read_note(dir, &path, stamp);
-                if entry.note.revision.is_some() {
-                    reread = true;
-                } else {
-                    catalog.skipped += 1;
+        |path| folders.push(path.to_owned()),
+        |dir, path, version, _| {
+            let cached = match before.remove(path) {
+                Some(cached) if cached.version() == version => cached,
+                old => {
+                    let entry = read_note(dir, path, version);
+                    if entry.note.revision.is_some() {
+                        changes.updated.push(path.to_owned());
+                    } else {
+                        skipped += 1;
+                        if old.is_some() {
+                            changes.removed.push(path.to_owned());
+                        }
+                    }
+                    entry
                 }
-                entry
-            });
-            catalog.notes.push(cached.note.clone());
+            };
+            notes.push(cached.note.clone());
             if cached.note.revision.is_some() {
-                current.insert(path, cached);
+                current.insert(path.to_owned(), cached);
             }
         },
+        None,
     );
     if !vault.running() {
         return None;
     }
-    catalog.skipped += failures;
-    catalog.folders.sort();
-    catalog.notes.sort_by(note_order);
-    // Whatever is left in `before` was deleted, moved or changed since the cache was written.
-    let stale = reread || !before.is_empty();
-    Some((catalog, current, stale))
+    folders.sort();
+    notes.sort_by(|a, b| note_order(a, b));
+    changes.removed.extend(before.into_keys());
+    let catalog = Catalog {
+        notes: Arc::new(notes),
+        folders: Arc::new(folders),
+        skipped: skipped + failures,
+        ..Catalog::default()
+    };
+    Some((catalog, current, changes))
 }
 
 const LEFTOVER_AGE: Duration = Duration::from_secs(24 * 60 * 60);
@@ -632,7 +935,8 @@ fn duplicates_a_note(dir: &Dir, name: &str, size: u64) -> bool {
 #[derive(Default)]
 struct Pending {
     full: bool,
-    notes: HashSet<String>,
+    // A rename or removal may report a path that still opens under a different spelling.
+    notes: HashMap<String, bool>,
     assets: HashSet<String>,
 }
 
@@ -642,6 +946,10 @@ impl Pending {
             return;
         }
         let relevant = affects_catalog(event, root);
+        let may_rename = matches!(
+            event.kind,
+            EventKind::Remove(_) | EventKind::Modify(ModifyKind::Name(_))
+        );
         if event.paths.is_empty() || event.need_rescan() {
             self.full = true;
         }
@@ -658,7 +966,7 @@ impl Pending {
                 self.assets.insert(relative.clone());
             }
             if files::markdown_name(&relative) {
-                self.notes.insert(relative);
+                *self.notes.entry(relative).or_default() |= may_rename;
             } else if relevant && (path.is_dir() || !path.exists() || relative.is_empty()) {
                 self.full = true;
             }
@@ -672,48 +980,196 @@ pub struct NoteUpdate {
     pub session_id: Uuid,
     pub generation: u64,
     pub index: usize,
-    pub note: Note,
+    pub note: Arc<Note>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogPatch {
+    pub session_id: Uuid,
+    pub generation: u64,
+    pub updated: Vec<NotePosition>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct NotePosition {
+    pub index: usize,
+    pub note: Arc<Note>,
 }
 
 pub enum IndexEvent {
     Library(Uuid),
     Note(NoteUpdate),
+    Patch(CatalogPatch),
     Assets(Uuid, Vec<String>),
 }
 
-// Folder changes, new paths and unreadable notes need a scan to reconcile folders and skipped counts.
-fn update_note(
+const MAX_INCREMENTAL_NOTES: usize = 512;
+
+fn update_notes<'a>(
     vault: &Vault,
     entries: &mut HashMap<String, Cached>,
-    path: &str,
-) -> Option<Option<NoteUpdate>> {
-    let old = entries.get(path)?;
-    let dir = files::note_parent(&vault.root, path).ok()?;
-    let current = stamp(&dir, path).ok()?;
-    if old.stamp == current {
-        return Some(None);
+    generation: &mut u64,
+    paths: impl IntoIterator<Item = (&'a str, bool)>,
+) -> Option<(Option<IndexEvent>, CacheChanges)> {
+    // Resolve all the paths first. An unreadable or ambiguous entry leaves the whole batch
+    // for reconciliation, including any change to folder membership or skipped counts.
+    let mut pending = HashMap::new();
+    let mut parents = HashSet::new();
+    for (path, may_rename) in paths {
+        let dir = files::note_parent(&vault.root, path).ok()?;
+        let old = entries.get(path);
+        if may_rename || old.is_none() {
+            parents.insert(files::parent_path(path));
+        }
+        let Some(old) = old else { continue };
+        match file_version(&dir, path) {
+            Ok(current) if old.version() == current => (),
+            Ok(current) => {
+                let entry = read_note(&dir, path, current);
+                entry.note.revision.as_ref()?;
+                pending.insert(path.to_owned(), Some(entry));
+            }
+            Err(error) if error.code == "missing" => {
+                parents.insert(files::parent_path(path));
+            }
+            Err(_) => return None,
+        }
     }
-    let entry = read_note(&dir, path, current);
-    entry.note.revision.as_ref()?;
+    // Check actual directory names for membership changes. On case-insensitive volumes the
+    // previous spelling may still open after a rename, and a watcher may report only one side.
+    let mut listed = HashMap::new();
+    let mut membership_changed = false;
+    for parent in parents {
+        let dir = files::dir_at(&vault.root, parent).ok()?;
+        let (children, skipped) = files::entries(&dir, parent).ok()?;
+        if skipped != 0 {
+            return None;
+        }
+        let mut notes = HashSet::new();
+        let mut folders = Vec::new();
+        for child in children {
+            if child.is_dir {
+                folders.push(child.path);
+            } else {
+                if !entries.contains_key(&child.path) {
+                    if pending.len() >= MAX_INCREMENTAL_NOTES {
+                        return None;
+                    }
+                    let entry = read_note(&dir, &child.path, file_version(&dir, &child.path).ok()?);
+                    entry.note.revision.as_ref()?;
+                    pending.insert(child.path.clone(), Some(entry));
+                    membership_changed = true;
+                }
+                notes.insert(child.path);
+            }
+        }
+        listed.insert(parent, (notes, folders));
+    }
+    if !listed.is_empty() {
+        for path in entries.keys() {
+            if listed
+                .get(files::parent_path(path))
+                .is_some_and(|(notes, _)| !notes.contains(path))
+            {
+                if pending.len() >= MAX_INCREMENTAL_NOTES {
+                    return None;
+                }
+                pending.insert(path.clone(), None);
+                membership_changed = true;
+            }
+        }
+    }
+
+    let mut changes = CacheChanges::default();
+    if pending.is_empty() && listed.is_empty() {
+        return Some((None, changes));
+    }
     let mut catalog = vault.catalog.lock().unwrap();
-    let prior = catalog
-        .notes
-        .binary_search_by(|item| note_order(item, &old.note))
-        .ok()?;
-    catalog.notes.remove(prior);
-    let index = catalog
-        .notes
-        .partition_point(|item| note_order(item, &entry.note).is_lt());
-    catalog.notes.insert(index, entry.note.clone());
-    catalog.generation += 1;
-    let event = NoteUpdate {
-        session_id: vault.session,
-        generation: catalog.generation,
-        index,
-        note: entry.note.clone(),
+    if catalog.generation != *generation || catalog.indexing || !vault.running() {
+        return None;
+    }
+    let folder_exists = |path: &str| {
+        catalog
+            .folders
+            .binary_search_by(|folder| folder.as_str().cmp(path))
+            .is_ok()
     };
-    entries.insert(path.to_owned(), entry);
-    Some(Some(event))
+    if (membership_changed && catalog.skipped > 0)
+        || listed.iter().any(|(&parent, (_, folders))| {
+            (!parent.is_empty() && !folder_exists(parent))
+                || !catalog
+                    .folders
+                    .iter()
+                    .filter(|path| files::parent_path(path) == parent)
+                    .eq(folders)
+        })
+    {
+        return None;
+    }
+    if pending.is_empty() {
+        return Some((None, changes));
+    }
+
+    let batch = pending.len() > 1;
+    let notes = Arc::make_mut(&mut catalog.notes);
+    if batch {
+        notes.retain(|note| !pending.contains_key(&note.path));
+    } else if let Some(old) = pending.keys().next().and_then(|path| entries.get(path)) {
+        let at = notes.binary_search_by(|note| note_order(note, &old.note)).ok()?;
+        notes.remove(at);
+    }
+
+    for (path, entry) in pending {
+        if let Some(entry) = entry {
+            if batch {
+                notes.push(entry.note.clone());
+            } else {
+                let at = notes.partition_point(|note| note_order(note, &entry.note).is_lt());
+                notes.insert(at, entry.note.clone());
+            }
+            entries.insert(path.clone(), entry);
+            changes.updated.push(path);
+        } else {
+            entries.remove(&path);
+            changes.removed.push(path);
+        }
+    }
+    if batch {
+        notes.sort_by(|a, b| note_order(a, b));
+    }
+    catalog.generation += 1;
+    *generation = catalog.generation;
+    let mut updated: Vec<_> = changes
+        .updated
+        .iter()
+        .map(|path| {
+            let note = &entries[path].note;
+            let index = catalog.notes.binary_search_by(|item| note_order(item, note)).unwrap();
+            NotePosition { index, note: note.clone() }
+        })
+        .collect();
+
+    let event = if updated.len() == 1 && changes.removed.is_empty() {
+        let NotePosition { index, note } = updated.pop().unwrap();
+        IndexEvent::Note(NoteUpdate {
+            session_id: vault.session,
+            generation: *generation,
+            index,
+            note,
+        })
+    } else {
+        updated.sort_unstable_by_key(|position| position.index);
+        changes.removed.sort_unstable();
+        IndexEvent::Patch(CatalogPatch {
+            session_id: vault.session,
+            generation: *generation,
+            updated,
+            removed: changes.removed.clone(),
+        })
+    };
+    Some((Some(event), changes))
 }
 
 pub fn start_index(
@@ -777,7 +1233,10 @@ pub fn start_index(
                 }
             })
             .flatten();
-        let mut entries = database.as_ref().and_then(read_cache).unwrap_or_default();
+        let cached = database.as_ref().and_then(read_cache);
+        let mut reset_cache = cached.is_none();
+        let mut entries = cached.unwrap_or_default();
+        let mut generation = 0;
         if first.writable() {
             let sweeping = weak.clone();
             thread::spawn(move || {
@@ -799,51 +1258,59 @@ pub fn start_index(
                     pending.assets.into_iter().collect(),
                 ));
             }
-            reconcile |= pending.full || pending.notes.len() > 64;
+            reconcile |= pending.full || pending.notes.len() > MAX_INCREMENTAL_NOTES;
+            let mut cache_changes = CacheChanges::default();
             if !reconcile {
-                let mut written = Vec::new();
-                for path in &pending.notes {
-                    match update_note(&vault, &mut entries, path) {
-                        Some(Some(update)) => {
-                            changed(IndexEvent::Note(update));
-                            written.push(path);
-                        }
-                        Some(None) => (),
-                        None => {
-                            reconcile = true;
+                match update_notes(
+                    &vault,
+                    &mut entries,
+                    &mut generation,
+                    pending.notes.iter().map(|(path, &may_rename)| (path.as_str(), may_rename)),
+                ) {
+                    Some((event, changes)) => {
+                        cache_changes = changes;
+                        if let Some(event) = event {
+                            changed(event);
                         }
                     }
-                }
-                if !written.is_empty() {
-                    if let Some(db) = &database {
-                        let _ = write_cache(
-                            db,
-                            false,
-                            written.into_iter().filter_map(|path| entries.get(path)),
-                        );
-                    }
+                    None => reconcile = true,
                 }
             }
             if reconcile {
-                let Some((mut catalog, after, stale)) = scan(&vault, entries) else {
+                let before = vault.catalog.lock().unwrap().generation;
+                let Some((mut catalog, after, changes)) = scan(&vault, entries) else {
                     break;
                 };
                 entries = after;
                 let mut shown = vault.catalog.lock().unwrap();
-                catalog.generation = shown.generation;
+                // A folder may have moved while this scan was walking its old path.
+                if shown.generation != before {
+                    reset_cache = true;
+                    continue;
+                }
+                catalog.generation = before;
                 let differs = *shown != catalog;
-                if differs {
-                    catalog.generation += 1;
+                if differs || !shown.notes.iter().zip(catalog.notes.iter()).all(|(a, b)| Arc::ptr_eq(a, b)) {
+                    catalog.generation += u64::from(differs);
                     *shown = catalog;
                 }
+                generation = shown.generation;
                 drop(shown);
                 if differs {
                     changed(IndexEvent::Library(vault.session));
                 }
-                if stale {
-                    if let Some(db) = &database {
-                        let _ = write_cache(db, true, entries.values());
-                    }
+                cache_changes = changes;
+            }
+            if let Some(db) = &database {
+                if reset_cache {
+                    reset_cache = write_cache(db, true, entries.values(), &[]).is_err();
+                } else if !cache_changes.updated.is_empty() || !cache_changes.removed.is_empty() {
+                    reset_cache = write_cache(
+                        db,
+                        false,
+                        cache_changes.updated.iter().map(|path| &entries[path]),
+                        &cache_changes.removed,
+                    ).is_err();
                 }
             }
             drop(vault);
@@ -884,6 +1351,10 @@ pub fn start_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod properties {
+        include!("tests/library_properties.rs");
+    }
     use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind};
 
     fn event(kind: EventKind, paths: Vec<PathBuf>) -> notify::Event {
@@ -922,12 +1393,17 @@ mod tests {
         old.commit().unwrap();
         // Structures cached by an earlier version are rebuilt, and their tables dropped.
         assert!(read_cache(&db).is_none());
-        write_cache(&db, true, entries.values()).unwrap();
+        write_cache(&db, true, entries.values(), &[]).unwrap();
         let read = db.begin_read().unwrap();
         assert!(OUTDATED.into_iter().all(|table| read.open_table(table).is_err()));
         drop(read);
         fs::write(path.join("a.md"), "# New title\n#tag").unwrap();
-        let delta = update_note(&vault, &mut entries, "a.md").unwrap().unwrap();
+        let mut generation = 0;
+        let (Some(IndexEvent::Note(delta)), changes) =
+            update_notes(&vault, &mut entries, &mut generation, [("a.md", false)]).unwrap()
+        else {
+            panic!("expected a single changed note");
+        };
         assert_eq!(delta.note.path, "a.md");
         assert_eq!(delta.note.structure.tags, ["tag"]);
         assert_eq!(delta.generation, 1);
@@ -935,13 +1411,30 @@ mod tests {
             vault.catalog.lock().unwrap().notes[delta.index].path,
             "a.md"
         );
-        assert!(update_note(&vault, &mut entries, "a.md").unwrap().is_none());
-        write_cache(&db, false, [entries.get("a.md").unwrap()]).unwrap();
+        assert!(update_notes(&vault, &mut entries, &mut generation, [("a.md", false)])
+            .unwrap().0.is_none());
+        assert_eq!(changes.updated, ["a.md"]);
+        write_cache(&db, false, [&entries["a.md"]], &changes.removed).unwrap();
         let cached = read_cache(&db).unwrap();
         assert_eq!(cached.len(), 2);
         assert!(cached["a.md"].note == delta.note && cached["b.md"].note == entries["b.md"].note);
-        fs::remove_file(path.join("a.md")).unwrap();
-        assert!(update_note(&vault, &mut entries, "a.md").is_none());
+        fs::rename(path.join("a.md"), path.join("rename-temp")).unwrap();
+        fs::rename(path.join("rename-temp"), path.join("A.md")).unwrap();
+        fs::write(path.join("A.md"), "# Renamed and edited").unwrap();
+        let (Some(IndexEvent::Patch(delta)), changes) =
+            update_notes(&vault, &mut entries, &mut generation, [("a.md", true)]).unwrap()
+        else {
+            panic!("expected the old name removed and the new name inserted");
+        };
+        assert_eq!(delta.removed, ["a.md"]);
+        assert_eq!(delta.updated[0].note.path, "A.md");
+        assert_eq!(delta.updated[0].note.structure.title, "Renamed and edited");
+        write_cache(&db, false, [&entries["A.md"]], &changes.removed).unwrap();
+        let cached = read_cache(&db).unwrap();
+        assert_eq!(cached.len(), 2);
+        assert!(!cached.contains_key("a.md"));
+        assert!(cached["A.md"].note == delta.updated[0].note);
+        assert!(cached["b.md"].note == entries["b.md"].note);
     }
 
     #[test]

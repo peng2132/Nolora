@@ -14,6 +14,16 @@ export const goldenAngle = Math.PI * (3 - Math.sqrt(5));
 /** Orbits are drawn on a tilted plane, matching the focused star-system view. */
 export const tilt = .74;
 
+/**
+ * Angular speed, in radians per second of sky time, of a body on an orbit of this radius (world units). Inner orbits
+ * run faster, roughly as Kepler found; a close moon is capped so it circles calmly instead of spinning.
+ */
+export const orbitSpeed = (radius: number) => Math.min(.5, 90 / Math.max(20, radius) ** 1.5);
+/** Every body in one system turns the same way; neighbouring systems may turn the other way. */
+export const orbitTurn = (seed: number) => seed < .5 ? 1 : -1;
+/** How fast the rings of a focused system turn, in radians per second of sky time: alternate rings turn opposite ways. */
+export const ringTurn = [.032, -.02, .013] as const;
+
 /** The part of a plot the sky layout reads; small enough to post to a worker. */
 export type StarPlot = {
   nodes: readonly { path: string }[];
@@ -194,10 +204,14 @@ export function starMap(plot: StarPlot) {
   const colors = Array.from({ length: count }, (_, i) => systemOf[i] >= 0 ? systems[systemOf[i]].color : 0);
   const brightness = plot.connected.map((links, i) => Math.min(1, Math.sqrt(links.size + plot.incoming[i]) / 4));
   const brightest = suns.reduce((best, sun) => best < 0 || mass[sun] > mass[best] ? sun : best, -1);
+  // What each body circles: a planet its sun, a moon its planet. Suns and lone stars hold still.
+  const anchors = Int32Array.from(owner, (anchor, i) => roles[i] === 2 || roles[i] === 3 ? anchor : -1);
+  // Seeds come from the note path, so a note keeps its look and its place on the orbit when other notes change.
+  const seeds = Float32Array.from(phases);
   const labels = Array.from({ length: count }, (_, i) => i)
     .sort((a, b) => (roles[a] || 4) - (roles[b] || 4) || mass[b] - mass[a] || a - b);
   const ids = new Map(plot.nodes.map((node, index) => [node.path, index]));
-  return { positions, systems, roles, colors, brightness, brightest, labels, ids, density };
+  return { positions, systems, roles, colors, brightness, brightest, labels, ids, density, anchors, seeds };
 }
 
 export type StarMap = ReturnType<typeof starMap>;
@@ -232,7 +246,8 @@ export function starSystem(plot: RelationPlot, map: StarMap, center: number, ori
   const bands: StarEdge[][] = Array.from({ length: depth }, () => []);
   for (const [source, target] of plot.edges) {
     const a = levels.get(source), b = levels.get(target);
-    if (a !== undefined && b !== undefined) bands[Math.max(a, b) - 1].push([source, target]);
+    // A link from the centre to itself belongs to no band.
+    if (a !== undefined && b !== undefined && (a || b)) bands[Math.max(a, b) - 1].push([source, target]);
   }
   return { center, origin, levels, positions, orbits, parents, bands };
 }

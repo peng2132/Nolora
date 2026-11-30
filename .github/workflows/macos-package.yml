@@ -2,6 +2,7 @@ name: Package macOS
 
 on:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -13,7 +14,7 @@ concurrency:
 jobs:
   package:
     name: Sign and notarize the Apple silicon DMG
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' || (github.event_name == 'push' && github.ref_type == 'tag')
     runs-on: macos-15
     timeout-minutes: 90
     environment: release

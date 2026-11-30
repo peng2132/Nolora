@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod backup;
+#[cfg(target_os = "macos")]
+mod catalog_versions;
 mod commands;
 mod documents;
 mod files;

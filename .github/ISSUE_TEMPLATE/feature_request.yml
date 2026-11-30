@@ -1,0 +1,22 @@
+name: 功能建议 / Feature request
+description: 提议改进笔记工作流 / Suggest improvements to the note-taking workflow
+labels: [enhancement]
+body:
+  - type: textarea
+    id: use-case
+    attributes:
+      label: 想完成什么 / Use case
+      description: |-
+        描述实际场景、目前的操作和遇到的困难。
+        Describe the situation, what you do today, and where you get stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: desired-behavior
+    attributes:
+      label: 希望怎样工作 / Desired behavior
+      description: |-
+        可以附上操作示例，并说明涉及的平台。
+        Include an example of how it would work and which platforms are affected.
+    validations:
+      required: true

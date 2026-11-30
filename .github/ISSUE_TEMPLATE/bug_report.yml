@@ -1,0 +1,47 @@
+name: 报告问题 / Bug report
+description: 报告可复现的错误或退化 / Report a reproducible bug or regression
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |-
+        请使用虚构或脱敏的笔记样例。安全问题请走仓库的私下报告入口。
+        Use synthetic or sanitized notes. Report security issues through the repository's private reporting option.
+  - type: input
+    id: version
+    attributes:
+      label: Nolora 版本 / Nolora version
+      description: |-
+        「关于 Nolora」里显示的版本号，或源码构建对应的提交。
+        The version shown in About Nolora, or the commit used to build from source.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: 系统版本和架构 / OS and architecture
+      placeholder: macOS 15 · Apple Silicon
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: 如何复现 / Steps to reproduce
+      description: |-
+        从打开应用或文件夹开始，列出最少的操作。
+        List the fewest steps needed, starting from opening the app or folder.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: 预期和实际结果 / Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 补充材料 / Additional evidence
+      description: |-
+        可以附上脱敏的截图、日志或最小 Markdown 文件。
+        You can attach sanitized screenshots, logs, or a minimal Markdown file.

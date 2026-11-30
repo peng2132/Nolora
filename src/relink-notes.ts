@@ -74,24 +74,25 @@ function rewriteWiki(written: string, context: Context) {
 }
 
 /** The edits that point the links in `text` (the note at `source`) at the moved notes' new places. */
-export function inboundEdits(text: string, source: string, context: Context): TextEdit[] {
+export function inboundEdits(text: string, source: string, context: Context, wikiOnly = false): TextEdit[] {
   const edits: TextEdit[] = [];
-  const code: { from: number; to: number }[] = [];
+  const nonWiki: { from: number; to: number }[] = [];
   markdownLanguage.parser.parse(text).iterate({ enter(node) {
     if (node.name === 'FencedCode' || node.name === 'CodeBlock' || node.name === 'InlineCode') {
-      code.push({ from: node.from, to: node.to });
+      nonWiki.push({ from: node.from, to: node.to });
       return false;
     }
     if (node.name !== 'URL') return;
+    nonWiki.push({ from: node.from, to: node.to });
+    if (wikiOnly) return;
     const owner = node.node.parent?.name;
     if (owner !== 'Link' && owner !== 'LinkReference') return;
     const next = rewritePath(source, text.slice(node.from, node.to), context);
     if (next !== null) edits.push({ from: node.from, to: node.to, insert: next });
   } });
-  const inCode = (at: number) => code.some(span => at >= span.from && at < span.to);
   for (const match of text.matchAll(/\[\[([^\[\]\n|#]+)((?:#[^\[\]\n|]*)?(?:\|[^\[\]\n]*)?)\]\]/g)) {
     const at = match.index ?? 0;
-    if (inCode(at)) continue;
+    if (nonWiki.some(span => at < span.to && at + match[0].length > span.from)) continue;
     const next = rewriteWiki(match[1], context);
     if (next !== null) edits.push({ from: at + 2, to: at + 2 + match[1].length, insert: next });
   }

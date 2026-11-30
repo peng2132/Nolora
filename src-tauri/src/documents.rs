@@ -871,6 +871,40 @@ pub fn rename_folder(root: &Dir, root_path: &Path, path: &str, to: &str) -> Resu
     Ok(())
 }
 
+pub fn move_folder(root: &Dir, root_path: &Path, path: &str, to: &str) -> Result<()> {
+    files::validate_path(path)?;
+    files::validate_path(to)?;
+    let from_parent = files::parent_path(path);
+    let to_parent = files::parent_path(to);
+    let name = files::basename(path);
+    if files::basename(to) != name
+        || from_parent == to_parent
+        || to_parent == path
+        || files::descendant_suffix(to_parent, path).is_some()
+    {
+        return Err(Error::new("path", "error.folderMoveTarget"));
+    }
+    files::dir_at(root, path)?;
+    let from = files::dir_at(root, from_parent)?;
+    let destination = files::dir_at(root, to_parent)?;
+    files::relocate(
+        &from,
+        &root_path.join(from_parent),
+        name,
+        &destination,
+        &root_path.join(to_parent),
+        name,
+    )
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            Error::new("exists", "error.folderMoveConflict").with_param("name", name)
+        } else {
+            error.into()
+        }
+    })?;
+    Ok(())
+}
+
 pub fn trash_folder(root: &Dir, root_path: &Path, path: &str) -> Result<()> {
     files::validate_path(path)?;
     files::to_trash(&files::checked_directory(root, root_path, path)?)
@@ -979,6 +1013,10 @@ pub(crate) fn trash_with(
 #[cfg(test)]
 mod fallback_swap_tests {
     use super::*;
+
+    mod properties {
+        include!("tests/swap_properties.rs");
+    }
 
     fn parent() -> (tempfile::TempDir, Dir) {
         let run = tempfile::tempdir().unwrap();

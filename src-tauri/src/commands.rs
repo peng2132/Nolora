@@ -151,6 +151,7 @@ impl Host {
             let _ = match event {
                 library::IndexEvent::Library(id) => app.emit_to("main", "library-changed", id),
                 library::IndexEvent::Note(update) => app.emit_to("main", "note-changed", update),
+                library::IndexEvent::Patch(update) => app.emit_to("main", "catalog-patch", update),
                 library::IndexEvent::Assets(id, paths) => app.emit_to("main", "assets-changed", (id, paths)),
             };
         });
@@ -288,22 +289,33 @@ async fn close_vault(state: State<'_, Arc<Host>>) -> Result<()> {
 }
 
 #[tauri::command]
-async fn catalog(state: State<'_, Arc<Host>>, session_id: Uuid) -> Result<Catalog> {
+async fn catalog(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    generation: Option<u64>,
+) -> Result<Option<Catalog>> {
     let vault = state.vault(session_id)?;
-    task(move || {
-        let catalog = vault.catalog.lock().unwrap().clone();
-        Ok(catalog)
-    })
-    .await
+    task(move || Ok(vault.catalog_snapshot(generation))).await
+}
+
+#[tauri::command]
+async fn search_notes(
+    state: State<'_, Arc<Host>>,
+    session_id: Uuid,
+    query_id: Uuid,
+    generation: Option<u64>,
+) -> Result<Option<Arc<Vec<Arc<library::Note>>>>> {
+    let vault = state.vault(session_id)?;
+    task(move || search::metadata_notes(&vault, query_id, generation)).await
 }
 
 #[tauri::command]
 async fn note_relations(state: State<'_, Arc<Host>>, session_id: Uuid) -> Result<Relations> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let mut notes = vault.catalog.lock().unwrap().notes.clone();
+        let mut notes = vault.catalog.lock().unwrap().notes.as_ref().clone();
         notes.sort_unstable_by(|a, b| a.path.cmp(&b.path));
-        Ok(Relations::from_notes(notes))
+        Ok(Relations::from_notes(&notes))
     })
     .await
 }
@@ -437,7 +449,7 @@ async fn confirm_save(
         let mut docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
         let path = docs.confirm(&vault.root, draft_id, commit_id)?;
-        vault.refresh_note(path);
+        vault.refresh_notes([path]);
         Ok(())
     })
     .await
@@ -496,21 +508,29 @@ async fn set_folder_order(
             return Err(Error::new("path", "error.folderOrderScope"));
         }
         let parent = files::parent_path(&order[0]).to_owned();
-        let mut unique = HashSet::new();
-        for path in &order {
-            files::validate_path(path)?;
-            if files::parent_path(path) != parent || !unique.insert(path) {
-                return Err(Error::new("path", "error.folderOrderScope"));
-            }
-        }
+        validate_folder_order(&parent, &order)?;
         vault
-            .set_preferences(|preferences| {
-                preferences.folder_order.retain(|path| files::parent_path(path) != parent);
-                preferences.folder_order.extend(order);
-            })
+            .set_preferences(|preferences| preferences.order_folders(&parent, order))
             .map(|preferences| preferences.folder_order)
     })
     .await
+}
+
+fn validate_folder_order(parent: &str, order: &[String]) -> Result<()> {
+    let mut unique = HashSet::new();
+    for path in order {
+        files::validate_path(path)?;
+        if files::parent_path(path) != parent || !unique.insert(path) {
+            return Err(Error::new("path", "error.folderOrderScope"));
+        }
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct FolderChange {
+    notice: Option<Error>,
+    generation: Option<u64>,
 }
 
 #[tauri::command]
@@ -519,24 +539,42 @@ async fn change_folder(
     session_id: Uuid,
     path: String,
     to: Option<String>,
-) -> Result<Option<Error>> {
+    move_order: Option<Vec<String>>,
+) -> Result<FolderChange> {
     let vault = state.vault(session_id)?;
     task(move || {
         let docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
         files::validate_path(&path)?;
         docs.require_no_draft_in_folder(&path)?;
+        let mut generation = None;
         if let Some(to) = &to {
-            documents::rename_folder(&vault.root, &vault.root_path, &path, to)?;
+            if let Some(order) = &move_order {
+                if !order.contains(to) {
+                    return Err(Error::new("path", "error.folderOrderScope"));
+                }
+                validate_folder_order(files::parent_path(to), order)?;
+                generation = Some(vault.move_folder(&path, to)?);
+            } else {
+                documents::rename_folder(&vault.root, &vault.root_path, &path, to)?;
+            }
             vault.history.relocate_folder(&path, to);
         } else {
+            if move_order.is_some() {
+                return Err(Error::new("path", "error.folderMoveTarget"));
+            }
             documents::trash_folder(&vault.root, &vault.root_path, &path)?;
         }
         let notice = vault
-            .set_preferences(|preferences| preferences.relocate_folder(&path, to.as_deref()))
+            .set_preferences(|preferences| {
+                preferences.relocate_folder(&path, to.as_deref());
+                if let (Some(to), Some(order)) = (&to, move_order) {
+                    preferences.order_folders(files::parent_path(to), order);
+                }
+            })
             .err();
         vault.refresh();
-        Ok(notice)
+        Ok(FolderChange { notice, generation })
     })
     .await
 }
@@ -562,7 +600,7 @@ async fn rename_doc(
         vault.history.relocate(&path, &to);
         document.path = to.clone();
         follow_path(&vault, &path, to, document.draft_id);
-        vault.refresh();
+        vault.refresh_notes([path, document.path.clone()]);
         Ok(document)
     })
     .await
@@ -609,7 +647,7 @@ async fn move_doc(
         vault.history.relocate(&path, &to);
         document.path = to.clone();
         follow_path(&vault, &path, to, document.draft_id);
-        vault.refresh();
+        vault.refresh_notes([path, document.path.clone()]);
         Ok(document)
     })
     .await
@@ -636,7 +674,7 @@ async fn trash_doc(
                 preferences.draft_id = None;
             }
         });
-        vault.refresh();
+        vault.refresh_notes([path]);
         Ok(())
     })
     .await
@@ -2168,6 +2206,7 @@ pub fn run() {
             close_vault,
             catalog,
             note_relations,
+            search_notes,
             list_dir,
             refresh_library,
             read_doc,
@@ -2238,6 +2277,29 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::CloseGuard;
+
+    proptest::proptest! {
+        #![proptest_config(crate::tests::pbt::config(48))]
+
+        #[test]
+        fn r14_close_ack_survives_repeated_close_requests(
+            cycles in 1usize..12,
+            repeats in 1usize..80,
+        ) {
+            let guard = CloseGuard::default();
+            for _ in 0..cycles {
+                proptest::prop_assert!(guard.begin());
+                proptest::prop_assert!(guard.is_silent(false));
+                proptest::prop_assert!(!guard.is_silent(true));
+                guard.ack();
+                for _ in 0..repeats {
+                    proptest::prop_assert!(!guard.begin());
+                    proptest::prop_assert!(!guard.is_silent(false));
+                }
+                guard.end_watch();
+            }
+        }
+    }
 
     #[test]
     fn close_guard_ignores_repeated_requests_after_ack() {

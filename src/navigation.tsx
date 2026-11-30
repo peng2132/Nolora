@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { flushSync } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
 import { ArrowDownAZ, ArrowDownWideNarrow, ChevronDown, ChevronRight } from 'lucide-react';
 import { shapeOf, useSortedNotes } from './catalog';
 import { mac, modifier } from './desktop';
@@ -13,8 +13,8 @@ import {
 } from './icons';
 import { draggedNote, NoteActions, noteDropTarget, startNoteDrag, useBusy, useSpringOpen, type NoteActionOptions } from './note-actions';
 import { isStrings, useStored } from './persisted';
-import { ContextMenu, ContextMenuContent, IconButton, Menu, MenuContent, MenuItem, openContextFromKeyboard } from './ui';
-import { fileName, folderName, noteName, type Note, type Scope, type Vault } from './types';
+import { ContextMenu, ContextMenuContent, IconButton, Menu, MenuContent, MenuItem, Modal, openContextFromKeyboard } from './ui';
+import { fileName, folderName, joinPath, noteName, type Note, type Scope, type Vault } from './types';
 
 const mainScopes = [
   { kind: 'all', name: 'nav.allNotes', icon: AllNotesIcon },
@@ -64,7 +64,7 @@ export type RowClick = { modifier?: boolean; shift?: boolean; middle?: boolean }
 export type BulkAction = 'move' | 'trash' | 'favorite';
 
 interface TagNode { name: string; path: string; count: number; children: TagNode[] }
-type FolderInsertion = { path: string; after: boolean };
+type FolderDrop = { path: string; position: 'before' | 'inside' | 'after' };
 
 /** Tags written with `/` (`项目/客户A`) as a tree. A parent counts every note under it once. */
 function tagTree(notes: Note[]) {
@@ -88,8 +88,8 @@ function tagTree(notes: Note[]) {
   return root;
 }
 
-function FolderActions({ options, onSelect, context = false }: {
-  options: NoteActionOptions; onSelect: (action: FolderAction) => void; context?: boolean;
+function FolderActions({ options, onSelect, onMove, context = false }: {
+  options: NoteActionOptions; onSelect: (action: FolderAction) => void; onMove?: () => void; context?: boolean;
 }) {
   const busy = useBusy(options.busy);
   const openList = <MenuItem context={context} icon={<AllNotesIcon />} onSelect={() => onSelect('open')}>{t('nav.showInList')}</MenuItem>;
@@ -103,6 +103,7 @@ function FolderActions({ options, onSelect, context = false }: {
     <MenuItem context={context} icon={<NewFolderIcon />} disabled={locked} onSelect={() => onSelect('folder')}>{t('nav.newSubfolder')}</MenuItem>
     <Separator className="menu-separator" />
     <MenuItem context={context} icon={<RenameIcon />} disabled={locked} onSelect={() => onSelect('rename')}>{t('nav.rename')}</MenuItem>
+    {onMove && <MenuItem context={context} icon={<FolderOpenIcon />} disabled={locked} onSelect={onMove}>{t('note.moveTo')}</MenuItem>}
     <MenuItem context={context} icon={<RevealIcon />} onSelect={() => onSelect('reveal')}>{t(revealLabel)}</MenuItem>
     <Separator className="menu-separator" />
     <MenuItem context={context} icon={<TrashIcon />} danger disabled={locked} onSelect={() => onSelect('trash')}>{t('nav.moveTrash')}</MenuItem>
@@ -176,8 +177,9 @@ function duplicateLocations(notes: Note[]) {
  * `notes` is the catalog's shape (see `shapeOf`): it, and so this whole tree, stays as it is while
  * autosaves only move a note's modification time.
  */
-export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrder, onFolderOrder, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onNewNote, onFolderAction, onSettings, onDrafts, onExample, open, drawerState, navigationVisible, listOpen, onToggle, graphOpen, onGraph }: {
+export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrder, onFolderOrder, onFolderMove, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onNewNote, onFolderAction, onSettings, onDrafts, onExample, open, drawerState, navigationVisible, listOpen, onToggle, graphOpen, onGraph }: {
   vault: Vault | null; notes: Note[]; folders: string[]; folderOrder?: string[]; onFolderOrder(order: string[]): Promise<boolean>;
+  onFolderMove(from: string, to: string, order: string[]): Promise<boolean>;
   indexing: boolean; favorites: string[]; scope: Scope; onScope: (scope: Scope) => void;
   activePath?: string; onNote: (path: string, click?: RowClick) => void; actions: NoteActionOptions;
   onSearch: () => void; onOpenVault: () => void; onFolder: () => void; onNewNote: () => void; onSettings: () => void;
@@ -195,8 +197,14 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
   const [dropFolder, setDropFolder] = useState<string | null>(null);
   const canDrop = actions.files && actions.writable;
   const canReorder = canDrop && !indexing;
-  const [folderDrag, setFolderDrag] = useState<{ source: string; insertion: FolderInsertion | null } | null>(null);
+  const [folderDrag, setFolderDrag] = useState<{ source: string; target: FolderDrop | null; moving: boolean } | null>(null);
+  const [springFolders, setSpringFolders] = useState<string[]>(noFolders);
+  const [moveFolderFrom, setMoveFolderFrom] = useState<string | null>(null);
+  const folderPreview = useRef<HTMLDivElement>(null);
+  const folderPreviewPosition = useRef('');
   const cancelFolderDrag = useRef<(() => void) | null>(null);
+  const folderSession = useRef(vault?.sessionId);
+  folderSession.current = vault?.sessionId;
   const suppressFolderClick = useRef<string | null>(null);
   const directorySearch = useRef<HTMLButtonElement>(null);
   const directoryScroll = useRef<HTMLDivElement>(null);
@@ -210,6 +218,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
     if (navigationVisible && directoryScroll.current) directoryScroll.current.scrollTop = directoryOffset.current;
   }, [navigationVisible]);
   useEffect(() => { if (!navigationVisible) setLibraryMenu(false); }, [navigationVisible]);
+  useEffect(() => setMoveFolderFrom(null), [vault?.sessionId]);
   useEffect(() => {
     const ancestor = folderName(selectedFolder);
     if (!ancestor) return;
@@ -243,6 +252,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
     };
   }, [dropping]);
   const tags = useMemo(() => tagTree(notes), [notes]);
+  const folderPaths = useMemo(() => new Set(folders), [folders]);
   const [openTags, setOpenTags] = useStored<string[]>(
     vault && vault.sessionId !== exampleSession ? 'nolora.tags.' + vault.vaultId : null, noFolders, isStrings);
   const branches = useMemo(() => {
@@ -284,57 +294,108 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
     setExpanded(before => before.includes(path) ? before.filter(item => item !== path) : [...before, path].slice(-400));
   }
 
-  function reorderFolder(siblings: string[], source: string, insertion: FolderInsertion, focus?: HTMLButtonElement) {
+  function validFolderParent(source: string, parent: string) {
+    return parent !== source && !parent.startsWith(source + '/') &&
+      (parent === folderName(source) || !folderPaths.has(joinPath(parent, fileName(source))));
+  }
+
+  function placeFolder(source: string, target: FolderDrop, focus?: HTMLButtonElement) {
+    setSpringFolders(noFolders);
     if (actions.busy.get()) return;
-    const next = siblings.filter(path => path !== source);
-    const target = next.indexOf(insertion.path);
-    const destination = target + Number(insertion.after);
-    if (target < 0 || destination === siblings.indexOf(source)) return;
-    next.splice(destination, 0, source);
-    void onFolderOrder(next).then(saved => {
-      if (saved && focus) requestAnimationFrame(() => {
-        if (!focus.isConnected || (document.activeElement !== document.body && document.activeElement !== focus)) return;
-        focus.focus({ preventScroll: true });
-        focus.scrollIntoView({ block: 'nearest' });
+    const parent = target.position === 'inside' ? target.path : folderName(target.path);
+    if (!validFolderParent(source, parent)) return;
+    const to = joinPath(parent, fileName(source));
+    const siblings = branches.get(parent) ?? noFolders;
+    const order = siblings.filter(path => path !== source);
+    const index = target.position === 'inside' ? order.length : order.indexOf(target.path);
+    const destination = index + Number(target.position === 'after');
+    if (index < 0 || (source === to && destination === siblings.indexOf(source))) return;
+    order.splice(destination, 0, to);
+    const session = vault?.sessionId;
+    const moved = source !== to;
+    const parents: string[] = [];
+    if (moved) {
+      for (let path = parent; path; path = folderName(path)) parents.push(path);
+      setSpringFolders(parents);
+    }
+    const result = moved ? onFolderMove(source, to, order) : onFolderOrder(order);
+    void result.then(saved => {
+      if (folderSession.current !== session) return;
+      if (moved) setSpringFolders(noFolders);
+      if (!saved) return;
+      if (moved) setExpanded(previous => {
+        const next = new Set(previous);
+        for (const path of expandedPaths) {
+          if (path !== source && !path.startsWith(source + '/')) continue;
+          next.delete(path);
+          next.add(to + path.slice(source.length));
+        }
+        for (const path of parents) next.add(path);
+        return [...next];
+      });
+      if (moved || focus) requestAnimationFrame(() => {
+        const row = moved
+          ? directoryScroll.current?.querySelector<HTMLButtonElement>(`[data-folder-path="${CSS.escape(to)}"] > .folder-row > .folder-link`)
+          : focus;
+        if (!row?.isConnected) return;
+        if (document.activeElement === document.body || document.activeElement === focus) row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: 'nearest' });
       });
     });
   }
 
-  function grabFolder(event: ReactPointerEvent<HTMLButtonElement>, path: string, siblings: string[]) {
+  function grabFolder(event: ReactPointerEvent<HTMLButtonElement>, path: string) {
     if (!event.isPrimary || event.button !== 0 || event.pointerType !== 'mouse' || (mac && event.ctrlKey)) return;
     if (actions.busy.get() || cancelFolderDrag.current) return;
     const button = event.currentTarget;
-    const origin = button.closest('.folder-branch');
-    const level = origin?.parentElement;
     const scroll = directoryScroll.current;
-    if (!level || !scroll) return;
+    if (!scroll) return;
     const pointer = event.pointerId;
     const startX = event.clientX, startY = event.clientY;
-    let x = startX, y = startY, lifted = false, moved = false, frame = 0;
-    let insertion: FolderInsertion | null = null;
+    let x = startX, y = startY, lifted = false, moved = false, frame = 0, spring = 0;
+    let target: FolderDrop | null = null, previewed = false;
     const listeners = new AbortController();
     const options = { capture: true, signal: listeners.signal };
 
-    const placementAt = (left: number, top: number): FolderInsertion | null => {
+    const placementAt = (left: number, top: number): FolderDrop | null => {
+      const hit = document.elementFromPoint(left, top);
+      const root = hit?.closest('[data-folder-root]');
+      if (root && folderName(path) && validFolderParent(path, '')) return { path: '', position: 'inside' };
       const viewport = scroll.getBoundingClientRect();
       if (left < viewport.left || left >= viewport.right || top < viewport.top || top >= viewport.bottom) return null;
-      function branchAt(height: number) {
-        let branch = document.elementFromPoint(left, height)?.closest<HTMLElement>('[data-folder-path]');
-        while (branch && branch.parentElement !== level) branch = branch.parentElement?.closest<HTMLElement>('[data-folder-path]');
-        return branch;
+      const row = hit?.closest('.folder-row') ??
+        document.elementFromPoint(left, top - 2)?.closest('.folder-row') ??
+        document.elementFromPoint(left, top + 2)?.closest('.folder-row');
+      const destination = (row ?? hit?.closest('.tree-children'))?.parentElement?.closest<HTMLElement>('[data-folder-path]')?.dataset.folderPath;
+      if (!destination || destination === path || destination.startsWith(path + '/')) return null;
+      let position: FolderDrop['position'] = 'inside';
+      if (row) {
+        const bounds = row.getBoundingClientRect();
+        const edge = bounds.height / 4;
+        if (top < bounds.top + edge) position = 'before';
+        else if (top >= bounds.bottom - edge) position = 'after';
       }
-      const branch = branchAt(top) ?? branchAt(top - 2) ?? branchAt(top + 2);
-      const row = branch?.firstElementChild?.getBoundingClientRect();
-      if (!branch?.dataset.folderPath || branch === origin || !row) return null;
-      return { path: branch.dataset.folderPath, after: top >= row.top + row.height / 2 };
+      const parent = position === 'inside' ? destination : folderName(destination);
+      if (!validFolderParent(path, parent) || (position === 'inside' && parent === folderName(path))) return null;
+      return { path: destination, position };
     };
 
     const paint = () => {
       frame = 0;
       const next = placementAt(x, y);
-      if (next?.path !== insertion?.path || next?.after !== insertion?.after) {
-        insertion = next;
-        setFolderDrag({ source: path, insertion });
+      const left = Math.min(x + 14, window.innerWidth - 248);
+      const top = y + 60 < window.innerHeight ? y + 14 : y - 60;
+      folderPreviewPosition.current = `translate3d(${Math.max(4, left)}px, ${Math.max(4, top)}px, 0)`;
+      if (folderPreview.current) folderPreview.current.style.transform = folderPreviewPosition.current;
+      if (!previewed || next?.path !== target?.path || next?.position !== target?.position) {
+        previewed = true;
+        target = next;
+        setFolderDrag({ source: path, target, moving: true });
+        window.clearTimeout(spring);
+        if (next?.position === 'inside' && next.path && !expanded.has(next.path)) {
+          const path = next.path;
+          spring = window.setTimeout(() => setSpringFolders(previous => previous.includes(path) ? previous : [...previous, path]), 500);
+        }
       }
       const view = scroll.getBoundingClientRect();
       if (x < view.left || x >= view.right || y < view.top || y >= view.bottom) return;
@@ -344,21 +405,23 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       if (scroll.scrollTop !== previous) frame = requestAnimationFrame(paint);
     };
 
-    const finish = (drop: FolderInsertion | null = null) => {
+    const finish = (drop: FolderDrop | null = null) => {
       listeners.abort();
       window.clearTimeout(hold);
+      window.clearTimeout(spring);
       cancelAnimationFrame(frame);
       cancelFolderDrag.current = null;
       if (button.hasPointerCapture(pointer)) button.releasePointerCapture(pointer);
       setFolderDrag(null);
-      if (drop) reorderFolder(siblings, path, drop);
+      if (drop) placeFolder(path, drop);
+      else setSpringFolders(noFolders);
     };
     const cancel = () => finish();
     const lift = () => {
       if (lifted) return;
       lifted = true;
       suppressFolderClick.current = path;
-      setFolderDrag({ source: path, insertion: null });
+      setFolderDrag({ source: path, target: null, moving: false });
     };
     const hold = window.setTimeout(lift, 180);
     cancelFolderDrag.current = cancel;
@@ -430,31 +493,35 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
   function rows(parent: string): ReactNode[] {
     const siblings = branches.get(parent) ?? noFolders;
     const reorderable = canReorder && siblings.length > 1;
+    const draggable = canReorder && folders.length > 1;
     return siblings.map((path, index) => {
       const selected = !graphOpen && listOpen && scope.kind === 'folder' && scope.value === path;
       const childBranches = branches.get(path);
       const inside = folderNotes.get(path) ?? noNotes;
       const empty = !indexing && !childBranches?.length && !inside.length;
-      const visible = expanded.has(path);
+      const visible = expanded.has(path) || springFolders.includes(path);
       const currentParent = visible && activePath?.startsWith(path + '/');
-      const FolderGlyph = visible ? FolderOpenIcon : FolderIcon;
       const label = t('folder.actionsNamed', { name: fileName(path) });
       const selectAction = (action: FolderAction) => onFolderAction(action, path);
-      const insertion = folderDrag?.insertion?.path === path ? folderDrag.insertion : null;
+      const moveAction = draggable ? () => setMoveFolderFrom(path) : undefined;
+      const placement = folderDrag?.target?.path === path ? folderDrag.target.position : undefined;
+      const receiving = placement === 'inside';
+      const FolderGlyph = visible || receiving ? FolderOpenIcon : FolderIcon;
       return <div key={path} className="folder-branch" data-folder-path={path}
-        data-folder-insertion={insertion ? (insertion.after ? 'after' : 'before') : undefined}>
+        data-folder-insertion={receiving ? undefined : placement}>
         <ContextMenu.Root>
           <ContextMenu.Trigger asChild>
             <div className={'folder-row' + (selected ? ' selected' : '')}
               data-folder-lifted={folderDrag?.source === path || undefined}
+              data-folder-receiving={receiving || undefined}
               data-current-parent={currentParent || undefined} {...dropProps(path)}>
               <button type="button" className="folder-link" aria-expanded={visible} aria-current={selected ? 'page' : undefined}
-                aria-description={reorderable ? t('folder.reorderHint') : undefined}
+                aria-description={draggable ? t('folder.reorderHint') : undefined}
                 aria-keyshortcuts={reorderable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-                data-folder-reorderable={reorderable || undefined}
+                data-folder-reorderable={draggable || undefined}
                 onPointerDown={event => {
                   suppressFolderClick.current = null;
-                  if (reorderable) grabFolder(event, path, siblings);
+                  if (draggable) grabFolder(event, path);
                 }}
                 onKeyDown={event => {
                   if (reorderable && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey
@@ -462,7 +529,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
                     event.preventDefault();
                     const after = event.key === 'ArrowDown';
                     const target = siblings[index + (after ? 1 : -1)];
-                    if (target) reorderFolder(siblings, path, { path: target, after }, event.currentTarget);
+                    if (target) placeFolder(path, { path: target, position: after ? 'after' : 'before' }, event.currentTarget);
                   } else openContextFromKeyboard(event);
                 }} onClick={event => {
                   if (event.detail && suppressFolderClick.current === path) {
@@ -478,11 +545,11 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
                 <Menu.Trigger asChild>
                   <IconButton className="folder-more" label={label} onKeyDown={openContextFromKeyboard}><MoreIcon /></IconButton>
                 </Menu.Trigger>
-                <MenuContent><FolderActions options={actions} onSelect={selectAction} /></MenuContent>
+                <MenuContent><FolderActions options={actions} onSelect={selectAction} onMove={moveAction} /></MenuContent>
               </Menu.Root>}
             </div>
           </ContextMenu.Trigger>
-          <ContextMenuContent label={label}><FolderActions options={actions} onSelect={selectAction} context /></ContextMenuContent>
+          <ContextMenuContent label={label}><FolderActions options={actions} onSelect={selectAction} onMove={moveAction} context /></ContextMenuContent>
         </ContextMenu.Root>
         {visible && (!!childBranches?.length || inside.length > 0 || empty) && <div className="tree-children">
           {childBranches?.length ? rows(path) : null}
@@ -508,10 +575,12 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
     onToggleAll: toggleAllFolders,
     onRevealVault,
   };
+  const dragTarget = folderDrag?.target;
 
   return <>
     {navigationVisible && <aside id="library-navigation" className={'sidebar' + (open ? ' sidebar-open' : '')}
       data-state={open ? (drawerState ?? 'open') : undefined}
+      data-folder-reordering={folderDrag ? (folderDrag.moving && !dragTarget ? 'invalid' : 'active') : undefined}
       inert={open && drawerState === 'closed'}
       aria-label={t('nav.libraryNavigation')}>
       <header className="sidebar-top" data-tauri-drag-region="deep" onContextMenu={event => event.preventDefault()}>
@@ -534,7 +603,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       </div>
       <ContextMenu.Root>
         <ContextMenu.Trigger asChild>
-          <div className="sidebar-scroll" ref={directoryScroll} data-folder-reordering={!!folderDrag || undefined}
+          <div className="sidebar-scroll" ref={directoryScroll}
             onScroll={event => { directoryOffset.current = event.currentTarget.scrollTop; }}
             onKeyDown={event => walkRows(event, '.sidebar-nav-item, .note-row, .folder-link, .tag-row')}
             onContextMenu={event => {
@@ -577,7 +646,8 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
         {isExample && <button className="open-vault" type="button" onClick={onOpenVault}><FolderOpenIcon size={16} />{t('library.openFolder')}</button>}
         <div className="sidebar-footer-row">
           <Menu.Root open={libraryMenu} onOpenChange={setLibraryMenu}>
-            <Menu.Trigger asChild><button type="button" className="workspace-trigger" aria-label={vaultName}
+            <Menu.Trigger asChild><button type="button" className="workspace-trigger" aria-label={vaultName} data-folder-root
+              data-folder-receiving={dragTarget?.path === '' || undefined}
               onKeyDown={openContextFromKeyboard} onContextMenu={event => {
                 event.preventDefault();
                 setLibraryMenu(true);
@@ -592,6 +662,33 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
         </div>
       </div>
     </aside>}
+    {folderDrag?.moving && createPortal(<div ref={folderPreview} className="folder-drag-preview" aria-hidden="true"
+      data-available={!!dragTarget} style={{ transform: folderPreviewPosition.current }}>
+      <FolderIcon aria-hidden="true" />
+      <div><strong>{fileName(folderDrag.source)}</strong><small>{dragTarget
+        ? dragTarget.path ? t(dragTarget.position === 'inside' ? 'folder.dropInside'
+          : dragTarget.position === 'before' ? 'folder.dropBefore' : 'folder.dropAfter', { name: fileName(dragTarget.path) })
+          : t('folder.dropRoot')
+        : t('folder.dropUnavailable')}</small></div>
+    </div>, document.body)}
+    {moveFolderFrom !== null && <Modal open onOpenChange={value => { if (!value) setMoveFolderFrom(null); }}
+      title={t('note.moveTo')} description={moveFolderFrom}>
+      <div className="dialog-list folder-choices">
+        {['', ...[...folders].sort(compareTitles)].map(path => {
+          const here = path === folderName(moveFolderFrom);
+          if (path === moveFolderFrom || path.startsWith(moveFolderFrom + '/')) return null;
+          return <button type="button" key={path || '/'} disabled={here || !validFolderParent(moveFolderFrom, path)}
+            title={path || vaultName} aria-label={path || undefined} aria-current={here ? 'true' : undefined}
+            style={{ paddingInlineStart: 10 + (path ? path.split('/').length : 0) * 14 }}
+            onClick={() => {
+              setMoveFolderFrom(null);
+              placeFolder(moveFolderFrom, { path, position: 'inside' });
+            }}>
+            <FolderIcon size={17} />{path ? fileName(path) : vaultName}{here && <small>{t('app.currentLocation')}</small>}
+          </button>;
+        })}
+      </div>
+    </Modal>}
   </>;
 });
 

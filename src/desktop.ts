@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { readText, writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type {
-  BackupResult, Batch, Catalog, Commit, DirectoryPage, Draft, ExportTarget, Note, NoteDocument, Preferences, Problem,
+  BackupResult, Batch, Catalog, CatalogPatch, Commit, DirectoryPage, Draft, ExportTarget, Note, NoteDocument, Preferences, Problem,
   Relations, SearchMode, Snapshot, VaultStats, Version, Workspace,
 } from './types';
 import { exampleCatalog, exampleDocument, exampleSession, exampleWorkspace } from './examples';
@@ -132,7 +132,10 @@ export const desktop = {
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
   },
   pasteText: () => native ? readText() : navigator.clipboard.readText(),
-  catalog: (id: string) => local(id) ? Promise.resolve(exampleCatalog()) : request<Catalog>('catalog', id),
+  catalog: (id: string, generation?: number) =>
+    local(id) ? Promise.resolve(exampleCatalog()) : request<Catalog | null>('catalog', id, { generation }),
+  searchNotes: (id: string, queryId: string, generation?: number) =>
+    request<Catalog['notes'] | null>('search_notes', id, { queryId, generation }),
   async relations(id: string): Promise<Relations> {
     if (!local(id)) return request<Relations>('note_relations', id);
     const notes = exampleCatalog().notes;
@@ -168,7 +171,8 @@ export const desktop = {
   drafts: (id: string) => request<Draft[]>('list_drafts', id),
   discard: (id: string, draftId: string, editSeq: number) => request<void>('resolve_draft', id, { draftId, editSeq }),
   createFolder: (id: string, path: string) => request<void>('create_folder', id, { path }),
-  changeFolder: (id: string, path: string, to: string | null) => request<Problem | null>('change_folder', id, { path, to }),
+  changeFolder: (id: string, path: string, to: string | null, moveOrder?: string[]) =>
+    request<{ notice: Problem | null; generation: number | null }>('change_folder', id, { path, to, moveOrder }),
   setFolderOrder: (id: string, order: string[]) => request<string[]>('set_folder_order', id, { order }),
   rename: (id: string, path: string, to: string, revision: string) =>
     request<NoteDocument>('rename_doc', id, { path, to, revision }),
@@ -362,6 +366,8 @@ export const desktop = {
     ? listen<string>('library-changed', event => callback(event.payload)) : Promise.resolve(() => {}),
   onNote: (callback: (update: { sessionId: string; generation: number; index: number; note: Note }) => void) => native
     ? listen<Parameters<typeof callback>[0]>('note-changed', event => callback(event.payload)) : Promise.resolve(() => {}),
+  onCatalogPatch: (callback: (patch: CatalogPatch) => void) => native
+    ? listen<CatalogPatch>('catalog-patch', event => callback(event.payload)) : Promise.resolve(() => {}),
   onAssets: (callback: (id: string, paths: string[]) => void) => native
     ? listen<[string, string[]]>('assets-changed', event => callback(...event.payload)) : Promise.resolve(() => {}),
   onClose: (callback: () => void) => native

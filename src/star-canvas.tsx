@@ -2,8 +2,10 @@ import { t } from './i18n';
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from 'react';
 import { ArrowLeft, Maximize, Minus, Plus } from 'lucide-react';
 import { wheelReader, type RelationPlot } from './relation-model';
-import { clamp, mix, releaseStarBackdrops, starLight, type LabelBox, type Look } from './star-light';
-import { constellationEdges, starSystem, type LinkPaths, type Point, type StarEdge, type StarMap, type StarSystem } from './star-map';
+import { clamp, meteorAt, mix, releaseStarBackdrops, starLight, type LabelBox, type Look } from './star-light';
+import {
+  constellationEdges, orbitSpeed, orbitTurn, ringTurn, starSystem, tilt, type LinkPaths, type Point, type StarEdge, type StarMap, type StarSystem,
+} from './star-map';
 import { IconButton } from './ui';
 
 type Camera = { x: number; y: number; scale: number };
@@ -18,8 +20,14 @@ export type StarCanvasHandle = { fit(): void; focus(): void };
 type Controls = { fit(): void; back(): void; zoom(factor: number): void; locate(id: number): boolean; paint(): void };
 const noTags = new Set<number>();
 const orbitDuration = 340;
-/** The night sky twinkles at a low frame rate, and only for a while after the last input. */
-const ambientStep = 110, ambientSpan = 12000;
+/**
+ * After the last input the sky keeps moving for a while (planets on their orbits, light along the links, the odd
+ * meteor) at a calm frame rate, then eases to a stop until it is touched again. A meteor runs at full rate.
+ */
+const ambientStep = 33, ambientSpan = 20000;
+/** At first sight the planets sweep in along their orbits, as if the sky had been wound back this many seconds. */
+const windBack = 16, windDuration = 2600;
+const ease = (value: number) => { const t = clamp(value); return t * t * (3 - 2 * t); };
 
 export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, noteTags, fresh, arrows, onSelect, onOpen }: {
   ref?: Ref<StarCanvasHandle>;
@@ -32,6 +40,8 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
   const controls = useRef<Controls>(null);
   const [canBack, setCanBack] = useState(false);
   const opened = useRef(performance.now());
+  // Sky time only runs while the view is awake, so planets carry on from where they stopped instead of jumping.
+  const skyClock = useRef(0);
   const kept = useRef<Kept | null>(null);
   const seenLocate = useRef<{ path: string } | null>(null);
   const live = useRef({ plot, locate, preview, tagged, noteTags, fresh, arrows, onSelect, onOpen });
@@ -75,6 +85,33 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
     let density: MediaQueryList | null = null;
     let tags: ReadonlySet<number> = noTags, constellation: StarEdge[] = [];
     let lastBurst: LinkBurst | null = null, linkEdges: StarEdge[] = [], labels: LabelBox[] = [];
+    let tickedAt = performance.now();
+    // How long a frame takes to draw, smoothed. The idle sky waits at least three times that between frames, so on a
+    // huge library it slows down rather than keep the main thread busy.
+    let cost = 4;
+
+    // Bodies that circle something, parents before their moons, with their resting offset on the untilted plane.
+    const count = plot.nodes.length;
+    const bodies = Array.from({ length: count }, (_, i) => i).filter(i => map.anchors[i] >= 0)
+      .sort((a, b) => map.roles[a] - map.roles[b]);
+    const restX = new Float32Array(count), restY = new Float32Array(count), spin = new Float32Array(count);
+    for (const id of bodies) {
+      const anchor = map.anchors[id];
+      restX[id] = map.positions[id][0] - map.positions[anchor][0];
+      restY[id] = (map.positions[id][1] - map.positions[anchor][1]) / tilt;
+      const sun = map.roles[anchor] === 1 ? anchor : map.anchors[anchor];
+      spin[id] = orbitSpeed(Math.hypot(restX[id], restY[id])) * orbitTurn(map.seeds[sun]);
+    }
+    // Where every star is in this frame, in world units. A focused system starts turning from the moment it is shown.
+    const placeX = new Float32Array(count), placeY = new Float32Array(count);
+    const born = new WeakMap<StarSystem, number>();
+    /** A system laid out again for a new window size keeps turning from where it was. */
+    const relaid = (before: StarSystem, after: StarSystem) => {
+      const at = born.get(before);
+      if (at !== undefined) born.set(after, at);
+      return after;
+    };
+    place(skyClock.current, reducedMotion.matches || performance.now() - opened.current > windDuration ? 0 : -windBack);
 
     function schedule() {
       if (ambientTimer) {
@@ -91,9 +128,10 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
     }
 
     function touch() { lastInput = performance.now(); }
-    // Idle twinkling repaints the whole sky, so it only runs while someone can see it and has recently used it.
+    // The idle sky (orbits, twinkling, meteors) repaints everything, so it only runs while someone can see it and has
+    // recently used it.
     const awake = () => !reducedMotion.matches && !document.hidden && document.hasFocus() && !canvas.closest('[inert]')
-      && look() === 'night' && performance.now() - lastInput < ambientSpan;
+      && performance.now() - lastInput < ambientSpan;
 
     function bounds() {
       let left = Infinity, right = -Infinity, top = Infinity, bottom = -Infinity;
@@ -140,10 +178,37 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
       return t * t * (3 - 2 * t);
     }
 
+    /**
+     * Moves every body to where it is at this moment of sky time: planets around their suns, moons around their
+     * planets, and the rings of a focused system about its centre. `wound` is extra time, in seconds, for the opening.
+     */
+    function place(clock: number, wound: number) {
+      for (let id = 0; id < count; id++) {
+        placeX[id] = map.positions[id][0];
+        placeY[id] = map.positions[id][1];
+      }
+      for (const id of bodies) {
+        const anchor = map.anchors[id];
+        const angle = spin[id] * (clock / 1000 + wound), cos = Math.cos(angle), sin = Math.sin(angle);
+        placeX[id] = placeX[anchor] + restX[id] * cos - restY[id] * sin;
+        placeY[id] = placeY[anchor] + (restX[id] * sin + restY[id] * cos) * tilt;
+      }
+      if (!system) return;
+      if (!born.has(system)) born.set(system, clock);
+      const age = (clock - born.get(system)!) / 1000;
+      const [ox, oy] = system.origin;
+      for (const [id, [x, y]] of system.positions) {
+        const level = system.levels.get(id) ?? 0;
+        const angle = level ? ringTurn[Math.min(level, ringTurn.length) - 1] * age : 0;
+        const dx = x - ox, dy = (y - oy) / .72, cos = Math.cos(angle), sin = Math.sin(angle);
+        placeX[id] = ox + dx * cos - dy * sin;
+        placeY[id] = oy + (dx * sin + dy * cos) * .72;
+      }
+    }
+
     function viewAt(id: number, progress = orbitProgress(paintedAt)): Point {
-      const to = system?.positions.get(id) ?? map.positions[id];
       const from = orbit?.from.get(id);
-      return from && progress < 1 ? [mix(from[0], to[0], progress), mix(from[1], to[1], progress)] : to;
+      return from && progress < 1 ? [mix(from[0], placeX[id], progress), mix(from[1], placeY[id], progress)] : [placeX[id], placeY[id]];
     }
 
     function settle(next: StarSystem | null, time: number) {
@@ -156,12 +221,9 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
       for (const id of system?.positions.keys() ?? []) ids.add(id);
       for (const id of next?.positions.keys() ?? []) ids.add(id);
       const progress = orbitProgress(time);
+      // Every star that joins or leaves the system eases from where it is now to wherever its new place has moved on to.
       const from = new Map<number, Point>();
-      for (const id of ids) {
-        const current = viewAt(id, progress);
-        const to = next?.positions.get(id) ?? map.positions[id];
-        if (current[0] !== to[0] || current[1] !== to[1]) from.set(id, current);
-      }
+      for (const id of ids) from.set(id, viewAt(id, progress));
       system = next;
       orbit = from.size ? { from, started: time } : null;
     }
@@ -221,8 +283,10 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
     }
 
     function project(progress: number) {
-      for (let id = 0; id < plot.nodes.length; id++) {
-        const [x, y] = viewAt(id, progress);
+      for (let id = 0; id < count; id++) {
+        const from = progress < 1 ? orbit?.from.get(id) : undefined;
+        const x = from ? mix(from[0], placeX[id], progress) : placeX[id];
+        const y = from ? mix(from[1], placeY[id], progress) : placeY[id];
         xs[id] = (x - camera.x) * camera.scale + width / 2;
         ys[id] = (y - camera.y) * camera.scale + height / 2;
       }
@@ -280,6 +344,13 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
       }
       // Only a real flight hides the system, the names and the hover card; a zoom step keeps the scene as it is.
       const cruising = !!flight && !flight.plain;
+      const intro = reducedMotion.matches ? Infinity : time - opened.current;
+      // Planets, light and meteors ease out over the last moments before the sky goes to sleep, rather than freeze.
+      const motion = reducedMotion.matches ? 0 : clamp((ambientSpan - (time - lastInput)) / 1500);
+      // Sky time holds still during a flight: the star being flown to stays where the camera is heading.
+      if (!cruising) skyClock.current += clamp(time - tickedAt, 0, 100) * motion;
+      tickedAt = time;
+      place(skyClock.current, -windBack * (1 - ease(intro / windDuration)) ** 2);
       const orbitBlend = reducedMotion.matches ? 1 : orbitProgress(time);
       if (orbitBlend === 1) orbit = null;
       project(orbitBlend);
@@ -305,20 +376,24 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
       const age = reducedMotion.matches ? Infinity : time - arrived;
       const freshAge = reducedMotion.matches ? Infinity : time - (current.fresh?.at ?? -Infinity);
       const lock = reducedMotion.matches ? 1 : clamp((time - previewAt) / 280);
-      const intro = reducedMotion.matches ? Infinity : time - opened.current;
       context!.setTransform(ratio, 0, 0, ratio, 0, 0);
+      const drawing = performance.now();
       labels = light({ width, height, ...camera, fitted, screenX: xs, screenY: ys, system: cruising ? null : system, arrival: age,
         flight: velocity, shift, preview: current.preview, lock, hover, tagged: tags, constellation,
         fresh: freshAge < 2750 && !cruising ? linkEdges : [], freshAge, arrows: current.arrows, intro,
-        time, parallaxX, parallaxY });
+        // With reduced motion the sky is a still picture: twinkling and breathing suns hold their phase on every repaint.
+        time: reducedMotion.matches ? 0 : time, parallaxX, parallaxY, motion, clock: skyClock.current });
+      cost = mix(cost, performance.now() - drawing, .2);
       canvas.style.cursor = press?.moved ? 'grabbing' : hover >= 0 ? 'pointer' : 'grab';
       const text = Math.round(camera.scale / fitted * 100) + '%';
       if (readout.current && readout.current.value !== text) readout.current.value = text;
-      if (flight || orbit || parallaxActive || intro < 2100 || (system && age < 1630) || (current.preview >= 0 && lock < 1)
+      if (flight || orbit || parallaxActive || intro < windDuration || (system && age < 1630) || (current.preview >= 0 && lock < 1)
         || (linkEdges.length && freshAge < 2750)) {
         schedule();
       } else if (awake()) {
-        ambientTimer = window.setTimeout(() => { ambientTimer = 0; if (awake()) schedule(); }, ambientStep);
+        const pace = Math.min(120, Math.max(ambientStep, cost * 3));
+        const step = look() === 'night' && (meteorAt(time) || meteorAt(time + pace)) ? 0 : pace;
+        ambientTimer = window.setTimeout(() => { ambientTimer = 0; if (awake()) schedule(); }, step);
       }
     }
 
@@ -358,12 +433,12 @@ export function StarCanvas({ ref, plot, map, depth, locate, preview, tagged, not
           locate(target);
         }
       } else {
-        if (system) system = localSystem(system.center, system.origin, camera.scale);
+        if (system) system = relaid(system, localSystem(system.center, system.origin, camera.scale));
         if (flight?.plain) {
           flight.to.system = system;
         } else if (flight?.to.system) {
           const target = flight.to.system;
-          flight.to.system = localSystem(target.center, target.origin, flight.to.camera.scale);
+          flight.to.system = relaid(target, localSystem(target.center, target.origin, flight.to.camera.scale));
         }
       }
       // The resize cleared the canvas; repaint before the browser presents the frame so it never shows blank.

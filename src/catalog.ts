@@ -1,14 +1,22 @@
 import { useRef } from 'react';
-import { folderName, noteName, type Catalog, type Note, type Scope } from './types';
+import { folderName, noteName, type Catalog, type CatalogPatch, type Note, type Scope } from './types';
 
 // An autosave changes one note's `modified` and `revision` and nothing else. The catalog array is
 // replaced each time, so what is derived from titles, paths, tags and links (the folder tree, tag
 // counts, duplicate titles, backlinks) is keyed by the array's "shape" instead: an array that keeps
 // its identity for as long as none of those changed.
 const shapes = new WeakMap<Note[], Note[]>();
-/** How an array came from the one before it, when all that happened is one note's metadata changing. */
-const deltas = new WeakMap<Note[], { from: Note[]; old: Note; note: Note }>();
-const indexes = new WeakMap<Note[], { base: Map<string, Note>; fresh: Map<string, Note> | null }>();
+type NoteIndex = { base: Map<string, Note>; fresh: Map<string, Note> | null };
+type IndexCache = { value?: NoteIndex };
+/** A delta keeps the previous lookup cache without keeping the previous array alive. */
+const deltas = new WeakMap<Note[], { from: IndexCache; old: Note; note: Note }>();
+const indexes = new WeakMap<Note[], IndexCache>();
+
+function indexCache(notes: Note[]) {
+  let cache = indexes.get(notes);
+  if (!cache) indexes.set(notes, cache = {});
+  return cache;
+}
 
 /**
  * The notes as of the last change to a title, path, tag or link. Its `modified` and `revision`
@@ -25,8 +33,20 @@ function sameShape(a: Note, b: Note) {
 
 function follow(from: Note[], next: Note[], old: Note, note: Note) {
   shapes.set(next, shapeOf(from));
-  deltas.set(next, { from, old, note });
+  deltas.set(next, { from: indexCache(from), old, note });
   return next;
+}
+
+// The host breaks equal timestamps by path in Unicode scalar order.
+function catalogOrder(a: Note, b: Note) {
+  if (a.modified !== b.modified) return b.modified - a.modified;
+  for (let at = 0; at < Math.min(a.path.length, b.path.length);) {
+    const left = a.path.codePointAt(at)!;
+    const right = b.path.codePointAt(at)!;
+    if (left !== right) return left - right;
+    at += left > 0xffff ? 2 : 1;
+  }
+  return a.path.length - b.path.length;
 }
 
 /** Puts a note the host reported as changed at its new place in the newest-first catalog. */
@@ -34,24 +54,68 @@ export function placeNote(previous: Catalog, note: Note, index: number, generati
   const at = previous.notes.findIndex(item => item.path === note.path);
   const notes = previous.notes.slice();
   if (at >= 0) notes.splice(at, 1);
-  notes.splice(Math.min(index, notes.length), 0, note);
+  const position = Math.min(index, notes.length);
+  notes.splice(position, 0, note);
+  // A local create or move can already be visible ahead of the host's update.
+  if ((notes[position - 1] && catalogOrder(notes[position - 1], note) > 0)
+    || (notes[position + 1] && catalogOrder(note, notes[position + 1]) > 0)) notes.sort(catalogOrder);
   const old = previous.notes[at];
   if (old && sameShape(old, note)) follow(previous.notes, notes, old, note);
   return { ...previous, notes, generation };
 }
 
+/** Applies an entire host batch without copying the note list for each path. */
+export function applyCatalogPatch(previous: Catalog, { generation, updated, removed }: CatalogPatch): Catalog {
+  const paths = new Set(removed);
+  for (const { note } of updated) paths.add(note.path);
+  const remaining = previous.notes.filter(note => !paths.has(note.path));
+  const notes: Note[] = [];
+  let at = 0;
+  for (const { index, note } of updated) {
+    while (notes.length < index && at < remaining.length) notes.push(remaining[at++]);
+    notes.push(note);
+  }
+  for (; at < remaining.length; at++) notes.push(remaining[at]);
+  if (notes.some((note, index) => index > 0 && catalogOrder(notes[index - 1], note) > 0)) notes.sort(catalogOrder);
+  if (!removed.length && updated.every(({ note }) => {
+    const old = noteAt(previous.notes, note.path);
+    return old && sameShape(old, note);
+  })) shapes.set(notes, shapeOf(previous.notes));
+  return { ...previous, notes, generation };
+}
+
+/** A move can reach the catalog before its command returns. Keep one row in that case. */
+export function moveCatalogNote(previous: Catalog, from: string, to: string): Catalog {
+  const at = previous.notes.findIndex(note => note.path === from);
+  if (at < 0) return previous;
+  const notes = previous.notes.slice();
+  const [note] = notes.splice(at, 1);
+  if (!notes.some(item => item.path === to)) {
+    const moved = { ...note, path: to };
+    let low = 0, high = notes.length;
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (catalogOrder(notes[middle], moved) < 0) low = middle + 1;
+      else high = middle;
+    }
+    notes.splice(low, 0, moved);
+  }
+  return { ...previous, notes };
+}
+
 /** The note at `path`, current even where the shape array is not. */
 export function noteAt(notes: Note[], path: string): Note | undefined {
-  let index = indexes.get(notes);
+  const cache = indexCache(notes);
+  let index = cache.value;
   if (!index) {
     const delta = deltas.get(notes);
-    const before = delta && indexes.get(delta.from);
+    const before = delta?.from.value;
     // One more entry on a small overlay instead of a new map of every note; the overlay is copied,
     // never changed, so an older array still answers with its own notes.
     index = delta && before && (before.fresh?.size ?? 0) < 48
       ? { base: before.base, fresh: new Map(before.fresh ?? []).set(delta.note.path, delta.note) }
       : { base: new Map(notes.map(note => [note.path, note])), fresh: null };
-    indexes.set(notes, index);
+    cache.value = index;
   }
   return index.fresh?.get(path) ?? index.base.get(path);
 }
@@ -88,7 +152,7 @@ export function useScopedNotes(notes: Note[], scope: Scope, favorites: string[],
   if (last && sameView && last.notes === notes) return last.shown;
   const delta = deltas.get(notes);
   let shown: Note[];
-  if (scope.kind === 'all' || !last || !sameView || delta?.from !== last.notes) {
+  if (scope.kind === 'all' || !last || !sameView || !delta || delta.from !== indexes.get(last.notes)) {
     shown = scoped(notes, scope, favorites, recent);
   } else {
     // Membership depends on the path and the tags only, and those did not change.
@@ -118,7 +182,7 @@ export function useSortedNotes(notes: Note[], sort: 'date' | 'name', keepOrder: 
   const sameView = !!last && last.sort === sort && last.keepOrder === keepOrder;
   if (last && sameView && last.notes === notes) return last.sorted;
   const delta = deltas.get(notes);
-  const at = last && sameView && delta?.from === last.notes ? last.sorted.indexOf(delta.old) : -1;
+  const at = last && sameView && delta && delta.from === indexes.get(last.notes) ? last.sorted.indexOf(delta.old) : -1;
   let sorted: Note[];
   if (sort === 'date' && keepOrder) {
     sorted = notes;

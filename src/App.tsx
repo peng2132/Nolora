@@ -1,7 +1,7 @@
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { openSearchPanel } from '@codemirror/search';
-import { redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
+import { isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import * as Toolbar from '@radix-ui/react-toolbar';
@@ -21,7 +21,7 @@ import { watchEditor } from './editor-watch';
 import { useNoteBuffer } from './buffer';
 import { useAutoBackup } from './backups';
 import { useBulkActions } from './bulk-actions';
-import { noteAt, placeNote, settleCatalog, shapeOf, useScopedNotes } from './catalog';
+import { applyCatalogPatch, moveCatalogNote, noteAt, placeNote, settleCatalog, shapeOf, useScopedNotes } from './catalog';
 import { isFileLink } from './live-markdown';
 import { readHeadings, tagCounts, type CompletionCatalog } from './link-complete';
 import { desktop, mac, modifier, native } from './desktop';
@@ -34,6 +34,7 @@ import { usePresence } from './motion';
 import { useNavHistory, type Place } from './nav-history';
 import { NoteList, Sidebar, type FolderAction, type RowClick } from './navigation';
 import { createUntitled, ensureDailyNote, fillTemplate, readTemplate, templatesIn, untitledText } from './new-note';
+import { editStoredNote, failureSummary } from './note-edits';
 import { isPanel, NotePanel, type PanelKind } from './note-panels';
 import { createBusySignal, markdownLink, NoteActions, useSpringOpen, type NoteActionOptions, type NoteTarget } from './note-actions';
 import type { NoteExportFormat } from './note-export';
@@ -41,7 +42,7 @@ import { usePaneWidths } from './pane-resize';
 import { useStored } from './persisted';
 import type { RelationHistory } from './relations';
 import { applyEdits, relinkEdits } from './relink';
-import type { Moves } from './relink-notes';
+import { inboundEdits, relinkContext, type Moves } from './relink-notes';
 import { useRelinkOffer } from './relink-offer';
 import { TabStrip } from './tab-strip';
 import { TagRow } from './tag-row';
@@ -115,6 +116,9 @@ export default function App() {
   const buffer = useNoteBuffer();
   const [vault, setVault] = useState<Vault | null>(null);
   const [catalog, setCatalog] = useState<Catalog>(emptyCatalog);
+  const catalogRef = useRef(catalog);
+  catalogRef.current = catalog;
+  const fromHost = useRef(new WeakSet<Catalog>());
   const [preferences, setPreferences] = useState<Preferences>(emptyPreferences);
   const [scope, setScope] = useState<Scope>(all);
   const [graph, setGraph] = useState<{ center: string | null } | null>(null);
@@ -295,14 +299,23 @@ export default function App() {
 
   async function refresh(id: string) {
     const seq = ++refreshSequence.current;
-    let next = await desktop.catalog(id);
+    const shown = catalogRef.current;
+    // An optimistic file operation can change the displayed list before its host generation arrives.
+    const known = currentSession.current === id && fromHost.current.has(shown)
+      && shown.generation === catalogGeneration.current ? shown.generation : undefined;
+    let next = await desktop.catalog(id, known);
+    if (!next) return;
     if (next.indexing && !next.notes.length) {
       const root = await desktop.directory(id, '');
       next = { ...next, notes: root.notes, folders: root.folders };
     }
     if (currentSession.current === id && seq === refreshSequence.current && (next.generation ?? 0) >= catalogGeneration.current) {
       catalogGeneration.current = next.generation ?? 0;
-      setCatalog(previous => settleCatalog(previous, next));
+      setCatalog(previous => {
+        const settled = settleCatalog(previous, next);
+        if (!settled.indexing) fromHost.current.add(settled);
+        return settled;
+      });
     }
   }
 
@@ -466,10 +479,11 @@ export default function App() {
   function showCreated(id: string, path: string, text: string, revision: string, document: NoteDocument) {
     const view = buffer.active.current?.view;
     nav.visit(path, view ? placeOf(view) : undefined);
-    setCatalog(previous => ({ ...previous, notes: [
-      noteFromText(path, text, Date.now(), revision),
-      ...previous.notes.filter(note => note.path !== path),
-    ] }));
+    setCatalog(previous => previous.notes.some(note => note.path === path && note.revision === revision)
+      ? previous : { ...previous, notes: [
+        noteFromText(path, text, Date.now(), revision),
+        ...previous.notes.filter(note => note.path !== path),
+      ] });
     setPreferences(previous => ({ ...previous, recent: [path, ...previous.recent.filter(recent => recent !== path)] }));
     setGraph(null);
     setMode('write');
@@ -520,7 +534,7 @@ export default function App() {
           const target = form.target;
           if (target.path !== path) {
             const renamed = await desktop.rename(session, target.path, path, await revisionFor(session, target));
-            setCatalog(previous => ({ ...previous, notes: previous.notes.map(note => note.path === target.path ? { ...note, path } : note) }));
+            setCatalog(previous => moveCatalogNote(previous, target.path, path));
             setPreferences(previous => ({ ...previous,
               recent: previous.recent.map(item => item === target.path ? path : item),
               favorites: previous.favorites.map(item => item === target.path ? path : item),
@@ -552,20 +566,27 @@ export default function App() {
       ? 'save' : 'none');
   }
 
-  async function relocateFolder(id: string, from: string, to: string | null) {
-    const notice = await desktop.changeFolder(id, from, to);
+  async function relocateFolder(id: string, from: string, to: string | null, moveOrder?: string[]) {
+    const { notice, generation } = await desktop.changeFolder(id, from, to, moveOrder);
     const mapPath = (path: string) => path === from || insideFolder(path, from)
       ? to === null ? null : to + path.slice(from.length) : path;
     const mapPaths = (paths: string[]) => paths.map(mapPath).filter(path => path !== null);
     refreshSequence.current++;
+    if (generation !== null) catalogGeneration.current = Math.max(catalogGeneration.current, generation);
     remapPaths(mapPath);
-    setCatalog(previous => ({ ...previous, folders: mapPaths(previous.folders), notes: previous.notes.flatMap(note => {
-      const path = mapPath(note.path);
-      return path === null ? [] : [path === note.path ? note : { ...note, path }];
-    }) }));
+    setCatalog(previous => {
+      const folders = mapPaths(previous.folders);
+      if (moveOrder) folders.sort();
+      return { ...previous, folders, notes: previous.notes.flatMap(note => {
+        const path = mapPath(note.path);
+        return path === null ? [] : [path === note.path ? note : { ...note, path }];
+      }) };
+    });
     setPreferences(previous => ({ ...previous, recent: mapPaths(previous.recent),
       favorites: mapPaths(previous.favorites),
-      folderOrder: previous.folderOrder && mapPaths(previous.folderOrder),
+      folderOrder: to !== null && moveOrder
+        ? [...mapPaths(previous.folderOrder ?? []).filter(path => folderName(path) !== folderName(to)), ...moveOrder]
+        : previous.folderOrder && mapPaths(previous.folderOrder),
       lastPath: previous.lastPath ? mapPath(previous.lastPath) : null,
       draftId: insideFolder(previous.lastPath ?? undefined, from) ? null : previous.draftId,
     }));
@@ -578,12 +599,58 @@ export default function App() {
     if (current && insideFolder(current.path, from)) {
       const path = mapPath(current.path);
       setFocusEditor(false);
-      if (path) buffer.rebase(id, { ...current, path, draftId: crypto.randomUUID(), editSeq: 0 });
+      if (path) {
+        const rebase = () => buffer.rebase(id, { ...current, path, draftId: crypto.randomUUID(), editSeq: 0 });
+        if (moveOrder) flushSync(rebase);
+        else rebase();
+      }
       else buffer.load(id, null);
       if (!path) setMobileNote(false);
     }
     if (notice) notify(t('folder.preferencesSaveFailed', { detail: problem(notice).message }));
     else if (to === null) notify(t('note.trashed'));
+  }
+
+  async function moveFolder(from: string, to: string, order: string[]) {
+    if (!session || sample || !vault?.writable) return false;
+    const before = notesRef.current;
+    const open = buffer.active.current?.document.path;
+    const moves: Moves = new Map(before.filter(note => insideFolder(note.path, from))
+      .map(note => [note.path, to + note.path.slice(from.length)]));
+    if (open && insideFolder(open, from)) moves.set(open, to + open.slice(from.length));
+    return run(async () => {
+      await relocateFolder(session, from, to, order);
+      const context = relinkContext(before, moves);
+      const failed: { path: string; error: unknown }[] = [], drafts: string[] = [];
+      for (const [source, destination] of moves) {
+        const editsFor = (text: string) => [
+          ...relinkEdits(text, source, destination, { from, to }),
+          ...(text.includes('[[') ? inboundEdits(text, source, context, true) : []),
+        ].sort((a, b) => a.from - b.from);
+        try {
+          const current = buffer.active.current;
+          if (current?.document.path === destination && current.view) {
+            const edits = editsFor(current.view.state.doc.toString());
+            if (edits.length) {
+              current.view.dispatch({ changes: edits, userEvent: 'input', annotations: isolateHistory.of('full') });
+              await buffer.flush();
+            }
+          } else {
+            const result = await editStoredNote(session, destination, text => {
+              const edits = editsFor(text);
+              return edits.length ? applyEdits(text, edits) : null;
+            });
+            if (result === 'draft') drafts.push(destination);
+          }
+        } catch (error) { failed.push({ path: destination, error }); }
+      }
+      if (mode === 'read' && insideFolder(open, from)) setPreview(buffer.capture());
+      const detail = failureSummary(failed, drafts);
+      const path = folderName(to) || vault.name;
+      notify(detail ? t('note.movedWithLinkError', { path, detail }) : t('note.movedTo', { path }));
+      if (moves.size) void relink.offer(session, before, moves);
+      void refresh(session).catch(() => {});
+    }, insideFolder(open, from) ? 'save' : 'none');
   }
 
   /**
@@ -609,8 +676,7 @@ export default function App() {
       // Move the file first so a conflict (such as an existing note with the same name) never leaves
       // the source note with links rewritten for the destination.
       const moved = await desktop.move(session, from, to, revision);
-      refreshSequence.current++;
-      setCatalog(previous => ({ ...previous, notes: previous.notes.map(item => item.path === from ? { ...item, path: to } : item) }));
+      setCatalog(previous => moveCatalogNote(previous, from, to));
       setPreferences(previous => ({ ...previous,
         recent: previous.recent.map(item => item === from ? to : item),
         favorites: previous.favorites.map(item => item === from ? to : item),
@@ -649,7 +715,6 @@ export default function App() {
       if (!batch || relinkError) notify(relinkError ? t('note.movedWithLinkError', { path: place, detail: relinkError }) : t('note.movedTo', { path: place }));
       if (batch) batch.set(from, to);
       else void relink.offer(session, before, new Map([[from, to]]));
-      void refresh(session).catch(() => {});
     }, open ? 'save' : 'none');
     return succeeded;
   }
@@ -914,6 +979,21 @@ export default function App() {
       events.current.activate(exampleWorkspace());
       events.current.notify(problem(error).message);
     });
+    function receiveCatalogUpdate(id: string, generation: number, apply: (previous: Catalog) => Catalog) {
+      if (!active || currentSession.current !== id || generation <= catalogGeneration.current) return false;
+      if (generation !== catalogGeneration.current + 1) {
+        void events.current.refresh(id).catch(() => {});
+      } else {
+        catalogGeneration.current = generation;
+        startTransition(() => setCatalog(previous => {
+          if ((previous.generation ?? 0) >= generation) return previous;
+          const next = apply(previous);
+          if (fromHost.current.has(previous) && generation === (previous.generation ?? 0) + 1) fromHost.current.add(next);
+          return next;
+        }));
+      }
+      return true;
+    }
     const unlisten = [
       desktop.onLibrary(id => {
         if (!active || currentSession.current !== id) return;
@@ -921,15 +1001,15 @@ export default function App() {
         void events.current.check();
       }),
       desktop.onNote(({ sessionId, generation, index, note }) => {
-        if (!active || currentSession.current !== sessionId || generation <= catalogGeneration.current) return;
-        if (generation !== catalogGeneration.current + 1) {
-          void events.current.refresh(sessionId).catch(() => {});
-        } else {
-          catalogGeneration.current = generation;
-          startTransition(() => setCatalog(previous => placeNote(previous, note, index, generation)));
-        }
+        if (!receiveCatalogUpdate(sessionId, generation, previous => placeNote(previous, note, index, generation))) return;
         const opened = buffer.active.current?.document;
         if (opened?.path === note.path && opened.baseRevision !== note.revision) void events.current.check();
+      }),
+      desktop.onCatalogPatch(patch => {
+        if (!receiveCatalogUpdate(patch.sessionId, patch.generation, previous => applyCatalogPatch(previous, patch))) return;
+        const opened = buffer.active.current?.document;
+        if (opened && (patch.removed.includes(opened.path)
+          || patch.updated.some(({ note }) => note.path === opened.path && opened.baseRevision !== note.revision))) void events.current.check();
       }),
       desktop.onAssets((id, paths) => {
         if (active && currentSession.current === id) refreshAttachments(id, paths);
@@ -1114,6 +1194,7 @@ export default function App() {
   const onNewFolder = useEvent(() => openForm({ kind: 'folder', parent: '' }));
   const onRevealVault = useEvent(() => revealFolder(''));
   const onFolderAction = useEvent(folderAction);
+  const onFolderMove = useEvent(moveFolder);
   const onFolderOrder = useEvent(async (order: string[]) => {
     if (!session || sample || !vault?.writable) return false;
     return run(async () => {
@@ -1166,7 +1247,7 @@ export default function App() {
       {panes.separator}
       {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
         tabIndex={-1} aria-label={t('app.closeNavigation')} onClick={() => setSidebar(false)} />}
-      <Sidebar vault={vault} notes={shape} folders={catalog.folders} folderOrder={preferences.folderOrder} onFolderOrder={onFolderOrder}
+      <Sidebar vault={vault} notes={shape} folders={catalog.folders} folderOrder={preferences.folderOrder} onFolderOrder={onFolderOrder} onFolderMove={onFolderMove}
         indexing={catalog.indexing} favorites={preferences.favorites} scope={scope} onScope={onScope}
         activePath={graph ? undefined : doc?.path} onNote={onNote} actions={noteActions}
         graphOpen={!!graph} onGraph={onGraph}
@@ -1378,7 +1459,7 @@ export default function App() {
       <IconButton label={t('app.dismissNotification')} onClick={() => setMessage('')}><CloseIcon size={16} /></IconButton>
     </div>}
     {session && (search || searchMounted) && <SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
-      initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} />}
+      initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} generation={catalog.generation} />}
     <Modal open={!!form} onOpenChange={value => { if (!value && !busy) setForm(null); }} title={formTitle}
       description={form?.kind === 'rename' ? form.target.path : form?.kind === 'rename-folder' ? form.path : form?.parent || undefined}
       onOpenAutoFocus={event => {
