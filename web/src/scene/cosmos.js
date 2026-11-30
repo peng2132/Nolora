@@ -20,10 +20,10 @@ import { clamp, damp, mix, smooth } from './util.js';
 const SCENES = [
   // 00 hero: the whole galaxy, tipped towards the viewer
   { cam: [0, 5.4, 10.4], look: [0, -0.5, 0], roll: 0.24, fade: 1, morph: 0, bh: 0, cons: 0, sx: 0.17, sy: 0.02, msx: 0, msy: 0.36, bloom: 0.95 },
-  // 01 star map: galaxy dims, the constellation lights up
-  { cam: [2.2, 5.2, 8.1], look: [0.5, 0.95, 0], roll: 0.12, fade: 0.015, morph: 0, bh: 0, cons: 1, sx: 0.15, sy: 0, msx: 0, msy: 0.29, bloom: 0.8 },
-  // 02 writing: a low, oblique pass behind the editor window
+  // 01 writing: a low, oblique pass behind the sample notebook
   { cam: [-6.2, 2.0, 9.4], look: [0, 0, 0], roll: -0.18, fade: 0.3, morph: 0, bh: 0, cons: 0, sx: 0, sy: -0.34, msx: 0, msy: -0.3, bloom: 0.7 },
+  // 02 star map: galaxy dims, the constellation lights up
+  { cam: [2.2, 5.2, 8.1], look: [0.5, 0.95, 0], roll: 0.12, fade: 0.015, morph: 0, bh: 0, cons: 1, sx: 0.15, sy: 0, msx: 0, msy: 0.29, bloom: 0.8 },
   // 03 search: the galaxy collapses into an accretion disk
   { cam: [0, 0.7, 10.6], look: [0, 0.08, 0], roll: 0.09, fade: 0.95, morph: 1, bh: 1, cons: 0, sx: -0.27, sy: 0.05, msx: 0, msy: 0.27, bloom: 0.42 },
   // 04 local: a faint galaxy seen from straight above, a halo behind the vault
@@ -31,7 +31,7 @@ const SCENES = [
   // 05 catalog: far away, a quiet backdrop for reading
   { cam: [0, 2.2, 19], look: [0, 0, 0], roll: 0.3, fade: 0.07, morph: 0, bh: 0, cons: 0, sx: 0.04, sy: -0.5, msx: 0, msy: -0.55, bloom: 0.5 },
   // 06 download: the galaxy rises above the call to action
-  { cam: [0, 11.6, 8.0], look: [0, 0, 0], roll: 0, fade: 0.9, morph: 0, bh: 0, cons: 0, sx: 0, sy: 0.45, msx: 0, msy: 0.46, bloom: 0.95 },
+  { cam: [0, 8.4, 11.2], look: [0, 0, 0], roll: 0, fade: 0.9, morph: 0, bh: 0, cons: 0, sx: 0, sy: 0.43, msx: 0, msy: 0.44, bloom: 0.95 },
 ];
 
 const KEYS = ['roll', 'fade', 'morph', 'bh', 'cons', 'sx', 'sy', 'msx', 'msy', 'bloom'];

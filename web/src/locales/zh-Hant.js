@@ -18,7 +18,7 @@ export default {
 
     'hero.kicker': '離線 Markdown 筆記 · macOS · Windows · Linux',
     'hero.title': '<span class="line">每一篇筆記</span><span class="line">都是一顆星</span>',
-    'hero.lede': '用雙向連結把想法連成星座。筆記就是硬碟上的 <code>.md</code> 檔案，離線可用，不必註冊。',
+    'hero.lede': '用雙向連結把想法連成星座。筆記就是硬碟上的&nbsp;<code>.md</code>&nbsp;檔案，離線可用，不必註冊。',
     'hero.cta': '免費下載',
     'hero.try': '先看看筆記的樣子 ↓',
     'hero.scroll': '向下捲動',
@@ -77,11 +77,11 @@ export default {
     'cat.7t': '大綱與反向連結',
     'cat.7': '右側面板一覽',
     'cat.8t': '七種語言',
-    'cat.8': '中 · 繁 · EN · 日 · FR · ES · DE',
+    'cat.8': '中&nbsp;· 繁&nbsp;· EN&nbsp;· 日&nbsp;· FR&nbsp;· ES&nbsp;· DE',
 
     'dl.title': '<span class="line">從第一顆星開始</span>',
     'dl.body': '<span class="nw">免費下載，</span><span class="nw">開啟一個資料夾，</span><span class="nw">寫下第一篇筆記。</span>',
-    'dl.fine': 'v0.1.0 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.1 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': '不蒐集任何個人資料，筆記只在你選的資料夾裡。',
   },
 

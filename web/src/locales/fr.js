@@ -78,11 +78,11 @@ export default {
     'cat.7t': 'Plan et rétroliens',
     'cat.7': 'Le tout dans le panneau latéral',
     'cat.8t': 'Sept langues',
-    'cat.8': '中 · 繁 · EN · 日 · FR · ES · DE',
+    'cat.8': '中&nbsp;· 繁&nbsp;· EN&nbsp;· 日&nbsp;· FR&nbsp;· ES&nbsp;· DE',
 
     'dl.title': 'Commencez par votre <em>première étoile</em>.',
     'dl.body': 'Téléchargez gratuitement, ouvrez un dossier, écrivez votre première note.',
-    'dl.fine': 'v0.1.0 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.1 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': 'Aucune donnée personnelle collectée. Vos notes restent dans le dossier de votre choix.',
   },
 

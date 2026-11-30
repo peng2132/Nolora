@@ -9,8 +9,11 @@
   <meta name="theme-color" content="#040a08">
   <meta property="og:title" content="Nolora · 每一篇笔记，都是一颗星">
   <meta property="og:description" content="离线 Markdown 桌面笔记：双链、星图、实时排版，笔记始终是你硬盘上的 .md 文件。">
-  <meta property="og:image" content="/nolora-icon.png">
+  <meta property="og:image" content="https://nolora.app/nolora-icon.png">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="https://nolora.app/">
+  <meta property="og:site_name" content="Nolora">
+  <link rel="canonical" href="https://nolora.app/">
   <link rel="icon" type="image/png" href="/favicon.png">
   <link rel="apple-touch-icon" href="/nolora-icon.png">
 </head>
@@ -28,8 +31,8 @@
       <span>Nolora</span>
     </a>
     <nav class="bar-nav" aria-label="Nolora">
-      <a href="#stars" data-target="stars" data-i18n="nav.stars">星图</a>
       <a href="#write" data-target="write" data-i18n="nav.write">写作</a>
+      <a href="#stars" data-target="stars" data-i18n="nav.stars">星图</a>
       <a href="#search" data-target="search" data-i18n="nav.search">搜索</a>
       <a href="#local" data-target="local" data-i18n="nav.local">本地</a>
     </nav>
@@ -55,7 +58,7 @@
       <div class="hero-copy">
         <p class="eyebrow reveal"><span class="eyebrow-dot" aria-hidden="true"></span><span data-i18n="hero.kicker">离线 Markdown 笔记 · macOS · Windows · Linux</span></p>
         <h1 class="display reveal" style="--d:1" data-i18n="hero.title"><span class="line">每一篇笔记</span><span class="line">都是一颗星</span></h1>
-        <p class="lede reveal" style="--d:2" data-i18n="hero.lede">用双链把想法连成星座。笔记就是硬盘上的 <code>.md</code> 文件，离线可用，不用注册。</p>
+        <p class="lede reveal" style="--d:2" data-i18n="hero.lede">用双链把想法连成星座。笔记就是硬盘上的&nbsp;<code>.md</code>&nbsp;文件，离线可用，不用注册。</p>
         <div class="hero-actions reveal" style="--d:3">
           <a class="btn btn-gold" href="#download">
             <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v10m0 0-4-4m4 4 4-4M4 16h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -64,19 +67,10 @@
           <a class="btn-text" href="#write" data-i18n="hero.try">先看看笔记的样子 ↓</a>
         </div>
       </div>
-      <a class="scroll-cue" href="#stars" aria-label="向下滚动" data-i18n-attr="aria-label:hero.scroll"><span></span></a>
+      <a class="scroll-cue" href="#write" aria-label="向下滚动" data-i18n-attr="aria-label:hero.scroll"><span></span></a>
     </section>
 
-    <!-- 01 · Star map -->
-    <section class="chapter chapter-stars" id="stars" data-scene>
-      <div class="copy copy-left copy-narrow">
-        <p class="kicker reveal"><span data-i18n="stars.kicker">星图</span></p>
-        <h2 class="display-2 reveal" style="--d:1" data-i18n="stars.title"><span class="line">写下链接</span><span class="line">星座就亮了</span></h2>
-        <p class="body reveal" style="--d:2" data-i18n="stars.body">输入 <kbd>[[</kbd> 链接笔记，反向链接自动记下。链接最多的那颗星，会发出金光。</p>
-      </div>
-    </section>
-
-    <!-- 02 · Writing: a working editor -->
+    <!-- 01 · Writing: the sample notebook -->
     <section class="chapter chapter-write" id="write" data-scene>
       <div class="copy copy-center">
         <p class="kicker reveal"><span data-i18n="write.kicker">写作</span></p>
@@ -87,6 +81,15 @@
         <div class="win-bar"><div class="lights"><i></i><i></i><i></i></div></div>
         <div class="win-fold"><div class="win-inner"><div class="win-body"><aside class="win-side"></aside><div class="win-doc"></div></div><footer class="win-status"></footer></div></div>
       </figure>
+    </section>
+
+    <!-- 02 · Star map -->
+    <section class="chapter chapter-stars" id="stars" data-scene>
+      <div class="copy copy-left copy-narrow">
+        <p class="kicker reveal"><span data-i18n="stars.kicker">星图</span></p>
+        <h2 class="display-2 reveal" style="--d:1" data-i18n="stars.title"><span class="line">写下链接</span><span class="line">星座就亮了</span></h2>
+        <p class="body reveal" style="--d:2" data-i18n="stars.body">输入 <kbd>[[</kbd> 链接笔记，反向链接自动记下。链接最多的那颗星，会发出金光。</p>
+      </div>
     </section>
 
     <!-- 03 · Search: the black hole -->
@@ -150,7 +153,7 @@
         <li class="reveal"><svg class="cat-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><rect x="4.5" y="4" width="11" height="13.5" rx="2"/><path d="M8 4V3.2a1 1 0 0 1 1-1h2a1 1 0 0 1 1 1V4M7.5 9.5h5m-5 3.5h3"/></svg><h3 data-i18n="cat.5t">粘贴即转换</h3><p data-i18n="cat.5">网页、Word 变 Markdown</p></li>
         <li class="reveal"><svg class="cat-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="m15.5 9.5-5.8 5.8a3.5 3.5 0 0 1-5-5l6.2-6.2a2.3 2.3 0 0 1 3.3 3.3l-6 6a1.1 1.1 0 0 1-1.6-1.6l5.4-5.4"/></svg><h3 data-i18n="cat.6t">附件与图床</h3><p data-i18n="cat.6">拖入即存，先问再传</p></li>
         <li class="reveal"><svg class="cat-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><path d="M3.5 5h13M6.5 10h10m-7 5h7"/></svg><h3 data-i18n="cat.7t">大纲与反链</h3><p data-i18n="cat.7">右侧面板一览</p></li>
-        <li class="reveal"><svg class="cat-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M2.9 10h14.2M10 2.75c2 2.1 3 4.5 3 7.25s-1 5.15-3 7.25c-2-2.1-3-4.5-3-7.25s1-5.15 3-7.25z"/></svg><h3 data-i18n="cat.8t">七种语言</h3><p data-i18n="cat.8">中 · 繁 · EN · 日 · FR · ES · DE</p></li>
+        <li class="reveal"><svg class="cat-icon" viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><circle cx="10" cy="10" r="7.25"/><path d="M2.9 10h14.2M10 2.75c2 2.1 3 4.5 3 7.25s-1 5.15-3 7.25c-2-2.1-3-4.5-3-7.25s1-5.15 3-7.25z"/></svg><h3 data-i18n="cat.8t">七种语言</h3><p data-i18n="cat.8">中&nbsp;· 繁&nbsp;· EN&nbsp;· 日&nbsp;· FR&nbsp;· ES&nbsp;· DE</p></li>
       </ul>
     </section>
 
@@ -173,7 +176,7 @@
             <span class="platform-text"><b>Linux</b><small>.AppImage · .deb</small></span>
           </a>
         </div>
-        <p class="fine reveal" style="--d:6" data-i18n="dl.fine">v0.1.0 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a></p>
+        <p class="fine reveal" style="--d:6" data-i18n="dl.fine">v0.1.1 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a></p>
       </div>
     </section>
   </main>

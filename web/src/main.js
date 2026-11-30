@@ -35,9 +35,11 @@ function loadNotebook() {
   });
   return loading;
 }
+// It sits right under the hero, so start once the first frames are out or the visitor scrolls.
 new IntersectionObserver((entries, observer) => {
   if (entries.some(entry => entry.isIntersecting)) { loadNotebook(); observer.disconnect(); }
-}, { rootMargin: '1200px 0px' }).observe(notebookRoot);
+}, { rootMargin: '300px 0px' }).observe(notebookRoot);
+(window.requestIdleCallback ?? (fn => setTimeout(fn, 1200)))(() => loadNotebook(), { timeout: 2500 });
 i18n.onChange((lang, locale) => {
   if (!notebook) return;
   loading.then(mountNotebook => {

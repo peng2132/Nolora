@@ -78,11 +78,11 @@ export default {
     'cat.7t': 'Esquema y retroenlaces',
     'cat.7': 'Todo en el panel lateral',
     'cat.8t': 'Siete idiomas',
-    'cat.8': '中 · 繁 · EN · 日 · FR · ES · DE',
+    'cat.8': '中&nbsp;· 繁&nbsp;· EN&nbsp;· 日&nbsp;· FR&nbsp;· ES&nbsp;· DE',
 
     'dl.title': 'Empieza por tu <em>primera estrella</em>.',
     'dl.body': 'Descarga gratis, abre una carpeta y escribe tu primera nota.',
-    'dl.fine': 'v0.1.0 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.1 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': 'No recopilamos datos personales. Tus notas se quedan en la carpeta que elijas.',
   },
 
