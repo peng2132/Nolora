@@ -8,6 +8,7 @@ Nolora is an offline Markdown notebook for desktop. Notes live in a folder the u
 - Saves, draft recovery, file moves, attachment cleanup, and backup restores affect original user data. Check compatibility with existing data, external disk changes, conflicts, and partial failures in a temporary test library.
 - Use synthetic notes in issues, PRs, tests, and screenshots. Remove secrets, real file paths, and personal details from public materials. Keep credentials and workstation-specific paths local.
 - Follow the user's authorization for commits, pushes, merges, releases, and GitHub settings changes.
+- Start a release only when the user asks for one in the current task, and follow every [release rule](docs/maintainers.en.md#release-rules). Each step that publishes something needs its own go-ahead.
 
 ## Find the rules by path
 

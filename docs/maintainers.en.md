@@ -20,13 +20,55 @@ npm run desktop -- build --ci --no-sign --target aarch64-apple-darwin --bundles 
 
 The default output directory is `src-tauri/target/aarch64-apple-darwin/release/bundle/dmg/`. For packaging changes, record the platform, architecture, and test installation results in the PR.
 
+## Update signing
+
+The desktop app checks `latest.json` on GitHub Releases. Official builds embed a public key. The matching private key signs each update package and binds it to its version. Apple code signing and notarization continue to use the Apple credentials in the `release` environment. [Update manifest](https://github.com/peng2132/Nolora/releases/latest/download/latest.json)
+
+To enable updates for the first time, the maintainer generates a Tauri update key pair locally. Use a private path outside the checkout. [Tauri update signing](https://v2.tauri.app/plugin/updater/#signing-updates)
+
+```sh
+npm run desktop -- signer generate --write-keys /path/to/private/nolora-updater.key
+```
+
+In GitHub, configure these values under **Settings → Secrets and variables → Actions** and **Settings → Environments → release**.
+
+| Name | Where | Value |
+| --- | --- | --- |
+| `NOLORA_UPDATER_PUBLIC_KEY` | Repository Actions variable | The full contents of the `.key.pub` file |
+| `TAURI_SIGNING_PRIVATE_KEY` | `release` environment secret | The full contents of the `.key` file |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `release` environment secret | The password, if one was set when generating the key |
+
+Use the same key pair for subsequent releases. Keep a secure backup of the private key and password. If the key is lost, existing installs require a manual upgrade to a build with the new public key. Development and test packages from the default source configuration build without credentials. The update controls appear in release builds with an embedded public key.
+
+## Release rules
+
+Every release follows these rules, whoever prepares it. When a situation is not covered here, stop and ask the maintainer.
+
+1. **Release on request.** Start a release only when the maintainer asks for one in the current task. Merging the preparation PR, starting a publishing run, pushing a tag, and deploying the website each need their go-ahead. Approval for one release does not carry over to the next.
+2. **One preparation PR.** Merge the feature and fix PRs first. The preparation PR changes only the version, the release notes, and the version shown beside the website's download links. `node scripts/check-release-version.mjs vMAJOR.MINOR.PATCH` checks all three and must pass.
+3. **Agree on the version.** It is higher than the current Latest release. Confirm the number with the maintainer before opening the PR.
+4. **Write the notes for people who use the app.** [`docs/releases/`](releases/) holds one file per version, with `## 更新内容` followed by `## What's new`. Both sections make the same points, and each item says what a user will notice. If upgrading takes a manual step, say so. Leave out pull request lists, contributor lists, changelog links, and work users cannot see. The workflow adds the download section, and nothing on the release page is generated. [v0.1.1 notes](releases/v0.1.1.md)
+5. **Only the workflow publishes.** The tag, the release, its assets, `latest.json`, and `SHA256SUMS.txt` come from a `Desktop release` run on `main`. Run it with `verify_only` and review the artifact before the publishing run. Leave releases, assets, and the update manifest untouched outside the workflow.
+6. **Published versions stay as they are.** Keep every published tag and asset. A fix ships as a higher patch release.
+7. **Keep upgrades working.** Use the same update key pair and the same WiX `upgradeCode` in every release. Changes to the installer formats, asset names, or signing need the maintainer's decision before the release, with each upgrade path tested.
+8. **Verify, then report what was covered.** After publishing, check the release page, the assets, and `latest.json`, then run the smoke tests below. Compare the app icon with other apps in the Dock, the Windows taskbar, and a Linux launcher. Report the version, tag, commit, and workflow run, list the platforms you installed on, and name the ones still to be checked.
+9. **Deploy the website last.** Once the release is Latest, run `npm run deploy` in `web/` with the maintainer's go-ahead so the site shows the same version.
+
 ## Prepare and verify a release
 
-Maintainers sign, notarize, and publish official installers.
+1. Choose a version higher than the current Latest release. In the release preparation PR, sync `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`. Add `docs/releases/v0.1.2.md` with the release notes, and update the version beside the download links in `web/index.html` and each file in `web/src/locales/`. With Rust 1.95, run `node scripts/check-release-version.mjs v0.1.2` from the repository root, replacing the example with the intended tag. Merge once `Nolora CI` passes.
+2. Run `Desktop release` from `main` in GitHub Actions. Select `verify_only` to review the complete `verified-release-assets` artifact before creating any tag or release. To publish, run it again with `verify_only` cleared or push a `vMAJOR.MINOR.PATCH` tag for the release commit on `main`. A manual publish run creates the tag if needed.
+3. The workflow checks the tag and reruns the regressions. It collects the packages below, verifies that all update signatures match the release version, and generates `latest.json` and `SHA256SUMS.txt`. The release page opens with the notes from `docs/releases/`, followed by the download section. The complete Release goes public as Latest. Existing tags with a release and versions at or below Latest are rejected. [Release workflow](../.github/workflows/release.yml)
+4. Review the notes and assets on GitHub and confirm that Latest serves a `latest.json` pointing to its tag. To verify downloads, put them in a directory with `SHA256SUMS.txt` and run `shasum -a 256 -c --ignore-missing SHA256SUMS.txt`. Use a temporary library to open, create, edit, and save notes during first-install and upgrade smoke tests. Restart and reopen the notes afterwards.
 
-1. In the release preparation PR, sync the app version in `package.json`, `package-lock.json`, `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, and `src-tauri/tauri.conf.json`. With Rust 1.95, run `node scripts/check-release-version.mjs v0.1.0` from the repository root. Use the intended tag in place of the example.
-2. After merging the PR, run `Desktop release` from `main` in GitHub Actions. You can also push a `vMAJOR.MINOR.PATCH` tag for a release commit on `main`. The [release workflow](../.github/workflows/release.yml) checks the version and reruns the regressions.
-3. The workflow builds a signed DMG with a notarized macOS Apple Silicon app, an EXE with a language selector and two localized MSIs for Windows x64, and a DEB and AppImage for Linux x64. After the regressions and installer checks pass, it generates `SHA256SUMS.txt` and publishes the GitHub Release. When run from `main`, it creates the version tag at publication. Use the `verify_only` input to build installers and review the Actions artifacts before publishing.
-4. Check the release notes and platform downloads. Download the installer and `SHA256SUMS.txt` to the same directory and run `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` to verify it. For an installation smoke test, open, create, edit, and save notes in a temporary library, then restart the app and check that the notes still open.
+| Platform | Installer | In-app update |
+| --- | --- | --- |
+| macOS (Apple Silicon) | Signed DMG with a notarized app | `Nolora.app.tar.gz` |
+| Windows (x64) | EXE with a language selector, English MSI, Simplified Chinese MSI | The installed EXE or the MSI in the installed language, with a release-page link if the language cannot be identified |
+| Linux (x64) | DEB and AppImage | The installed package type. DEB may prompt for system authorization. |
 
-The workflow stops if a release already exists for the tag. If an interrupted upload leaves an incomplete draft, a maintainer reviews its assets before deciding whether to upload missing files or recreate the draft.
+On builds with in-app updates, the app checks after startup and every six hours while running. A dot on the Settings icon indicates a new version. In **Settings → Software update**, users can check manually, read release notes, and decide when to install. Versions released before in-app updates require one manual upgrade.
+
+When smoke-testing an upgrade, verify that the background check leaves editor focus intact and marks the Settings icon. Choose **Later**, continue editing, then accept the update and confirm that the temporary library opens afterwards. Test the EXE and both MSI languages on Windows, and the DEB and AppImage on Linux. Keep the Windows WiX `upgradeCode` stable across releases so existing MSI installs can upgrade in place.
+
+If an upload is interrupted, inspect the assets in the draft before recovering it. Keep published tags and assets intact and ship fixes in a higher patch release. The standalone `Package macOS` workflow produces signed Actions artifacts. Use `Desktop release` for the stable release.

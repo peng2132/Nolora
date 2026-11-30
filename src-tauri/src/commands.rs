@@ -1930,12 +1930,16 @@ const WINDOW_STATE: tauri_plugin_window_state::StateFlags =
         .union(tauri_plugin_window_state::StateFlags::MAXIMIZED);
 
 #[tauri::command]
-fn finish_close(app: AppHandle, state: State<'_, Arc<Host>>) {
+fn finish_close(app: AppHandle, state: State<'_, Arc<Host>>, restart: Option<bool>) {
     use tauri_plugin_window_state::AppHandleExt;
     state.closing.store(true, Ordering::Release);
     // The plugin also saves when the app exits; saving here does not rely on that.
     let _ = app.save_window_state(WINDOW_STATE);
-    app.exit(0);
+    if restart == Some(true) {
+        app.request_restart();
+    } else {
+        app.exit(0);
+    }
 }
 
 #[tauri::command]
@@ -2141,6 +2145,7 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .menu(|app| {
             let data = app.path().app_data_dir()?;
             let initial = files::read_json(&data.join(locale::PREFERENCE_FILE))
@@ -2260,6 +2265,7 @@ pub fn run() {
             drag_titlebar,
             finish_close,
             ack_close,
+            crate::updater::update_info,
         ])
         .build(tauri::generate_context!())
         .expect("start Nolora desktop");

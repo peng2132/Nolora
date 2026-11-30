@@ -9,7 +9,7 @@ for setting in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTI
 done
 
 bundle="${CARGO_TARGET_DIR:?Set the Cargo target directory}/aarch64-apple-darwin/release/bundle"
-TAURI_BUNDLER_DMG_IGNORE_CI=true npm run desktop -- build --ci --target aarch64-apple-darwin --bundles app,dmg -- --locked
+TAURI_BUNDLER_DMG_IGNORE_CI=true npm run desktop -- build --ci --target aarch64-apple-darwin --bundles app,dmg "$@" -- --locked
 
 shopt -s nullglob
 app="$bundle/macos/Nolora.app"

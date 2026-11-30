@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       verify_only:
-        description: Build and verify installers without creating a release
+        description: Verify signed installers and the update manifest without publishing
         type: boolean
         default: false
   push:
@@ -74,7 +74,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Build and verify the signed macOS installer
+      - name: Build and verify the signed macOS installer and updater
         shell: bash
         env:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
@@ -83,19 +83,26 @@ jobs:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
-        run: bash scripts/package-macos.sh
+          NOLORA_UPDATER_PUBLIC_KEY: ${{ vars.NOLORA_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node scripts/configure-updater.mjs "$RUNNER_TEMP/nolora-updater.json"
+          bash scripts/package-macos.sh --config "$RUNNER_TEMP/nolora-updater.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Nolora-macos-arm64
           path: |
             target/aarch64-apple-darwin/release/bundle/dmg/Nolora_*_aarch64.dmg
-            target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
+            target/aarch64-apple-darwin/release/bundle/macos/Nolora.app.tar.gz
+            target/aarch64-apple-darwin/release/bundle/macos/Nolora.app.tar.gz.sig
           if-no-files-found: error
 
   packages:
     name: Package ${{ matrix.platform }}
     needs: prepare
     runs-on: ${{ matrix.runner }}
+    environment: release
     strategy:
       fail-fast: false
       matrix:
@@ -106,14 +113,18 @@ jobs:
             bundles: msi,nsis
             files: |
               target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+              target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi.sig
               target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
+              target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe.sig
           - platform: linux-x64
             runner: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             bundles: deb,appimage
             files: |
               target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb
+              target/x86_64-unknown-linux-gnu/release/bundle/deb/*.deb.sig
               target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage
+              target/x86_64-unknown-linux-gnu/release/bundle/appimage/*.AppImage.sig
     env:
       RUSTUP_TOOLCHAIN: 1.95.0
       CARGO_INCREMENTAL: '0'
@@ -133,10 +144,17 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev patchelf libfuse2 xdg-utils
       - run: rustup toolchain install 1.95.0 --profile minimal --target "${{ matrix.target }}"
       - run: npm ci
-      - name: Build installers
+      - name: Build installers and sign updater packages
+        shell: bash
         env:
           APPIMAGE_EXTRACT_AND_RUN: '1'
-        run: npm run desktop -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" -- --locked
+          NOLORA_UPDATER_PUBLIC_KEY: ${{ vars.NOLORA_UPDATER_PUBLIC_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          node scripts/configure-updater.mjs "$RUNNER_TEMP/nolora-updater.json"
+          npm run desktop -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" \
+            --config "$RUNNER_TEMP/nolora-updater.json" -- --locked
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Nolora-${{ matrix.platform }}
@@ -144,7 +162,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    name: Verify and publish desktop installers
+    name: Verify and publish installers and updates
     needs: [prepare, regression, macos, packages]
     runs-on: ubuntu-24.04
     permissions:
@@ -156,12 +174,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: packages
           pattern: Nolora-*
-      - name: Verify all installers and generate SHA-256 checksums
+      - name: Set up updater signature verification
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+      - name: Verify installers and build the update manifest
         shell: bash
+        env:
+          NOLORA_UPDATER_PUBLIC_KEY: ${{ vars.NOLORA_UPDATER_PUBLIC_KEY }}
         run: |
           shopt -s globstar nullglob
           mkdir release-assets
@@ -174,18 +202,31 @@ jobs:
             fi
             cp -- "${matches[0]}" release-assets/
           }
+          collect_update() {
+            collect_package "$1" "$2"
+            collect_package "$1" "$2.sig"
+          }
           collect_package Nolora-macos-arm64 "Nolora_${RELEASE_VERSION}_aarch64.dmg"
-          collect_package Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64_en-US.msi"
-          collect_package Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64_zh-CN.msi"
-          collect_package Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64-setup.exe"
-          collect_package Nolora-linux-x64 "*_${RELEASE_VERSION}_amd64.deb"
-          collect_package Nolora-linux-x64 "*_${RELEASE_VERSION}_amd64.AppImage"
+          collect_update Nolora-macos-arm64 "Nolora.app.tar.gz"
+          collect_update Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64_en-US.msi"
+          collect_update Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64_zh-CN.msi"
+          collect_update Nolora-windows-x64 "Nolora_${RELEASE_VERSION}_x64-setup.exe"
+          collect_update Nolora-linux-x64 "Nolora_${RELEASE_VERSION}_amd64.deb"
+          collect_update Nolora-linux-x64 "Nolora_${RELEASE_VERSION}_amd64.AppImage"
+          node scripts/build-update-manifest.mjs release-assets "$RELEASE_TAG" "$GITHUB_REPOSITORY"
           cd release-assets
           test "$(dpkg-deb -f ./*.deb Version)" = "$RELEASE_VERSION"
           test "$(dpkg-deb -f ./*.deb Architecture)" = amd64
-          file -- ./*.dmg ./*.msi ./*.exe ./*.deb ./*.AppImage
-          sha256sum -- ./*.dmg ./*.msi ./*.exe ./*.deb ./*.AppImage > SHA256SUMS.txt
+          file -- ./*.dmg ./*.msi ./*.exe ./*.deb ./*.AppImage ./*.tar.gz
+          sha256sum -- ./*.dmg ./*.msi ./*.exe ./*.deb ./*.AppImage ./*.tar.gz ./*.sig latest.json > SHA256SUMS.txt
           sha256sum -c SHA256SUMS.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'workflow_dispatch' && inputs.verify_only
+        with:
+          name: verified-release-assets
+          path: release-assets/
+          if-no-files-found: error
+          retention-days: 14
       - name: Publish the installer set
         if: github.event_name == 'push' || !inputs.verify_only
         env:
@@ -198,6 +239,16 @@ jobs:
             exit 1
           elif [ "$release_status" != 'release not found' ]; then
             printf '%s\n' "$release_status" >&2
+            exit 1
+          fi
+          if latest=$(gh release view --json tagName --jq .tagName 2>&1); then
+            if [[ ! "$latest" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ || "$latest" == "$RELEASE_TAG" ]] ||
+              [ "$(printf '%s\n' "$latest" "$RELEASE_TAG" | sort -V | tail -n1)" != "$RELEASE_TAG" ]; then
+              echo "::error::$RELEASE_TAG must be newer than the current stable release ($latest)."
+              exit 1
+            fi
+          elif [ "$latest" != 'release not found' ]; then
+            printf '%s\n' "$latest" >&2
             exit 1
           fi
           tag_options=()
@@ -213,7 +264,17 @@ jobs:
             echo "::error::The release tag disappeared during the build."
             exit 1
           fi
-          notes=$(cat <<'NOTES'
+          downloads=$(cat <<'NOTES'
+          ## 下载
+
+          - macOS Apple Silicon 提供签名 DMG，内含已公证的应用
+          - Windows x64 提供可选择语言的未签名 EXE，以及简体中文和英文的未签名 MSI。通过 MSI 升级时，请选择与已安装版本相同的安装包语言
+          - Linux x64 提供 DEB 和 AppImage
+
+          可用 `SHA256SUMS.txt` 核对下载文件。
+
+          在**设置 → 软件更新**中选择安装时机。如果当前版本还没有更新入口，请用上面的安装包手动升级。
+
           ## Downloads
 
           - macOS Apple Silicon has a signed DMG containing a notarized app.
@@ -222,14 +283,10 @@ jobs:
 
           Use `SHA256SUMS.txt` to verify your download.
 
-          ## 下载
-
-          - macOS Apple Silicon 提供签名 DMG，内含已公证的应用
-          - Windows x64 提供可选择语言的未签名 EXE，以及简体中文和英文的未签名 MSI。通过 MSI 升级时，请选择与已安装版本相同的安装包语言
-          - Linux x64 提供 DEB 和 AppImage
-
-          可用 `SHA256SUMS.txt` 核对下载文件。
+          Use **Settings → Software update** to choose when to install an update. If your current version has no update control, use the installers above.
           NOTES
           )
+          # What changed comes from the file reviewed with the version change. Nothing on the page is generated.
+          { cat "docs/releases/$RELEASE_TAG.md"; printf '\n%s\n' "$downloads"; } > "$RUNNER_TEMP/release-notes.md"
           gh release create "$RELEASE_TAG" release-assets/* "${tag_options[@]}" \
-            --target "$commit" --title "Nolora $RELEASE_TAG" --generate-notes --notes "$notes"
+            --target "$commit" --latest --title "Nolora $RELEASE_TAG" --notes-file "$RUNNER_TEMP/release-notes.md"

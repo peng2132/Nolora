@@ -77,11 +77,11 @@ export default {
     'cat.7t': 'Gliederung und Rückverweise',
     'cat.7': 'Alles in der Seitenleiste',
     'cat.8t': 'Sieben Sprachen',
-    'cat.8': '中 · 繁 · EN · 日 · FR · ES · DE',
+    'cat.8': '中&nbsp;· 繁&nbsp;· EN&nbsp;· 日&nbsp;· FR&nbsp;· ES&nbsp;· DE',
 
     'dl.title': 'Beginne mit deinem <em>ersten Stern</em>.',
     'dl.body': 'Kostenlos herunterladen, Ordner öffnen, erste Notiz schreiben.',
-    'dl.fine': 'v0.1.0 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.1 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': 'Wir sammeln keine persönlichen Daten. Deine Notizen bleiben in dem Ordner, den du wählst.',
   },
 

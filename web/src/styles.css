@@ -56,6 +56,9 @@
 /* Japanese breaks lines at phrase boundaries and keeps closing punctuation off line starts. */
 :lang(ja) body { line-break: strict; }
 :lang(ja) :is(.display, .display-2, .lede, .body, .eyebrow, .catalog h3, .catalog p, .ledger dt, .ledger dd) { word-break: auto-phrase; }
+/* Chinese paragraphs break after punctuation or at spaces where they can, so phrases stay whole;
+   a clause too long for the line still wraps. */
+:is(:lang(zh-CN), :lang(zh-Hant)) :is(.eyebrow, .lede, .body, .ledger dd, .catalog p, .foot p) { word-break: keep-all; overflow-wrap: anywhere; }
 /* Latin pages hyphenate long words (German, French) instead of overflowing narrow columns. */
 [data-script="latin"] :is(.lede, .body, .catalog p, .ledger dd) { hyphens: auto; }
 [data-script="latin"] :is(.display, .display-2) { hyphens: auto; hyphenate-limit-chars: 10 5 4; overflow-wrap: break-word; }
@@ -523,8 +526,8 @@ html.is-dragging, html.is-dragging * { cursor: grabbing !important; user-select:
 /* ---------- Finale ---------- */
 .finale {
   position: relative; min-height: 100vh;
-  display: flex; flex-direction: column; justify-content: center; align-items: center;
-  padding: 26vh var(--edge) 10vh;
+  display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+  padding: 40vh var(--edge) 12vh;
   text-align: center;
 }
 .finale-copy { position: relative; max-width: 1040px; }
@@ -605,7 +608,7 @@ html.is-dragging, html.is-dragging * { cursor: grabbing !important; user-select:
   .chapter-search { padding-top: 46vh; }
   .chapter-catalog { padding-top: var(--s9); }
   .copy-right { margin-right: 0; }
-  .finale { min-height: 100svh; padding-top: 50vh; }
+  .finale { min-height: 100svh; padding-top: 46vh; padding-bottom: 9vh; }
   .platforms { flex-direction: column; align-items: stretch; }
   .platform { min-width: 0; }
   .foot { flex-direction: column; align-items: flex-start; gap: var(--s3); }

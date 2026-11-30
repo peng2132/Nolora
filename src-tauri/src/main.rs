@@ -16,6 +16,7 @@ mod relations;
 mod search;
 #[cfg(test)]
 mod tests;
+mod updater;
 
 fn main() {
     #[cfg(target_os = "macos")]
