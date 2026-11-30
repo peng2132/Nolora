@@ -1038,6 +1038,7 @@
   "imageHosting.uploadAboveLimit": "アップロードのサイズは {size} で、上限（{size2}）を超えています。",
   "imageHosting.uploadSucceededButNoImageUrlCould": "アップロードしましたが、画像の URL を取得できませんでした。応答の JSON パスを確認してください。",
   "imageHosting.uploadWasCanceledBecauseImageFormatWas": "画像の形式を認識できなかったため、アップロードをキャンセルしました。",
+  "intro.skip": "スキップ",
   "library.example": "サンプルライブラリ",
   "library.exampleReadOnly": "サンプルライブラリは閲覧専用です。ノートを書くには自分のフォルダを開いてください。",
   "library.name": "ライブラリ",

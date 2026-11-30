@@ -155,7 +155,8 @@ function installHost(spec) {
 }
 
 export async function withPage(spec, run) {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  // Motion is off unless a case is about an animation itself (`motion`).
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: spec.motion ? 'no-preference' : 'reduce' });
   const page = await context.newPage();
   page.setDefaultTimeout(4000);
   const errors = [];
@@ -165,6 +166,9 @@ export async function withPage(spec, run) {
   await page.addInitScript(installHost, {
     locale: 'en', notes: [note('Startup.md')], folders: [], documents: {}, heldQueries: [], matches: {}, ...spec,
   });
+  if (spec.storage) await page.addInitScript(entries => {
+    for (const [key, value] of Object.entries(entries)) localStorage.setItem(key, value);
+  }, spec.storage);
   if (spec.languages) await page.addInitScript(languages => {
     Object.defineProperty(navigator, 'languages', { value: languages });
   }, spec.languages);

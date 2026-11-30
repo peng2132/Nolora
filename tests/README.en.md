@@ -55,6 +55,6 @@ Set `FC_PATH` to the path printed by the failure. Filter by test ID, then pass t
 | Typing inside the active fenced code block repeatedly read large sections of the note | U12 |
 | The macOS app icon showed a light border inside the system mask | I01 |
 
-Additional cases cover clipboard table quotes and line endings (D03), reconstruction of both sides of a version diff (M05), locating duplicate headings (M06), and ignoring literal code when extracting tags (R10). Existing example tests still run and keep the important fixed inputs from earlier versions.
+Additional cases cover clipboard table quotes and line endings (D03), reconstruction of both sides of a version diff (M05), locating duplicate headings (M06), ignoring literal code when extracting tags (R10), and the first-launch intro, which plays once, yields to a key press without passing it to the welcome screen, and lands on that screen's icon (U15). Existing example tests still run and keep the important fixed inputs from earlier versions.
 
 Native input tests exercise bridge strings, ranges, and event state. The system Pinyin candidate window, glyphs, sleep and wake behavior, cold-start input latency, and windowing behavior across platforms require dedicated end-to-end environments.

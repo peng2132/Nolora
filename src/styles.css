@@ -121,6 +121,8 @@
 html, body, #root { margin: 0; height: 100%; overflow: hidden; }
 body { background: var(--paper); color: var(--ink); font-size: 13.5px; -webkit-font-smoothing: antialiased; }
 html.mac-native-root, html.mac-native-root body, html.mac-native-root #root { background: transparent; }
+/* First launch: the intro's stage colour from the first frame, until its own stage is up and before it hands over (see main.tsx). */
+html:is([data-intro="wait"], [data-intro="play"]) body { background: #17302a; }
 button, input, select, textarea { font: inherit; }
 input[type="range"] { accent-color: var(--accent); }
 button { color: inherit; cursor: pointer; }

@@ -1038,6 +1038,7 @@
   "imageHosting.uploadAboveLimit": "L’envoi fait {size}, ce qui dépasse la limite de {size2}.",
   "imageHosting.uploadSucceededButNoImageUrlCould": "L’envoi a réussi, mais l’URL de l’image est introuvable. Vérifiez le chemin JSON dans la réponse.",
   "imageHosting.uploadWasCanceledBecauseImageFormatWas": "L’envoi a été annulé, car le format d’image n’a pas été reconnu.",
+  "intro.skip": "Passer",
   "library.example": "Bibliothèque d’exemple",
   "library.exampleReadOnly": "La bibliothèque d’exemple est en lecture seule. Ouvrez votre propre dossier pour prendre des notes.",
   "library.name": "Bibliothèque",

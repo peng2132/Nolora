@@ -1038,6 +1038,7 @@
   "imageHosting.uploadAboveLimit": "La subida ocupa {size} y supera el límite de {size2}.",
   "imageHosting.uploadSucceededButNoImageUrlCould": "La subida terminó, pero no se encontró la URL de la imagen. Revisa la ruta JSON de la respuesta.",
   "imageHosting.uploadWasCanceledBecauseImageFormatWas": "Se canceló la subida porque no se reconoció el formato de imagen.",
+  "intro.skip": "Omitir",
   "library.example": "Biblioteca de ejemplo",
   "library.exampleReadOnly": "La biblioteca de ejemplo es de solo lectura. Abre tu propia carpeta para escribir notas.",
   "library.name": "Biblioteca",

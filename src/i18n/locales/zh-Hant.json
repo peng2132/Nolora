@@ -1038,6 +1038,7 @@
   "imageHosting.uploadAboveLimit": "上傳大小為 {size}，超過上限 {size2}。",
   "imageHosting.uploadSucceededButNoImageUrlCould": "上傳成功，但無法取得圖片網址。請檢查回應中的 JSON 路徑。",
   "imageHosting.uploadWasCanceledBecauseImageFormatWas": "無法辨識圖片格式，已取消上傳。",
+  "intro.skip": "跳過",
   "library.example": "範例筆記庫",
   "library.exampleReadOnly": "範例筆記庫僅供瀏覽。開啟自己的資料夾後就能開始寫筆記。",
   "library.name": "筆記庫",

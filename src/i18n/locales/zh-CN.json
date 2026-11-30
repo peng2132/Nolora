@@ -1038,6 +1038,7 @@
   "imageHosting.uploadAboveLimit": "上传数据有 {size}，超过 {size2} 的上限",
   "imageHosting.uploadSucceededButNoImageUrlCould": "上传成功但未能提取图片 URL，请检查「响应 URL 路径」配置",
   "imageHosting.uploadWasCanceledBecauseImageFormatWas": "无法识别这个文件的图片格式，已取消上传",
+  "intro.skip": "跳过",
   "library.example": "示例笔记库",
   "library.exampleReadOnly": "示例笔记库只能浏览。打开自己的文件夹后就可以写笔记了。",
   "library.name": "笔记库",
