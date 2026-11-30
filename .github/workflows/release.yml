@@ -50,8 +50,42 @@ jobs:
     uses: ./.github/workflows/regression.yml
 
   macos:
+    name: Package macos-arm64
     needs: prepare
-    uses: ./.github/workflows/macos-package.yml
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    env:
+      RUSTUP_TOOLCHAIN: 1.95.0
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          package-manager-cache: false
+      - run: npm ci
+      - run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build and verify the signed macOS installer
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: bash scripts/package-macos.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nolora-macos-arm64
+          path: |
+            target/aarch64-apple-darwin/release/bundle/dmg/Nolora_*_aarch64.dmg
+            target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
+          if-no-files-found: error
 
   packages:
     name: Package ${{ matrix.platform }}
@@ -175,16 +209,16 @@ jobs:
           notes=$(cat <<'NOTES'
           ## Downloads
 
-          - macOS Apple Silicon: signed and notarized DMG
-          - Windows x64: MSI and EXE installers
-          - Linux x64: DEB and AppImage
+          - macOS Apple Silicon has a signed DMG containing a notarized app.
+          - Windows x64 has unsigned MSI and EXE installers.
+          - Linux x64 has a DEB and AppImage.
 
           Use `SHA256SUMS.txt` to verify your download.
 
           ## 下载
 
-          - macOS Apple Silicon 提供已签名及公证的 DMG
-          - Windows x64 提供 MSI 和 EXE 安装包
+          - macOS Apple Silicon 提供签名 DMG，内含已公证的应用
+          - Windows x64 提供未签名的 MSI 和 EXE 安装包
           - Linux x64 提供 DEB 和 AppImage
 
           可用 `SHA256SUMS.txt` 核对下载文件。

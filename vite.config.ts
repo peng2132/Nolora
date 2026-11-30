@@ -26,6 +26,8 @@ export default defineConfig({
     },
   }],
   clearScreen: false,
+  // The website under web/ has its own Vite project and dependencies.
+  optimizeDeps: { entries: ['index.html'] },
   server: { port: 1420, strictPort: true },
   build: {
     target: ['es2022', 'safari16'],

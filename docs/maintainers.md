@@ -26,7 +26,7 @@ npm run desktop -- build --ci --no-sign --target aarch64-apple-darwin --bundles 
 
 1. 在发布准备 PR 中同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json` 的应用版本。在仓库根目录用 Rust 1.95 运行 `node scripts/check-release-version.mjs v0.1.0`，把示例标签替换成实际版本。
 2. PR 合并后，在 GitHub Actions 的 `Desktop release` 中从 `main` 运行工作流。也可以为 `main` 上的待发布提交推送 `vMAJOR.MINOR.PATCH` 标签。[发布工作流](../.github/workflows/release.yml) 会核对版本并重跑回归测试。
-3. 工作流生成 macOS Apple Silicon 的签名公证 DMG、Windows x64 的 MSI 和 EXE，以及 Linux x64 的 DEB 和 AppImage。回归和所有安装包检查通过后，工作流计算 `SHA256SUMS.txt` 并公开发布 GitHub Release。从 `main` 手动运行时，版本标签在发布时创建。
+3. 工作流生成 macOS Apple Silicon 签名 DMG，内含已公证的应用，同时生成 Windows x64 的 MSI 和 EXE，以及 Linux x64 的 DEB 和 AppImage。回归和所有安装包检查通过后，工作流计算 `SHA256SUMS.txt` 并公开发布 GitHub Release。从 `main` 手动运行时，版本标签在发布时创建。
 4. 核对发行说明与各平台下载文件。将要校验的安装包与 `SHA256SUMS.txt` 下载到同一目录，用 `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` 核对。试装时用临时笔记库验证打开、新建、编辑、保存和重启后读取。
 
 已有同标签发行版时，工作流会停止。若上传中断留下不完整草稿，维护者先检查已有附件，再决定补传或重建草稿。
