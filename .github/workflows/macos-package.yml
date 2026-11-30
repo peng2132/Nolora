@@ -1,0 +1,77 @@
+name: Package macOS
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Sign and notarize the Apple silicon DMG
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-15
+    timeout-minutes: 90
+    environment: release
+    env:
+      RUSTUP_TOOLCHAIN: '1.95.0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - run: npm ci
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build, sign and notarize Nolora
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ vars.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ vars.APPLE_TEAM_ID }}
+        run: |
+          for setting in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [[ -z "${!setting}" ]]; then
+              echo "::error::Missing ${setting} in the release environment."
+              exit 1
+            fi
+          done
+          npm run desktop -- build --ci --target aarch64-apple-darwin --bundles app,dmg -- --locked
+      - name: Verify the signed application and disk image
+        shell: bash
+        run: |
+          shopt -s nullglob
+          bundle="$CARGO_TARGET_DIR/aarch64-apple-darwin/release/bundle"
+          app="$bundle/macos/Nolora.app"
+          installers=("$bundle"/dmg/Nolora_*_aarch64.dmg)
+          if [[ ! -d "$app" || ${#installers[@]} -ne 1 ]]; then
+            echo "::error::Expected Nolora.app and one Apple silicon DMG."
+            exit 1
+          fi
+          dmg="${installers[0]}"
+          codesign --verify --deep --strict "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | grep -F 'Authority=Developer ID Application:' >/dev/null
+          xcrun stapler validate "$app"
+          codesign --verify --strict "$dmg"
+          hdiutil verify "$dmg"
+          (cd "$bundle/dmg" && shasum -a 256 "$(basename "$dmg")") > "$bundle/dmg/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nolora-macos-arm64
+          path: |
+            target/aarch64-apple-darwin/release/bundle/dmg/Nolora_*_aarch64.dmg
+            target/aarch64-apple-darwin/release/bundle/dmg/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 14
