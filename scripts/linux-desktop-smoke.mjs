@@ -44,6 +44,12 @@ const click = (element) => request('POST', base + '/element/' + element + '/clic
 const disk = () => readFile(join(library, '未命名.md'), 'utf8');
 
 try {
+  await find(previous ? '.cm-content' : '.empty-document-actions button');
+  await waitFor('the first-launch animation to finish', () =>
+    request('POST', base + '/execute/sync', {
+      script: 'return !document.documentElement.dataset.intro;',
+      args: [],
+    }));
   if (!previous) {
     await click(await find('.empty-document-actions button'));
   }
