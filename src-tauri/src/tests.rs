@@ -431,39 +431,54 @@ fn mixed_line_endings_and_gbk_notes_open_for_editing() {
 #[test]
 fn saving_twice_keeps_one_draft_record_and_confirms_cleanly() {
     let run = tempfile::tempdir().unwrap();
-    let root = files::root_handle(run.path()).unwrap();
-    let drafts = run.path().join("drafts");
+    let root_path = fs::canonicalize(run.path()).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let drafts = root_path.join("drafts");
     let mut docs = documents_at(drafts.clone());
     let id = Uuid::new_v4();
+    let path = "新.md";
     let first = docs
-        .save(&root, run.path(), snapshot("新.md", id, 1, "一", None, Format::default()), false)
+        .save(
+            &root,
+            &root_path,
+            snapshot(path, id, 1, "一", None, Format::default()),
+            false,
+        )
         .unwrap();
-    docs.confirm(&root, id, first.id).unwrap();
-    assert_eq!(fs::read_to_string(run.path().join("新.md")).unwrap(), "一");
+    assert_eq!(fs::read_to_string(root_path.join(path)).unwrap(), "一");
+
+    // Simulate reopening a note that reached disk before its save was confirmed.
+    drop(docs);
+    let mut docs = documents_at(drafts.clone());
+    let opened = docs.read(&root, path, true, Some(id)).unwrap();
+    assert!(opened.problem.is_none(), "{:?}", opened.problem);
+    assert!(!opened.recovered);
+    assert_eq!(opened.text, "一");
+    assert_eq!(opened.base_revision.as_deref(), Some(first.revision.as_str()));
     assert!(docs.drafts().unwrap().is_empty());
 
     let second = docs
         .save(
             &root,
-            run.path(),
-            snapshot("新.md", id, 2, "一二", Some(first.revision.clone()), Format::default()),
+            &root_path,
+            snapshot(path, id, 2, "一二", opened.base_revision, Format::default()),
             false,
         )
         .unwrap();
     docs.confirm(&root, id, second.id).unwrap();
-    assert_eq!(fs::read_to_string(run.path().join("新.md")).unwrap(), "一二");
+    assert_eq!(fs::read_to_string(root_path.join(path)).unwrap(), "一二");
     assert!(docs.drafts().unwrap().is_empty());
 
     // An outside edit turns the next save into a conflict, and the unsaved text survives as a draft.
-    fs::write(run.path().join("新.md"), "外部修改").unwrap();
+    fs::write(root_path.join(path), "外部修改").unwrap();
     let conflict = docs.save(
         &root,
-        run.path(),
-        snapshot("新.md", id, 3, "一二三", Some(second.revision), Format::default()),
+            &root_path,
+            snapshot(path, id, 3, "一二三", Some(second.revision), Format::default()),
         false,
     );
     assert_eq!(conflict.unwrap_err().code, "conflict");
-    assert_eq!(fs::read_to_string(run.path().join("新.md")).unwrap(), "外部修改");
+    assert_eq!(fs::read_to_string(root_path.join(path)).unwrap(), "外部修改");
     assert_eq!(docs.drafts().unwrap().len(), 1);
     assert!(fs::read_to_string(drafts.join(format!("{id}.json")))
         .unwrap()

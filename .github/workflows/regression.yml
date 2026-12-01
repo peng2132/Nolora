@@ -49,9 +49,11 @@ jobs:
       - name: Run Rust regressions
         if: runner.os != 'Windows'
         run: cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked
-      - name: Compile the Windows app and tests
+      - name: Run Windows save and recovery regressions
         if: runner.os == 'Windows'
-        run: cargo +1.95.0 check --tests --manifest-path src-tauri/Cargo.toml --locked
+        run: >-
+          cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked --
+          saving_twice_keeps_one_draft_record_and_confirms_cleanly r02_ r03_ r06_
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         if: runner.os == 'macOS'
         with:
