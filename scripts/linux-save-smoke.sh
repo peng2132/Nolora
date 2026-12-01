@@ -39,15 +39,25 @@ seed_library() {
         '{active: $id, locations: [{id: $id, identity: $identity, path: $path}]}' > "$XDG_DATA_HOME/app.nolora.desktop/libraries.json"
 }
 
-WebKitWebDriver --host=127.0.0.1 --port=39148 > "$qa/webdriver.log" 2>&1 &
-driver_pid=$!
-trap 'kill "$driver_pid" 2>/dev/null || true' EXIT
-
 exercise_note() {
-    if ! node scripts/linux-desktop-smoke.mjs "$1" "$library" "$2" "$3"; then
+    local driver_pid result=0
+    WebKitWebDriver --host=127.0.0.1 --port=39148 > "$qa/webdriver.log" 2>&1 &
+    driver_pid=$!
+    node scripts/linux-desktop-smoke.mjs "$1" "$library" "$2" "$3" || result=$?
+    kill "$driver_pid" 2>/dev/null || true
+    wait "$driver_pid" 2>/dev/null || true
+    if [ "$result" -ne 0 ]; then
         cat "$qa/webdriver.log" >&2
-        return 1
+        return "$result"
     fi
+    # An extracted AppImage runs the app in a child of the launcher. Let the
+    # app release the single-instance lock before starting the next package.
+    for attempt in $(seq 1 50); do
+        if ! pgrep -u "$(id -u)" -x nolora >/dev/null; then return; fi
+        sleep 0.2
+    done
+    echo "Nolora remained running after the test session closed." >&2
+    return 1
 }
 
 old=$(install_package "$(download_package 0.1.2)")

@@ -73,6 +73,8 @@ try {
   if (previous) assert.ok(saved.includes(previous));
   await find('.save-status.clean');
   console.log('Verified that "' + next + '" was saved to the synthetic library.');
+  await evaluate("void window.__TAURI_INTERNALS__.invoke('finish_close', { restart: false }); return true;")
+    .catch(() => {});
 } finally {
-  await request('DELETE', base);
+  await request('DELETE', base).catch(() => {});
 }
