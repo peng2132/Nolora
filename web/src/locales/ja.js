@@ -80,7 +80,7 @@ export default {
 
     'dl.title': '<span class="line">最初の星から始めよう</span>',
     'dl.body': '<span class="nw">無料でダウンロード、</span><span class="nw">フォルダを開いて、</span><span class="nw">最初のノートを書こう。</span>',
-    'dl.fine': 'v0.1.2 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.3 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': '個人データは一切収集しません。ノートは、あなたが選んだフォルダの中だけにあります。',
   },
 

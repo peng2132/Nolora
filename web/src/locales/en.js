@@ -82,7 +82,7 @@ export default {
 
     'dl.title': 'Start with your <em>first star</em>.',
     'dl.body': 'Download free, open a folder, write your first note.',
-    'dl.fine': 'v0.1.2 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.3 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': 'No personal data collected. Your notes stay in the folder you choose.',
   },
 

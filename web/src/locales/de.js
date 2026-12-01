@@ -81,7 +81,7 @@ export default {
 
     'dl.title': 'Beginne mit deinem <em>ersten Stern</em>.',
     'dl.body': 'Kostenlos herunterladen, Ordner öffnen, erste Notiz schreiben.',
-    'dl.fine': 'v0.1.2 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.3 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': 'Wir sammeln keine persönlichen Daten. Deine Notizen bleiben in dem Ordner, den du wählst.',
   },
 
