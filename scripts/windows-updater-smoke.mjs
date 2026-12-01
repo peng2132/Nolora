@@ -154,7 +154,8 @@ async function exerciseUpgrade(legacyMsi) {
     assert.equal(next.manualInstall, false);
     assert.equal(next.target, expectedTarget);
   }
-  await updated.page.locator('.cm-content').getByText(marker, { exact: true }).waitFor();
+  await updated.page.waitForFunction(text => document.querySelector('.cm-content')?.textContent.includes(text), marker,
+    { timeout: 15_000 });
   assert.ok((await readFile(notePath, 'utf8')).includes(marker));
   if (checkBoard) await checkWhiteboard(updated.page);
   console.log('Nolora ' + FROM_VERSION + (legacyMsi ? ' migrated via its matching MSI to ' : ' updated in-app and restarted into ') +
