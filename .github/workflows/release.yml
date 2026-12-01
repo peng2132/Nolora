@@ -352,7 +352,7 @@ jobs:
           ## 下载
 
           - macOS Apple Silicon 提供签名 DMG，内含已公证的应用
-          - Windows x64 提供可选择语言的未签名 EXE，以及简体中文和英文的未签名 MSI。通过 MSI 升级时，请选择与已安装版本相同的安装包语言
+          - Windows x64 的 EXE 默认使用 Windows 显示语言，另有简体中文和英文 MSI。Windows 安装包未使用 Authenticode 签名。手动升级 MSI 时，请选择与已安装版本相同的语言
           - Linux x64 提供 DEB 和 AppImage
 
           可用 `SHA256SUMS.txt` 核对下载文件。
@@ -362,7 +362,7 @@ jobs:
           ## Downloads
 
           - macOS Apple Silicon has a signed DMG containing a notarized app.
-          - Windows x64 has an unsigned EXE installer with a language selector and separate unsigned English and Simplified Chinese MSIs. For MSI upgrades, choose the language of the installed MSI.
+          - The Windows x64 EXE defaults to the Windows display language. Separate English and Simplified Chinese MSIs are available. The Windows installers have no Authenticode signature. For manual MSI upgrades, choose the language of the installed MSI.
           - Linux x64 has a DEB and AppImage.
 
           Use `SHA256SUMS.txt` to verify your download.

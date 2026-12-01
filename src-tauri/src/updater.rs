@@ -30,7 +30,7 @@ pub(crate) fn update_info(app: AppHandle) -> Option<UpdateInfo> {
 
     #[cfg(windows)]
     let (target, manual_install) = if bundle == BundleType::Msi {
-        match msi_update_target(&app) {
+        match msi_update_target() {
             Some(target) => (Some(target), false),
             None => (Some("windows-x86_64-msi-en-US"), true),
         }
@@ -49,7 +49,7 @@ pub(crate) fn update_info(app: AppHandle) -> Option<UpdateInfo> {
 }
 
 #[cfg(windows)]
-fn msi_update_target(app: &AppHandle) -> Option<&'static str> {
+fn msi_update_target() -> Option<&'static str> {
     use std::path::Path;
     use windows_sys::Win32::{
         Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
@@ -59,8 +59,7 @@ fn msi_update_target(app: &AppHandle) -> Option<&'static str> {
         },
     };
 
-    let upgrade_code = app.config().bundle.windows.wix.as_ref()?.upgrade_code?;
-    let upgrade_code: Vec<_> = format!("{{{upgrade_code}}}")
+    let upgrade_code: Vec<_> = env!("NOLORA_MSI_UPGRADE_CODE")
         .encode_utf16()
         .chain([0])
         .collect();

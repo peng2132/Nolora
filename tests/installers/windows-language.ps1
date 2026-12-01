@@ -26,6 +26,14 @@ function Invoke-TestExecutable([string]$Path, [string[]]$Arguments) {
     if ($process.ExitCode -ne 0) { throw "$Path returned $($process.ExitCode)" }
 }
 
+function Test-InstalledUpdater([string]$App, [string]$Installer) {
+    $env:NOLORA_SMOKE_APP = $App
+    $env:FROM_VERSION = $Version
+    $env:INSTALLER = $Installer
+    & node (Join-Path $workspace 'scripts/windows-updater-smoke.mjs') --check-install
+    if ($LASTEXITCODE -ne 0) { throw "$Installer installed updater probe failed" }
+}
+
 function Get-MsiProperty($Database, [string]$Name) {
     $binding = [System.Reflection.BindingFlags]
     $sql = "SELECT ``Value`` FROM ``Property`` WHERE ``Property`` = '$Name'"
@@ -112,6 +120,7 @@ public static class NoloraWindowsUi {
         throw 'Passive update did not preserve the install location and app version'
     }
     Write-Host "Candidate NSIS fresh install chose $expected for Windows UI langid $userUiLanguage. Passive update retained $previous."
+    Test-InstalledUpdater $app 'nsis'
 
     $msiInstaller = New-Object -ComObject WindowsInstaller.Installer
     foreach ($language in @{ 'en-US' = '1033'; 'zh-CN' = '2052' }.GetEnumerator()) {
@@ -123,6 +132,13 @@ public static class NoloraWindowsUi {
             throw "$($language.Key) MSI has unexpected language or upgrade code"
         }
         Write-Host "$($language.Key) MSI retained its ProductLanguage and upgrade code."
+        $msiFolder = Join-Path $fixture $language.Key
+        Invoke-TestExecutable msiexec.exe @('/i', ('"{0}"' -f $msi), '/qn', '/norestart', ('INSTALLDIR="{0}"' -f $msiFolder))
+        try {
+            Test-InstalledUpdater (Join-Path $msiFolder 'Nolora.exe') $language.Key
+        } finally {
+            Invoke-TestExecutable msiexec.exe @('/x', ('"{0}"' -f $msi), '/qn', '/norestart')
+        }
     }
 } finally {
     $uninstaller = Join-Path $installDirectory 'uninstall.exe'
