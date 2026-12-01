@@ -81,3 +81,35 @@ jobs:
         run: |
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           if (Test-Path $policy) { Remove-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -ErrorAction SilentlyContinue }
+
+  linux:
+    name: Linux x64 smoke (${{ matrix.installer }})
+    if: inputs.source == 'verified' || inputs.source == 'published'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [deb, AppImage]
+    env:
+      TEST_INSTALLER: ${{ matrix.installer }}
+      TEST_SOURCE: ${{ inputs.source }}
+      TEST_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install WebKitGTK and a disposable X11 desktop
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 xvfb xdotool openbox
+      - name: Download candidate packages
+        if: inputs.source == 'verified'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Nolora-linux-x64
+          path: ${{ runner.temp }}/candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run }}
+      - name: Smoke-test the old and new desktop package in the same library
+        run: dbus-run-session -- xvfb-run -a -s '-screen 0 1440x900x24' bash scripts/linux-save-smoke.sh
