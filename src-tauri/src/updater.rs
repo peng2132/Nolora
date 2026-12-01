@@ -11,7 +11,7 @@ pub(crate) struct UpdateInfo {
 }
 
 #[tauri::command]
-pub(crate) fn update_info(app: AppHandle) -> Option<UpdateInfo> {
+pub(crate) async fn update_info(app: AppHandle) -> Option<UpdateInfo> {
     let updater = app.config().plugins.0.get("updater")?;
     if updater.get("pubkey")?.as_str()?.trim().is_empty() {
         return None;
@@ -30,7 +30,11 @@ pub(crate) fn update_info(app: AppHandle) -> Option<UpdateInfo> {
 
     #[cfg(windows)]
     let (target, manual_install) = if bundle == BundleType::Msi {
-        match msi_update_target() {
+        match tauri::async_runtime::spawn_blocking(msi_update_target)
+            .await
+            .ok()
+            .flatten()
+        {
             Some(target) => (Some(target), false),
             None => (Some("windows-x86_64-msi-en-US"), true),
         }
@@ -54,8 +58,7 @@ fn msi_update_target() -> Option<&'static str> {
     use windows_sys::Win32::{
         Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS},
         System::ApplicationInstallationAndServicing::{
-            MsiEnumRelatedProductsW, INSTALLPROPERTY_INSTALLEDLANGUAGE,
-            INSTALLPROPERTY_INSTALLLOCATION,
+            MsiEnumRelatedProductsW, INSTALLPROPERTY_INSTALLLOCATION,
         },
     };
 
@@ -88,14 +91,61 @@ fn msi_update_target() -> Option<&'static str> {
         if target.is_some() {
             return None;
         }
-        let language = msi_property(&product, INSTALLPROPERTY_INSTALLEDLANGUAGE)?;
-        target = Some(match language.to_str()? {
-            "1033" => "windows-x86_64-msi-en-US",
-            "2052" => "windows-x86_64-msi-zh-CN",
+        target = Some(match msi_product_language(&product)? {
+            1033 => "windows-x86_64-msi-en-US",
+            2052 => "windows-x86_64-msi-zh-CN",
             _ => return None,
         });
     }
     target
+}
+
+#[cfg(windows)]
+fn msi_product_language(product: &[u16; 39]) -> Option<u16> {
+    use windows_sys::{
+        core::w,
+        Win32::{
+            Foundation::{ERROR_SUCCESS, RPC_E_CHANGED_MODE},
+            System::{
+                ApplicationInstallationAndServicing::{
+                    MsiCloseHandle, MsiGetProductPropertyW, MsiOpenProductW,
+                },
+                Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED},
+            },
+        },
+    };
+
+    // Windows Installer can register language 0 for a localized package. Read the
+    // ProductLanguage authored in the installed product's database.
+    let initialized = unsafe { CoInitializeEx(std::ptr::null(), COINIT_MULTITHREADED as u32) };
+    if initialized < 0 && initialized != RPC_E_CHANGED_MODE {
+        return None;
+    }
+    let mut handle = 0;
+    let mut value = [0u16; 6]; // A decimal Windows LANGID and its terminator.
+    let mut len = value.len() as u32;
+    let status = unsafe {
+        let opened = MsiOpenProductW(product.as_ptr(), &mut handle);
+        let status = if opened == ERROR_SUCCESS {
+            let read =
+                MsiGetProductPropertyW(handle, w!("ProductLanguage"), value.as_mut_ptr(), &mut len);
+            MsiCloseHandle(handle);
+            read
+        } else {
+            opened
+        };
+        if initialized >= 0 {
+            CoUninitialize();
+        }
+        status
+    };
+    if status != ERROR_SUCCESS {
+        return None;
+    }
+    String::from_utf16(value.get(..len as usize)?)
+        .ok()?
+        .parse()
+        .ok()
 }
 
 #[cfg(windows)]

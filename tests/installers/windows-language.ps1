@@ -134,6 +134,9 @@ public static class NoloraWindowsUi {
 
     Write-Host "Candidate NSIS fresh install chose $expected for Windows UI langid $userUiLanguage. Passive update retained $previous."
     Test-InstalledUpdater $app 'nsis'
+    $uninstaller = Join-Path $installDirectory 'uninstall.exe'
+    Invoke-TestExecutable $uninstaller @('/S', "_?=$installDirectory")
+    if (Test-Path $languageKey) { Remove-Item -LiteralPath $languageKey -Recurse -Force }
 
     $msiInstaller = New-Object -ComObject WindowsInstaller.Installer
     foreach ($language in @{ 'en-US' = '1033'; 'zh-CN' = '2052' }.GetEnumerator()) {
@@ -141,6 +144,7 @@ public static class NoloraWindowsUi {
         $database = $msiInstaller.GetType().InvokeMember('OpenDatabase', 'InvokeMethod', $null, $msiInstaller, @($msi, 0))
         $actualLanguage = Get-MsiProperty $database 'ProductLanguage'
         $actualUpgradeCode = Get-MsiProperty $database 'UpgradeCode'
+        $productCode = Get-MsiProperty $database 'ProductCode'
         if (($actualLanguage -ne $language.Value) -or ([guid]$actualUpgradeCode -ne [guid]$settings.bundle.windows.wix.upgradeCode)) {
             throw "$($language.Key) MSI has unexpected language or upgrade code"
         }
@@ -148,7 +152,12 @@ public static class NoloraWindowsUi {
         $msiFolder = Join-Path $fixture $language.Key
         Invoke-TestExecutable msiexec.exe @('/i', ('"{0}"' -f $msi), '/qn', '/norestart', ('INSTALLDIR="{0}"' -f $msiFolder))
         try {
-            Test-InstalledUpdater (Join-Path $msiFolder 'Nolora.exe') $language.Key
+            $location = $msiInstaller.GetType().InvokeMember('ProductInfo', 'GetProperty', $null, $msiInstaller, @($productCode, 'InstallLocation'))
+            $installed = Join-Path $location 'Nolora.exe'
+            if ((Get-Item -LiteralPath $installed).VersionInfo.ProductVersion -ne $Version) {
+                throw "$($language.Key) MSI registered an unexpected binary"
+            }
+            Test-InstalledUpdater $installed $language.Key
         } finally {
             Invoke-TestExecutable msiexec.exe @('/x', ('"{0}"' -f $msi), '/qn', '/norestart')
         }
@@ -158,7 +167,7 @@ public static class NoloraWindowsUi {
         Remove-ItemProperty -LiteralPath $webViewPolicy -Name 'Nolora.exe' -ErrorAction SilentlyContinue
     }
     $uninstaller = Join-Path $installDirectory 'uninstall.exe'
-    if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
+    if ((Test-Path -LiteralPath $uninstaller -PathType Leaf) -and (Test-Path $uninstallKey)) {
         Invoke-TestExecutable $uninstaller @('/S', "_?=$installDirectory")
     }
     if (Test-Path $languageKey) { Remove-Item -LiteralPath $languageKey -Recurse -Force }
