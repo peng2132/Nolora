@@ -1246,14 +1246,18 @@ mod persistence_invariants {
     #[test]
     fn move_rolls_back_bytes_changed_after_the_source_revision_check() {
         let (run, root, _) = fixture();
-        fs::write(run.path().join("before.md"), b"old").unwrap();
-        let error = move_note(&root, run.path(), "before.md", "after.md", &files::hash(b"old"),
-            "error.reopenToMove", |from, from_path, name, to, to_path, target| {
-                fs::write(run.path().join("before.md"), b"external")?;
+        // Use the same canonical vault path as the desktop command, including on Windows.
+        let path = fs::canonicalize(run.path()).unwrap();
+        fs::write(path.join("before.md"), b"old").unwrap();
+        let error = move_note(
+            &root, &path, "before.md", "after.md", &files::hash(b"old"), "error.reopenToMove",
+            |from, from_path, name, to, to_path, target| {
+                fs::write(path.join("before.md"), b"external")?;
                 files::relocate(from, from_path, name, to, to_path, target)
-            }).unwrap_err();
+            },
+        ).unwrap_err();
         assert_eq!(error.message_key, "error.reopenToMove");
-        assert_eq!(fs::read(run.path().join("before.md")).unwrap(), b"external");
-        assert!(!run.path().join("after.md").exists());
+        assert_eq!(fs::read(path.join("before.md")).unwrap(), b"external");
+        assert!(!path.join("after.md").exists());
     }
 }
