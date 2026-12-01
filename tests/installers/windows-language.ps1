@@ -86,7 +86,22 @@ public static class NoloraWindowsUi {
         throw "Silent setup did not install Nolora $Version"
     }
 
-    $windowProcess = Start-Process -FilePath $app -PassThru
+    # Use the same passive restart flags as the in-app updater.
+    Set-ItemProperty -Path $languageKey -Name $languageName -Value $previous
+    Invoke-TestExecutable $installer @('/P', '/UPDATE', '/R', '/NS', '/ARGS')
+    if ((Get-ItemPropertyValue -Path $languageKey -Name $languageName) -ne $previous) {
+        throw 'Passive update changed the existing installer language'
+    }
+    if ((Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $Version) {
+        throw 'Passive update did not preserve the install location and app version'
+    }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    do {
+        $windowProcess = Get-Process -Name Nolora -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $app } | Select-Object -First 1
+        if ($windowProcess) { break }
+        Start-Sleep -Milliseconds 150
+    } while ([DateTime]::UtcNow -lt $deadline)
+    if (!$windowProcess) { throw 'The passive update did not restart the installed Nolora app' }
     try {
         $deadline = [DateTime]::UtcNow.AddSeconds(30)
         do {
@@ -110,15 +125,6 @@ public static class NoloraWindowsUi {
         }
     }
 
-    # A valid recorded choice on the existing installation simulates an earlier manual selection.
-    Set-ItemProperty -Path $languageKey -Name $languageName -Value $previous
-    Invoke-TestExecutable $installer @('/P', '/UPDATE', '/NS')
-    if ((Get-ItemPropertyValue -Path $languageKey -Name $languageName) -ne $previous) {
-        throw 'Passive update changed the existing installer language'
-    }
-    if ((Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $Version) {
-        throw 'Passive update did not preserve the install location and app version'
-    }
     Write-Host "Candidate NSIS fresh install chose $expected for Windows UI langid $userUiLanguage. Passive update retained $previous."
     Test-InstalledUpdater $app 'nsis'
 
