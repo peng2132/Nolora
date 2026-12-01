@@ -181,6 +181,11 @@ jobs:
           node scripts/configure-updater.mjs "$RUNNER_TEMP/nolora-updater.json"
           npm run desktop -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" \
             --config "$RUNNER_TEMP/nolora-updater.json" -- --locked
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nolora-${{ matrix.platform }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
       - name: Verify Windows installer languages, update mode and window frame
         if: runner.os == 'Windows'
         shell: pwsh
@@ -194,11 +199,6 @@ jobs:
           name: windows-ui-screenshots
           path: ${{ runner.temp }}/nolora-windows-visuals/*.png
           if-no-files-found: warn
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: Nolora-${{ matrix.platform }}
-          path: ${{ matrix.files }}
-          if-no-files-found: error
 
   verify:
     name: Verify installers and updates

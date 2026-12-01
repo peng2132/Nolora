@@ -11,6 +11,7 @@ $product = $settings.productName
 $languageKey = "HKCU:\Software\$publisher\$product"
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$product"
 $languageName = 'Installer Language'
+$webViewPolicy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
 $fixture = Join-Path $env:RUNNER_TEMP ('nolora-installer-' + [guid]::NewGuid())
 $installDirectory = Join-Path $fixture 'install'
 $installer = Join-Path $BundleDirectory "nsis/Nolora_${Version}_x64-setup.exe"
@@ -52,10 +53,16 @@ if (!$env:RUNNER_TEMP) { throw 'This installer smoke requires an isolated Window
 if ((Test-Path $languageKey) -or (Test-Path $uninstallKey)) {
     throw 'Refusing to overwrite an existing installation or installer preferences.'
 }
+if (Get-ItemPropertyValue -LiteralPath $webViewPolicy -Name 'Nolora.exe' -ErrorAction SilentlyContinue) {
+    throw 'Refusing to overwrite an existing Nolora WebView2 policy.'
+}
 if (!(Test-Path -LiteralPath $installer -PathType Leaf)) { throw "Missing candidate $installer" }
 if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) { throw "Missing Tauri NSIS compiler $compiler" }
 $null = New-Item -ItemType Directory -Path $fixture
 try {
+    # The installed app can relaunch through Explorer outside the test process environment.
+    if (!(Test-Path $webViewPolicy)) { $null = New-Item $webViewPolicy -Force }
+    $null = New-ItemProperty -LiteralPath $webViewPolicy -Name 'Nolora.exe' -Value '--remote-debugging-port=39148' -PropertyType String
     $probe = Join-Path $fixture 'test-language.exe'
     & $compiler -WX "-DNOLORA_HOOK=$hook" "-DPROBE_EXE=$probe" (Join-Path $PSScriptRoot 'windows-language.nsi')
     if ($LASTEXITCODE -ne 0) { throw "NSIS language probe did not compile ($LASTEXITCODE)" }
@@ -147,6 +154,9 @@ public static class NoloraWindowsUi {
         }
     }
 } finally {
+    if (Test-Path $webViewPolicy) {
+        Remove-ItemProperty -LiteralPath $webViewPolicy -Name 'Nolora.exe' -ErrorAction SilentlyContinue
+    }
     $uninstaller = Join-Path $installDirectory 'uninstall.exe'
     if (Test-Path -LiteralPath $uninstaller -PathType Leaf) {
         Invoke-TestExecutable $uninstaller @('/S', "_?=$installDirectory")
