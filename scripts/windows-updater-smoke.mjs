@@ -23,7 +23,8 @@ const path = await realpath(folder);
 const note = 'Smoke.md';
 const marker = 'Synthetic text entered before applying an update.';
 const notePath = join(path, note);
-await writeFile(notePath, '# Windows update smoke\n\n');
+const board = { version: 1, kind: 'board', nodes: [{ id: 'Plan', x: 0, y: 0, label: 'Plan', shape: 'process' }], edges: [] };
+await writeFile(notePath, '# Windows update smoke\n\n' + (probe ? '```nolora-block\n' + JSON.stringify(board) + '\n```\n' : ''));
 await writeFile(join(appData, 'language.json'), JSON.stringify('en'));
 await writeFile(join(appData, 'libraries.json'), JSON.stringify({
   active: vaultId,
@@ -79,6 +80,7 @@ try {
   if (!legacyMsi) assert.equal(installed.target, expectedTarget);
   if (probe) {
     console.log('Installed Nolora ' + installed.version + ' selected its automatic updater target ' + expectedTarget + '.');
+    if (INSTALLER === 'nsis') await checkWhiteboard(previous.page);
     void previous.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('finish_close', {})).catch(() => {});
     await until('candidate to close', 15_000, () => old.exitCode !== null);
     assert.equal(await oldExit, 0);
@@ -90,6 +92,30 @@ try {
   if (manuallyStarted && manuallyStarted.exitCode === null) manuallyStarted.kill();
   await previous?.browser.close().catch(() => {});
   await updated?.browser.close().catch(() => {});
+}
+
+async function checkWhiteboard(page) {
+  const directory = join(RUNNER_TEMP, 'nolora-windows-visuals');
+  await mkdir(directory, { recursive: true });
+  const open = page.locator('.note-block-edit');
+  await open.waitFor();
+  await page.screenshot({ path: join(directory, 'editor.png') });
+  await open.click();
+  const arrow = page.getByRole('button', { name: 'Select', exact: true });
+  await page.getByRole('button', { name: 'Pan canvas', exact: true }).click();
+  await page.locator('.block-canvas[data-tool="hand"]').waitFor();
+  await arrow.click();
+  await page.keyboard.down('Space');
+  await page.locator('.block-canvas[data-tool="hand"]').waitFor();
+  await arrow.click();
+  await page.keyboard.down('Space');
+  await page.locator('.block-canvas[data-tool="select"] .react-flow__node[data-id="Plan"]').click();
+  await page.keyboard.up('Space');
+  await page.locator('.react-flow__node.selected[data-id="Plan"]').waitFor();
+  await page.screenshot({ path: join(directory, 'board.png') });
+  await page.emulateMedia({ forcedColors: 'active' });
+  await page.screenshot({ path: join(directory, 'board-high-contrast.png') });
+  console.log('Selected a board item with the arrow after panning in the packaged Windows WebView2.');
 }
 
 async function exerciseUpgrade(legacyMsi) {
