@@ -32,12 +32,15 @@ function loadNotebook() {
     notebook = mountNotebook({ root: notebookRoot, lang: i18n.lang, content: i18n.locale.notebook });
     notebookRoot.classList.add('is-ready');
     return mountNotebook;
+  }).catch(error => {
+    loading = null;
+    console.error(error);
   });
   return loading;
 }
 // It sits right under the hero, so start once the first frames are out or the visitor scrolls.
-new IntersectionObserver((entries, observer) => {
-  if (entries.some(entry => entry.isIntersecting)) { loadNotebook(); observer.disconnect(); }
+new IntersectionObserver(async (entries, observer) => {
+  if (entries.some(entry => entry.isIntersecting) && await loadNotebook()) observer.disconnect();
 }, { rootMargin: '300px 0px' }).observe(notebookRoot);
 (window.requestIdleCallback ?? (fn => setTimeout(fn, 1200)))(() => loadNotebook(), { timeout: 2500 });
 i18n.onChange((lang, locale) => {

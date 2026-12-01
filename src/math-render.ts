@@ -7,13 +7,6 @@ export interface MathRange {
   display: boolean;
 }
 
-function insideSkip(pos: number, skip: ReadonlyArray<{ from: number; to: number }>): boolean {
-  for (const span of skip) {
-    if (pos >= span.from && pos < span.to) return true;
-  }
-  return false;
-}
-
 function isEscaped(text: string, pos: number): boolean {
   let slashes = 0;
   for (let i = pos - 1; i >= 0 && text[i] === '\\'; i--) slashes++;
@@ -30,17 +23,23 @@ export function scanMathRanges(
   const results: MathRange[] = [];
   const start = Math.max(0, from);
   const end = Math.min(source.length, to);
+  const blocked = skip.filter(span => span.from < span.to).sort((a, b) => a.from - b.from);
+  let skipIndex = 0;
   let i = start;
 
   while (i < end) {
     i = source.indexOf('$', i);
     if (i === -1 || i >= end) break;
-    if (isEscaped(source, i) || insideSkip(i, skip)) {
+    while (skipIndex < blocked.length && blocked[skipIndex].to <= i) skipIndex++;
+    const next = blocked[skipIndex];
+    if (next && next.from <= i) { i = next.to; continue; }
+    const limit = Math.min(end, next?.from ?? end);
+    if (isEscaped(source, i)) {
       i++;
       continue;
     }
     if (source[i + 1] === '$') {
-      const closeIdx = findClosingDoubleDollar(source, i + 2, end, skip);
+      const closeIdx = findClosingDoubleDollar(source, i + 2, limit);
       if (closeIdx !== -1) {
         results.push({
           from: i,
@@ -61,7 +60,7 @@ export function scanMathRanges(
       continue;
     }
     const lineEnd = source.indexOf('\n', i + 1);
-    const inlineLimit = lineEnd === -1 ? end : Math.min(lineEnd, end);
+    const inlineLimit = lineEnd === -1 ? limit : Math.min(lineEnd, limit);
     let j = i + 1;
     let foundClose = -1;
     while (j < inlineLimit) {
@@ -69,7 +68,7 @@ export function scanMathRanges(
         if (source[j + 1] === '$') break;
         const prevChar = source[j - 1];
         const afterClose = source[j + 1];
-        if (prevChar !== ' ' && prevChar !== '\t' && !(afterClose && /\d/.test(afterClose)) && !insideSkip(j, skip)) {
+        if (prevChar !== ' ' && prevChar !== '\t' && !(afterClose && /\d/.test(afterClose))) {
           foundClose = j;
           break;
         }
@@ -93,11 +92,10 @@ function findClosingDoubleDollar(
   source: string,
   from: number,
   limit: number,
-  skip: ReadonlyArray<{ from: number; to: number }>,
 ): number {
   let i = from;
   while (i + 1 < limit) {
-    if (source[i] === '$' && source[i + 1] === '$' && !isEscaped(source, i) && !insideSkip(i, skip)) {
+    if (source[i] === '$' && source[i + 1] === '$' && !isEscaped(source, i)) {
       // The reading view treats `$$` as inline syntax, which never crosses a paragraph break. Without
       // this a stray `$$` in prose would swallow everything up to the next formula.
       const body = source.slice(from, i);

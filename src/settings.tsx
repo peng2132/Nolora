@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   Check, CloudUpload, Eye, EyeOff, HardDrive,
   Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, RefreshCw, Sun,
@@ -101,13 +101,15 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   const [pendingPreset, setPendingPreset] = useState<string | null>(null);
   const [endpointHint, setEndpointHint] = useState<MessageKey>();
   const [confirmReset, setConfirmReset] = useState(false);
-  const [orphans, setOrphans] = useState<string[] | null>(null);
+  const [orphanScan, setOrphanScan] = useState<{ session: string; paths: string[] } | null>(null);
   const [backup, setBackup] = useState<BackupResult | null>(null);
   const testRun = useRef(0);
   const statsRun = useRef(0);
+  const cleanupRun = useRef(0);
 
   const isExample = !native || !session || session === exampleSession;
   const bed = settings.imageBed;
+  const orphans = orphanScan?.session === session ? orphanScan?.paths : null;
 
   // Closing the dialog hides revealed secrets again, drops pending confirmations and
   // writes the image-bed settings out.
@@ -118,7 +120,6 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     setShowHeaders(false);
     setPendingPreset(null);
     setConfirmReset(false);
-    setOrphans(null);
     flushImageBedConfig();
   }, [open]);
 
@@ -245,9 +246,14 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     if (!open || section !== 'storage') return;
     setStorageNote('');
     setBackup(null);
-    setOrphans(null);
     void refreshStats();
   }, [open, section, refreshStats]);
+
+  useLayoutEffect(() => {
+    setOrphanScan(null);
+    setCleaning(false);
+    return () => { cleanupRun.current++; };
+  }, [open, section, session]);
 
   async function runBackup() {
     if (!session || isExample) {
@@ -257,7 +263,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     setBackingUp(true);
     setStorageNote('');
     setBackup(null);
-    setOrphans(null);
+    setOrphanScan(null);
     try {
       const warning = await saveOpenNote();
       const result = await desktop.backupVault(session);
@@ -281,46 +287,55 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   /** Step one: list what would be removed. Nothing is touched until the list is confirmed. */
   async function reviewCleanup() {
     if (!session || isExample || !stats?.orphanImages) return;
+    const run = ++cleanupRun.current;
     setCleaning(true);
     setStorageNote('');
     setBackup(null);
     try {
       await flush?.();
+      if (run !== cleanupRun.current) return;
       const found = await desktop.orphanImages(session);
-      setOrphans(found.length ? found : null);
-      if (!found.length) {
+      if (run !== cleanupRun.current) return;
+      if (found.length) setOrphanScan({ session, paths: found });
+      else {
         setStorageNote(t('settings.noUnreferencedImagesFound'));
         await refreshStats();
       }
     } catch (error) {
-      setStorageNote(problem(error).message);
+      if (run === cleanupRun.current) setStorageNote(problem(error).message);
     } finally {
-      setCleaning(false);
+      if (run === cleanupRun.current) setCleaning(false);
     }
   }
 
   async function runCleanup() {
-    if (!session || isExample || !orphans?.length) return;
+    if (!orphanScan || orphanScan.session !== session || isExample) return;
+    const run = ++cleanupRun.current;
+    const { paths } = orphanScan;
     setCleaning(true);
     setStorageNote('');
     try {
       await flush?.();
-      const count = await desktop.cleanOrphanImages(session, orphans);
-      const kept = orphans.length - count;
+      if (run !== cleanupRun.current) return;
+      const count = await desktop.cleanOrphanImages(orphanScan.session, paths);
+      if (run !== cleanupRun.current) return;
+      const kept = paths.length - count;
       const msg = [
         count ? t('backup.imagesTrashed', { count }) : t('backup.noImagesTrashed'),
         kept ? t('backup.imagesKept', { count: kept }) : '',
       ].filter(Boolean).join(' ');
-      setOrphans(null);
+      setOrphanScan(null);
       setStorageNote(msg);
       notify?.(msg);
       await refreshStats();
     } catch (error) {
-      const msg = problem(error).message;
-      setStorageNote(msg);
-      notify?.(msg);
+      if (run === cleanupRun.current) {
+        const msg = problem(error).message;
+        setStorageNote(msg);
+        notify?.(msg);
+      }
     } finally {
-      setCleaning(false);
+      if (run === cleanupRun.current) setCleaning(false);
     }
   }
 
@@ -649,7 +664,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 </div>
               </div>
               {orphans && <InlineConfirm text={t('backup.confirmTrashImages', { count: orphans.length })} action={t('note.trash')} busy={cleaning}
-                onCancel={() => setOrphans(null)} onConfirm={() => void runCleanup()}>
+                onCancel={() => setOrphanScan(null)} onConfirm={() => void runCleanup()}>
                 <p className="settings-note-tip">{t('settings.theseImagesUnusedByNotesAndRecoverable')}</p>
                 <ul className="settings-confirm-list">
                   {orphans.map(path => <li key={path}><code title={path}>{path}</code></li>)}
@@ -664,7 +679,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                   {backup.skipped > backup.skippedPaths.length && <li>{t('backup.moreSkippedItems', { count: backup.skipped - backup.skippedPaths.length })}</li>}
                 </ul>
               </details>}
-              {vault && session && !isExample && <BackupSettings vault={vault} session={session} disabled={!native}
+              {vault && session && !isExample && <BackupSettings key={session} vault={vault} session={session} disabled={!native}
                 flush={flush ?? (() => Promise.resolve())} notify={notify} onOpenRestored={onOpenRestored} />}
             </>}
             {section === 'shortcuts' && shortcutGroups().map(group => <section key={group.name} className="settings-shortcut-group">

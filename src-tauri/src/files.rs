@@ -184,21 +184,25 @@ pub fn hash(bytes: &[u8]) -> String {
 }
 
 pub fn revision(dir: &Dir, name: &str) -> Result<Option<String>> {
-    let mut file = match open_file(dir, name) {
+    let file = match open_file(dir, name) {
         Ok(file) => file,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
+    Ok(Some(hash_reader(file)?))
+}
+
+pub fn hash_reader(mut reader: impl Read) -> io::Result<String> {
     let mut hasher = blake3::Hasher::new();
     let mut bytes = [0; 32 * 1024];
     loop {
-        let size = file.read(&mut bytes)?;
+        let size = reader.read(&mut bytes)?;
         if size == 0 {
             break;
         }
         hasher.update(&bytes[..size]);
     }
-    Ok(Some(hasher.finalize().to_hex().to_string()))
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 pub fn sync_file(file: &File) -> io::Result<()> {
@@ -289,8 +293,38 @@ pub fn directory_identity(dir: &Dir, _: &Path) -> io::Result<String> {
 }
 
 #[cfg(windows)]
-pub fn directory_identity(_: &Dir, path: &Path) -> io::Result<String> {
-    Ok(path.to_string_lossy().to_lowercase())
+pub fn directory_identity(dir: &Dir, _: &Path) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    windows_identity(dir.as_raw_handle())
+}
+
+#[cfg(unix)]
+pub fn file_identity(file: &File) -> io::Result<String> {
+    use cap_std::fs::MetadataExt;
+    let meta = file.metadata()?;
+    Ok(format!("{}:{}", meta.dev(), meta.ino()))
+}
+
+#[cfg(windows)]
+pub fn file_identity(file: &File) -> io::Result<String> {
+    use std::os::windows::io::AsRawHandle;
+    windows_identity(file.as_raw_handle())
+}
+
+#[cfg(windows)]
+fn windows_identity(handle: std::os::windows::io::RawHandle) -> io::Result<String> {
+    use std::mem::{size_of, MaybeUninit};
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandleEx, FileIdInfo, FILE_ID_INFO};
+
+    let mut info = MaybeUninit::<FILE_ID_INFO>::uninit();
+    let status = unsafe { GetFileInformationByHandleEx(
+        handle, FileIdInfo, info.as_mut_ptr().cast(), size_of::<FILE_ID_INFO>() as u32,
+    ) };
+    if status == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let info = unsafe { info.assume_init() };
+    Ok(format!("windows:{}:{}", info.VolumeSerialNumber, Uuid::from_bytes(info.FileId.Identifier)))
 }
 
 pub fn hidden_name(id: Uuid, kind: &str) -> String {
@@ -361,18 +395,29 @@ fn rename_plain(
         }
     };
     if !swap {
-        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-        let found = unsafe {
-            libc::fstatat(to, new.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW)
+        // A plain rename would overwrite a destination created after an existence check.
+        // A hard link reserves the destination atomically. Filesystems without hard links
+        // (and directory moves on this fallback) fail before changing an existing file.
+        if unsafe { libc::linkat(from, old.as_ptr(), to, new.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let identity = |fd, name: &CStr| -> io::Result<_> {
+            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+            if unsafe { libc::fstatat(fd, name.as_ptr(), stat.as_mut_ptr(), libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let stat = unsafe { stat.assume_init() };
+            Ok((stat.st_dev, stat.st_ino))
         };
-        if found == 0 {
-            return Err(ErrorKind::AlreadyExists.into());
+        if identity(from, old)? != identity(to, new)? {
+            return Err(io::Error::other("source changed during exclusive move"));
         }
-        let error = io::Error::last_os_error();
-        if error.kind() != ErrorKind::NotFound {
-            return Err(error);
+        // If detaching the source fails, keep both names rather than unlink a possibly
+        // changed destination. No bytes need to be recovered from an interrupted move.
+        if unsafe { libc::unlinkat(from, old.as_ptr(), 0) } != 0 {
+            return Err(io::Error::last_os_error());
         }
-        return rename(from, old, to, new);
+        return Ok(());
     }
     let aside = std::ffi::CString::new([old.to_bytes(), b".swap"].concat())?;
     rename(to, new, to, &aside)?;
@@ -497,7 +542,7 @@ pub fn relocate(
     }
 }
 
-pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
+pub fn prepare_json(path: &Path, value: &impl Serialize) -> Result<(tempfile::NamedTempFile, Dir)> {
     let parent = path
         .parent()
         .ok_or_else(|| Error::new("path", "error.invalidAppDataPath"))?;
@@ -509,8 +554,13 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
         writer.flush().map_err(io::Error::other)?;
     }
     temp.as_file().sync_all()?;
+    Ok((temp, root_handle(parent)?))
+}
+
+pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
+    let (temp, parent) = prepare_json(path, value)?;
     temp.persist(path).map_err(|error| error.error)?;
-    sync_dir(&root_handle(parent)?)?;
+    sync_dir(&parent)?;
     Ok(())
 }
 
@@ -525,24 +575,24 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
 }
 
 /// Moves an unreadable record aside so the app can start over without destroying it.
-pub fn quarantine(path: &Path) {
-    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-        return;
-    };
-    let Some(parent) = path.parent().and_then(|path| fs::canonicalize(path).ok()) else {
-        return;
-    };
-    let Ok(dir) = root_handle(&parent) else {
-        return;
-    };
-
-    let aside = format!("{name}.corrupt");
-    if relocate(&dir, &parent, name, &dir, &parent, &aside)
-        .is_err_and(|error| error.kind() == ErrorKind::AlreadyExists)
-    {
-        let aside = format!("{name}.{}.corrupt", Uuid::new_v4());
-        let _ = relocate(&dir, &parent, name, &dir, &parent, &aside);
+pub fn quarantine(path: &Path) -> Result<()> {
+    let parent = fs::canonicalize(path.parent().ok_or_else(|| {
+        Error::new("path", "error.invalidAppDataPath")
+    })?)?;
+    let name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| {
+        Error::new("path", "error.invalidAppDataPath")
+    })?;
+    let dir = root_handle(&parent)?;
+    match relocate(&dir, &parent, name, &dir, &parent, &format!("{name}.corrupt")) {
+        Ok(()) => (),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+            let aside = format!("{name}.{}.corrupt", Uuid::new_v4());
+            relocate(&dir, &parent, name, &dir, &parent, &aside)?;
+        }
+        Err(error) => return Err(error.into()),
     }
+    sync_dir(&dir)?;
+    Ok(())
 }
 
 /// Reads a record the app can rebuild. A damaged one is set aside instead of blocking the app.
@@ -550,7 +600,7 @@ pub fn read_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Pat
     match read_json(path) {
         Ok(value) => Ok(value.unwrap_or_default()),
         Err(error) if error.code == "record" => {
-            quarantine(path);
+            quarantine(path)?;
             Ok(T::default())
         }
         Err(error) => Err(error),

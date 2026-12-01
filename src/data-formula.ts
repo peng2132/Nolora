@@ -37,6 +37,14 @@ function tokenize(source: string): Token[] {
       if (end >= source.length) throw new FormulaError(t('formula.missingClosingQuote'));
       i = end + 1;
       tokens.push({ type: 'str', text, at, end: i });
+    } else if (char === '@' && source[i + 1] === '"') {
+      const match = /^@"(?:[^"\\]|\\.)*"/.exec(source.slice(i));
+      if (!match) throw new FormulaError(t('formula.missingClosingQuote'));
+      let name: string;
+      try { name = JSON.parse(match[0].slice(1)); }
+      catch { throw new FormulaError(t('formula.unexpected', { text: match[0] })); }
+      i += match[0].length;
+      tokens.push({ type: 'ref', text: name, at, end: i });
     } else if (char === '[' || char === '{') {
       const end = source.indexOf(char === '[' ? ']' : '}', i + 1);
       if (end < 0) throw new FormulaError(t('formula.fieldReferenceMissing', { value: (char === '[' ? ']' : '}') }));
@@ -136,8 +144,9 @@ export function parseFormula(source: string): Node {
   return tree;
 }
 
-/** How a formula should refer to a field: [名称], or {名称} when the name itself contains a bracket. */
-export const fieldReference = (name: string) => name.includes(']') ? '{' + name + '}' : '[' + name + ']';
+/** Use a quoted name when both closing delimiters are present or whitespace is significant. */
+export const fieldReference = (name: string) => name.trim() !== name || (name.includes(']') && name.includes('}'))
+  ? '@' + JSON.stringify(name) : name.includes(']') ? '{' + name + '}' : '[' + name + ']';
 
 /** Rewrites references after a field is renamed. A formula that does not tokenize is left alone. */
 export function renameReferences(source: string, from: string, to: string): string {
@@ -165,8 +174,19 @@ export function references(node: Node, into = new Set<string>()): Set<string> {
 
 const isoDate = /^\d{4}-\d{2}-\d{2}$/;
 const day = 86_400_000;
-const toTime = (value: string) => Date.UTC(+value.slice(0, 4), +value.slice(5, 7) - 1, +value.slice(8, 10));
-const fromTime = (time: number) => new Date(time).toISOString().slice(0, 10);
+const toTime = (value: string) => Date.parse(value + 'T00:00:00Z');
+export function validDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !isoDate.test(value)) return false;
+  const time = toTime(value);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+function fromTime(time: number) {
+  const date = new Date(time);
+  if (!Number.isFinite(date.getTime()) || date.getUTCFullYear() < 0 || date.getUTCFullYear() > 9999) {
+    throw new FormulaError(t('formula.expectsDate', { name: 'DATEADD' }));
+  }
+  return date.toISOString().slice(0, 10);
+}
 export function today() {
   const now = new Date();
   return now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-' + String(now.getDate()).padStart(2, '0');
@@ -192,7 +212,7 @@ function truthy(value: FormulaValue): boolean {
   return !!value;
 }
 function date(value: FormulaValue, name: string): string {
-  if (typeof value === 'string' && isoDate.test(value)) return value;
+  if (validDate(value)) return value;
   throw new FormulaError(t('formula.expectsDate', { name }));
 }
 const roundTo = (value: number, digits: number, mode: 'round' | 'up' | 'down' = 'round') => {
@@ -265,11 +285,14 @@ export function evaluate(node: Node, read: (name: string) => FormulaValue): Form
       switch (node.op) {
         case '&': return text(left) + text(right);
         case '+':
-          if (typeof left === 'string' && isoDate.test(left) && typeof right !== 'string') return fromTime(toTime(left) + Math.round(number(right)) * day);
+          if (typeof left === 'string' && isoDate.test(left) && typeof right !== 'string') return fromTime(toTime(date(left, '+')) + Math.round(number(right)) * day);
           return number(left) + number(right);
         case '-':
-          if (typeof left === 'string' && isoDate.test(left) && typeof right === 'string' && isoDate.test(right)) return (toTime(left) - toTime(right)) / day;
-          if (typeof left === 'string' && isoDate.test(left)) return fromTime(toTime(left) - Math.round(number(right)) * day);
+          if (typeof left === 'string' && isoDate.test(left)) {
+            const time = toTime(date(left, '-'));
+            if (typeof right === 'string' && isoDate.test(right)) return (time - toTime(date(right, '-'))) / day;
+            return fromTime(time - Math.round(number(right)) * day);
+          }
           return number(left) - number(right);
         case '*': return number(left) * number(right);
         case '/': { const divisor = number(right); if (!divisor) throw new FormulaError(t('formula.cannotDivideByZero')); return number(left) / divisor; }

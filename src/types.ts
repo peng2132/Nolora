@@ -68,6 +68,7 @@ export interface NoteDocument extends Snapshot {
   writable: boolean;
   recovered: boolean;
   problem: Problem | null;
+  moveNotice?: Problem;
 }
 
 export interface Workspace {
@@ -110,10 +111,15 @@ export interface Relations {
   edges: [number, number][];
 }
 
+export interface DirectoryCursor {
+  offset: number;
+  membership: string;
+}
+
 export interface DirectoryPage {
   notes: Note[];
   folders: string[];
-  next: number | null;
+  next: DirectoryCursor | null;
 }
 
 export interface Commit {
@@ -146,6 +152,7 @@ export interface Match {
   title?: string;
   /** The matching line (trimmed around the hit) for body matches. */
   text?: string | null;
+  frontMatter?: boolean;
 }
 
 export interface Batch {

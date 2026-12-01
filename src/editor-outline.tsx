@@ -11,7 +11,7 @@ const watcher = new Compartment();
 
 function read(view: EditorView) {
   const { doc } = view.state;
-  const skip = /^---[ \t]*$/.test(doc.line(1).text) ? frontmatterEnd(doc.sliceString(0, 8192)) : 0;
+  const skip = /^---[ \t]*$/.test(doc.line(1).text) ? frontmatterEnd(doc) : 0;
   return scanOutline(doc.iterLines(), skip);
 }
 

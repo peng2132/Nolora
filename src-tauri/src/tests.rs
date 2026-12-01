@@ -74,8 +74,8 @@ fn folder_changes_preserve_nested_content_and_path_boundaries() {
     let mut docs = documents_at(root_path.join(".drafts"));
     let saved = docs.read(&root, note, true, None).unwrap();
     docs.checkpoint(&root, snapshot(note, saved.draft_id, 1, "编辑", saved.base_revision, saved.format)).unwrap();
-    assert_eq!(docs.require_no_draft_in_folder("记录").unwrap_err().code, "draft");
-    assert!(docs.require_no_draft_in_folder("记录归档").is_ok());
+    assert_eq!(docs.require_no_draft_in_folder(&root, "记录").unwrap_err().code, "draft");
+    assert!(docs.require_no_draft_in_folder(&root, "记录归档").is_ok());
 
     docs.discard(saved.draft_id, 1).unwrap();
     assert_eq!(documents::rename_folder(&root, root_path, "记录", "记录归档").unwrap_err().code, "exists");
@@ -244,8 +244,8 @@ fn changed_disk_bytes_are_kept_next_to_the_recovery_draft() {
         fs::read_to_string(root_path.join(path)).unwrap(),
         "外部编辑"
     );
-    assert_eq!(docs.require_no_draft(path).unwrap_err().code, "draft");
-    assert!(docs.require_no_draft("另一篇笔记.md").is_ok());
+    assert_eq!(docs.require_no_draft(&root, path).unwrap_err().code, "draft");
+    assert!(docs.require_no_draft(&root, "另一篇笔记.md").is_ok());
     drop(docs);
     let recovered = documents_at(run.path().join("drafts"))
         .read(&root, path, true, Some(working.draft_id))
@@ -830,10 +830,10 @@ fn history_is_trimmed_and_follows_renamed_notes() {
     assert_eq!(kept.iter().filter(|version| version.kind == Kind::Original).count(), 1);
     assert!(kept.windows(2).all(|pair| pair[0].time >= pair[1].time));
 
-    history.relocate("记/甲.md", "记/乙.md");
+    history.relocate("记/甲.md", "记/乙.md").unwrap();
     assert!(history.list("记/甲.md").unwrap().is_empty());
     assert_eq!(history.list("记/乙.md").unwrap().len(), kept.len());
-    history.relocate_folder("记", "归档/记");
+    history.relocate_folder("记", "归档/记").unwrap();
     assert_eq!(history.list("归档/记/乙.md").unwrap().len(), kept.len());
     assert!(history.list("记/乙.md").unwrap().is_empty());
 }
@@ -867,6 +867,8 @@ fn damaged_settings_and_preferences_fall_back_and_are_set_aside() {
     assert_eq!((loaded.locations[0].id, &loaded.locations[0].identity), (id, &identity));
     assert_eq!(loaded.locations[0].path, root_path);
     assert_eq!(loaded.active, None);
+    let reopened = crate::library::Settings::load(&data).unwrap();
+    assert!(reopened.locations == loaded.locations);
 }
 
 #[test]
@@ -990,4 +992,106 @@ fn inline_tags_come_from_prose_only() {
     );
     assert_eq!(parsed.title, "标题 #标题里");
     assert!(markdown::parse_structure("# 只是标题\n\n正文 # 不是标签").tags.is_empty());
+}
+
+#[test]
+fn replacement_directory_does_not_inherit_the_registered_identity() {
+    let run = tempfile::tempdir().unwrap();
+    let path = fs::canonicalize(run.path()).unwrap().join("vault");
+    fs::create_dir(&path).unwrap();
+    let identity = files::directory_identity(&files::root_handle(&path).unwrap(), &path).unwrap();
+    let location = crate::library::Location { id: Uuid::new_v4(), identity, path: path.clone() };
+    let moved = run.path().join("old-vault");
+    fs::rename(&path, &moved).unwrap();
+    fs::create_dir(&path).unwrap();
+    let old_identity = files::directory_identity(&files::root_handle(&moved).unwrap(), &moved).unwrap();
+    let new_identity = files::directory_identity(&files::root_handle(&path).unwrap(), &path).unwrap();
+    assert!(location.matches(&moved, &old_identity));
+    assert!(!location.matches(&path, &new_identity));
+}
+
+#[test]
+fn repeated_quarantine_preserves_both_bad_records() {
+    let run = tempfile::tempdir().unwrap();
+    let path = run.path().join("preferences.json");
+    for bytes in [b"{ bad one", b"{ bad two"] {
+        fs::write(&path, bytes).unwrap();
+        files::read_json_or_default::<crate::library::Preferences>(&path).unwrap();
+        assert!(!path.exists());
+    }
+    let mut saved: Vec<_> = fs::read_dir(run.path()).unwrap().map(|entry| {
+        let entry = entry.unwrap();
+        assert_eq!(entry.path().extension().unwrap(), "corrupt");
+        fs::read(entry.path()).unwrap()
+    }).collect();
+    saved.sort();
+    assert_eq!(saved, [b"{ bad one", b"{ bad two"]);
+}
+
+#[test]
+fn readonly_vault_leaves_invalid_preferences_in_place() {
+    let run = tempfile::tempdir().unwrap();
+    let owner = pbt::vault_at(run.path());
+    let data = run.path().join("data");
+    let metadata = data.join("libraries").join(owner.id.to_string());
+    fs::create_dir_all(&metadata).unwrap();
+    fs::write(metadata.join("preferences.json"), b"{ incomplete").unwrap();
+    let (reader, _) = crate::library::Vault::new(
+        owner.root_path.clone(), files::root_handle(&owner.root_path).unwrap(), owner.identity.clone(),
+        owner.id, &data, &run.path().join("cache"),
+    ).unwrap();
+    assert!(!reader.writable() && reader.info().preferences.last_path.is_none());
+    assert_eq!(fs::read(metadata.join("preferences.json")).unwrap(), b"{ incomplete");
+    assert!(!metadata.join("preferences.json.corrupt").exists());
+}
+
+#[test]
+fn relocation_replays_metadata_after_preferences_write_failure() {
+    let run = tempfile::tempdir().unwrap();
+    let vault = pbt::vault_at(run.path());
+    let (from, to) = ("old.md", "new.md");
+    fs::write(vault.root_path.join(from), b"note").unwrap();
+    let mut opened = documents::read_disk(&vault.root, from, true).unwrap();
+    vault.remember(&opened).unwrap();
+    vault.history.record(from, Kind::Save, b"prior").unwrap();
+    vault.prepare_relocation(from, to, Some(opened.draft_id), None).unwrap();
+    documents::rename(&vault.root, &vault.root_path, from, to, &opened.base_revision.take().unwrap()).unwrap();
+    let prefs = run.path().join("data/libraries").join(vault.id.to_string()).join("preferences.json");
+    fs::rename(&prefs, prefs.with_extension("saved")).unwrap();
+    fs::create_dir(&prefs).unwrap();
+    assert!(vault.finish_relocation().is_err());
+    assert_eq!(vault.info().preferences.last_path.as_deref(), Some(from));
+    assert_eq!(fs::read(vault.root_path.join(to)).unwrap(), b"note");
+    fs::remove_dir(&prefs).unwrap();
+    fs::rename(prefs.with_extension("saved"), &prefs).unwrap();
+    vault.retire();
+    let (reopened, _) = crate::library::Vault::new(
+        vault.root_path.clone(), files::root_handle(&vault.root_path).unwrap(), vault.identity.clone(),
+        vault.id, &run.path().join("data"), &run.path().join("cache"),
+    ).unwrap();
+    reopened.finish_relocation().unwrap();
+    reopened.finish_relocation().unwrap();
+    assert_eq!(reopened.info().preferences.last_path.as_deref(), Some(to));
+    assert!(reopened.history.list(from).unwrap().is_empty());
+    let versions = reopened.history.list(to).unwrap();
+    assert_eq!(versions.len(), 1);
+    assert_eq!(reopened.history.read(to, &versions[0].id).unwrap(), b"prior");
+}
+
+#[test]
+fn relocating_history_preserves_both_versions_when_ids_collide() {
+    let run = tempfile::tempdir().unwrap();
+    let history = History::new(run.path().to_owned());
+    let id = "1780000000000-save";
+    for (path, bytes) in [("old.md", b"old version"), ("new.md", b"new version")] {
+        let folder = run.path().join(&files::hash(path.as_bytes())[..32]);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("path"), path).unwrap();
+        fs::write(folder.join(id), bytes).unwrap();
+    }
+    history.relocate("old.md", "new.md").unwrap();
+    assert_eq!(history.read("new.md", id).unwrap(), b"new version");
+    let versions = history.list("new.md").unwrap();
+    assert_eq!(versions.len(), 2);
+    assert_eq!(history.read("new.md", &versions[0].id).unwrap(), b"old version");
 }

@@ -87,6 +87,7 @@ export function initSearchDemo({ root, input, list, i18n, onType }) {
   }, { threshold: 0.6 }).observe(root);
 
   i18n.onChange((_, locale) => {
+    typing++;
     if (!touched && autoplayed) input.value = locale.ui.searchDemo;
     render();
   });

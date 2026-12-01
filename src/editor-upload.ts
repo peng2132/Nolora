@@ -166,16 +166,17 @@ export function resolveImageUploadPlaceholder(view: EditorView, token: string, t
 }
 
 /**
- * Settles an upload started with insertImageUploadPlaceholder. When the note is no longer the one
- * on screen the result cannot be placed, so its Markdown goes to the clipboard instead of being lost.
+ * Delivers the link to the editor only while it can still accept changes to the originating note.
+ * A link that cannot be inserted is copied to the clipboard.
  */
-export function finishUpload(view: EditorView, live: boolean, token: string, markdown: string | null, notify: (message: string) => void) {
-  if (live) {
-    resolveUpload(view, token, markdown);
-    return;
+export function finishUpload(view: EditorView, live: boolean, token: string | null, markdown: string | null,
+  notify: (message: string) => void, canInsert = true) {
+  const insert = live && canInsert && !view.state.readOnly && !view.composing && token !== null;
+  if (token !== null) {
+    if (live) resolveUpload(view, token, insert ? markdown : null);
+    else uploads.delete(token);
   }
-  uploads.delete(token);
-  if (!markdown) return;
+  if (insert || !markdown) return;
   void desktop.copyText(markdown).then(
     () => notify(t('attachment.fileWasSavedYouSwitchedNotesSo')),
     () => notify(t('attachment.fileWasSavedLibraryYouSwitchedNotes')),
@@ -183,9 +184,10 @@ export function finishUpload(view: EditorView, live: boolean, token: string, mar
 }
 
 export function finishImageUpload(
-  view: EditorView, live: boolean, token: string, target: string | null, alt: string, notify: (message: string) => void,
+  view: EditorView, live: boolean, token: string | null, target: string | null, alt: string, notify: (message: string) => void,
+  canInsert: boolean,
 ) {
-  finishUpload(view, live, token, target ? imageMarkdown(target, alt) : null, notify);
+  finishUpload(view, live, token, target ? imageMarkdown(target, alt) : null, notify, canInsert);
 }
 
 export interface UploadHandlers {
@@ -195,6 +197,7 @@ export interface UploadHandlers {
   /** Whether pasted images go to a remote image bed, and whether to ask first. */
   remote(): { remote: boolean; confirm: boolean };
   live(): boolean;
+  canInsert(view: EditorView): boolean;
   notify(message: string): void;
 }
 
@@ -229,6 +232,7 @@ export async function uploadFiles(view: EditorView, files: File[], at: number | 
     const target = await (item.image ? handlers.saveImage(item.file, local) : handlers.saveFile(item.file));
     if (cancelled) continue;
     finishUpload(view, handlers.live(), item.token,
-      target ? item.image ? imageMarkdown(target, item.alt) : fileMarkdown(target, item.alt) : null, handlers.notify);
+      target ? item.image ? imageMarkdown(target, item.alt) : fileMarkdown(target, item.alt) : null,
+      handlers.notify, handlers.canInsert(view));
   }
 }

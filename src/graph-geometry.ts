@@ -1,6 +1,5 @@
-import { nodeSize, ports, type GraphBlock, type GraphEdge, type GraphKind, type GraphNode, type Point, type Port } from './note-blocks';
+import { nodeSize, ports, type GraphEdge, type GraphKind, type GraphNode, type Point, type Port } from './note-blocks';
 import { graphShape, isGraphShape, type GraphShape } from './graph-shapes';
-import { layoutDecorations, layoutGraph } from './mind-map';
 
 export const portVector: Record<Port, Point> = {
   top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 },
@@ -8,7 +7,7 @@ export const portVector: Record<Port, Point> = {
 
 export function rotate(point: Point, degrees: number): Point {
   if (!degrees) return point;
-  const angle = degrees * Math.PI / 180;
+  const angle = (degrees % 360) * Math.PI / 180;
   const sin = Math.sin(angle), cos = Math.cos(angle);
   return { x: point.x * cos - point.y * sin, y: point.x * sin + point.y * cos };
 }
@@ -300,55 +299,6 @@ export type Rect = { x: number; y: number; width: number; height: number };
 export function nodeRect(node: GraphNode): Rect {
   const center = nodeCenter(node), size = rotatedSize(node);
   return { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
-}
-
-export function graphBounds(block: GraphBlock) {
-  const { nodes, edges } = layoutGraph(block);
-  const lookup = new Map(nodes.map(node => [node.id, node]));
-  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
-  function include({ x, y }: Point) {
-    left = Math.min(left, x);
-    top = Math.min(top, y);
-    right = Math.max(right, x);
-    bottom = Math.max(bottom, y);
-  }
-  for (const node of nodes) {
-    const rect = nodeRect(node);
-    include(rect);
-    include({ x: rect.x + rect.width, y: rect.y + rect.height });
-  }
-  for (const edge of edges) {
-    const from = resolveEnd(edge.source, edge.sourcePort ?? 'right', lookup);
-    const to = resolveEnd(edge.target, edge.targetPort ?? 'left', lookup);
-    if (!from || !to) continue;
-    const geometry = edgeGeometry(edge, from, to, block.kind);
-    include(from);
-    include(to);
-    include(geometry.center);
-    for (const point of geometry.polyline) include(point);
-    if (edge.bend) include(edge.bend);
-  }
-  const { boundaries, summaries, spines } = layoutDecorations(block, nodes);
-  for (const boundary of boundaries) {
-    include(boundary.rect);
-    include({ x: boundary.rect.x + boundary.rect.width, y: boundary.rect.y + boundary.rect.height });
-  }
-  for (const spine of spines) {
-    include({ x: spine.x1 - 16, y: spine.y1 - 8 });
-    include({ x: spine.x2, y: spine.y2 + 8 });
-    for (const rib of spine.ribs) {
-      include({ x: rib.x1, y: rib.y1 });
-      include({ x: rib.x2, y: rib.y2 });
-    }
-  }
-  for (const summary of summaries) {
-    include({ x: summary.x1, y: summary.y1 });
-    include({ x: summary.x2, y: summary.y2 });
-    include({ x: summary.tipX, y: summary.tipY });
-    include(summary.labelRect);
-    include({ x: summary.labelRect.x + summary.labelRect.width, y: summary.labelRect.y + summary.labelRect.height });
-  }
-  return Number.isFinite(left) ? { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) } : null;
 }
 
 export function shapeTextColor(fill: string | undefined) {

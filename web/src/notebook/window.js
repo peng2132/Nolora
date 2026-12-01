@@ -43,6 +43,8 @@ export function mountNotebook({ root, lang, content }) {
   let tagFilter = null;
   let source = false;
   const collapsed = new Set();
+  const lifetime = new AbortController();
+  const listeners = { signal: lifetime.signal };
 
   root.classList.remove('is-minimized', 'is-zoomed', 'is-side-hidden', 'is-side-open');
   root.innerHTML = `
@@ -176,7 +178,9 @@ export function mountNotebook({ root, lang, content }) {
   };
 
   const withTransition = change => {
-    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) document.startViewTransition(change);
+    if (document.startViewTransition && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      document.startViewTransition(() => { if (!lifetime.signal.aborted) change(); });
+    }
     else change();
   };
 
@@ -238,24 +242,25 @@ export function mountNotebook({ root, lang, content }) {
       figure.querySelectorAll('[data-view]').forEach(b => { b.classList.toggle('is-on', b === view); b.setAttribute('aria-pressed', String(b === view)); });
       figure.querySelectorAll('[data-pane]').forEach(pane => { pane.hidden = pane.dataset.pane !== view.dataset.view; });
     }
-  });
+  }, listeners);
 
   // Middle-click a tab closes it, as in the app.
   tabsEl.addEventListener('auxclick', event => {
     const tab = event.target instanceof Element ? event.target.closest('[data-tab]') : null;
     if (tab && event.button === 1) { event.preventDefault(); closeTab(tab.dataset.tab); }
-  });
+  }, listeners);
 
   // ⌘E toggles the source while the window has focus.
   root.tabIndex = -1;
   root.addEventListener('keydown', event => {
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'e') { event.preventDefault(); toggleSource(); }
-  });
+  }, listeners);
 
   // Size the window to its tallest note (every data view included) and to the full sidebar,
   // so no note ever needs scrolling inside the window.
   let fitWidth = 0;
   function fitHeight(force = false) {
+    if (lifetime.signal.aborted) return;
     const width = scrollEl.clientWidth;
     if (!width || (!force && width === fitWidth)) return;
     fitWidth = width;
@@ -288,5 +293,12 @@ export function mountNotebook({ root, lang, content }) {
   // On phones the sidebar starts hidden, so its button glows until it is first opened.
   if (narrow.matches) $('[data-act="sidebar"]').classList.add('is-callout');
 
-  return { destroy() { resizer.disconnect(); root.style.removeProperty('--win-h'); root.innerHTML = ''; } };
+  return {
+    destroy() {
+      lifetime.abort();
+      resizer.disconnect();
+      root.style.removeProperty('--win-h');
+      root.innerHTML = '';
+    },
+  };
 }

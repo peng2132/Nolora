@@ -42,26 +42,31 @@ export function updateBackup(vaultId: string, patch: Partial<BackupConfig>) {
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; };
 export const useBackupConfig = (vaultId: string) => useSyncExternalStore(subscribe, () => backupConfig(vaultId));
 
-const running = new Set<string>();
+type BackupAttempt = { path: string; unsaved: Problem | null } | { error: Problem };
+const running = new Map<string, Promise<BackupAttempt>>();
 
-/** Saves the open note, then writes a backup into the chosen folder. */
-export async function backupNow(session: string, vaultId: string, flush: () => Promise<void>): Promise<Problem | null> {
+/** Attempts to save the open note, then backs up the disk files. The caller reports either failure. */
+export function backupNow(session: string, vaultId: string, flush: () => Promise<void>): Promise<BackupAttempt | null> {
+  const pending = running.get(vaultId);
+  if (pending) return pending;
   const config = backupConfig(vaultId);
-  if (!config.dir || running.has(vaultId)) return null;
-  running.add(vaultId);
-  try {
-    // A note that cannot be saved right now still leaves the rest of the library worth backing up.
-    await flush().catch(() => {});
-    await desktop.backupTo(session, config.dir, Math.max(1, config.keep));
-    updateBackup(vaultId, { last: Date.now(), failed: 0, error: '' });
-    return null;
-  } catch (error) {
-    const issue = problem(error);
-    updateBackup(vaultId, { failed: Date.now(), error: issue });
-    return issue;
-  } finally {
-    running.delete(vaultId);
-  }
+  if (!config.dir) return Promise.resolve(null);
+  const attempt = (async (): Promise<BackupAttempt> => {
+    let unsaved: Problem | null = null;
+    try { await flush(); }
+    catch (error) { unsaved = problem(error); }
+    try {
+      const result = await desktop.backupTo(session, config.dir, Math.max(1, config.keep));
+      updateBackup(vaultId, { last: Date.now(), failed: 0, error: '' });
+      return { path: result.path, unsaved };
+    } catch (error) {
+      const issue = problem(error);
+      updateBackup(vaultId, { failed: Date.now(), error: issue });
+      return { error: issue };
+    }
+  })().finally(() => { running.delete(vaultId); });
+  running.set(vaultId, attempt);
+  return attempt;
 }
 
 function due(config: BackupConfig) {
@@ -78,15 +83,18 @@ export function useAutoBackup(vault: Vault | null, flush: () => Promise<void>, n
   const session = vault?.sessionId, vaultId = vault?.vaultId;
   useEffect(() => {
     if (!native || !session || !vaultId || session === exampleSession) return;
+    let active = true;
     const check = () => {
-      if (!due(backupConfig(vaultId))) return;
-      void backupNow(session, vaultId, () => latest.current.flush()).then(error => {
-        if (error) latest.current.notify(t('backup.automaticBackupFailed', { detail: problem(error).message }));
+      if (running.has(vaultId) || !due(backupConfig(vaultId))) return;
+      void backupNow(session, vaultId, () => latest.current.flush()).then(result => {
+        if (!active || !result) return;
+        if ('error' in result) latest.current.notify(t('backup.automaticBackupFailed', { detail: problem(result.error).message }));
+        else if (result.unsaved) latest.current.notify(t('backup.unsavedWarning', { detail: problem(result.unsaved).message }));
       });
     };
     // Not in the first seconds after opening: the library is still being read then.
     const timer = window.setTimeout(check, 8000);
     window.addEventListener('focus', check);
-    return () => { window.clearTimeout(timer); window.removeEventListener('focus', check); };
+    return () => { active = false; window.clearTimeout(timer); window.removeEventListener('focus', check); };
   }, [session, vaultId]);
 }

@@ -20,18 +20,22 @@ interface Plan {
  * After a note or folder moves, offers to point the links in other notes at its new place. The
  * count is shown first; nothing is written unless the user agrees.
  */
-export function useRelinkOffer({ open, flush, notify, run }: {
+export function useRelinkOffer({ session, isCurrent, open, flush, notify, run }: {
+  session: string | undefined;
+  isCurrent(session: string): boolean;
   /** The open note and its editor. */
   open: () => { path: string; view: EditorView | null } | null;
   flush: () => Promise<void>;
   notify: (message: string) => void;
   run: (action: () => Promise<void>) => Promise<unknown>;
 }) {
-  const [plan, setPlan] = useState<Plan | null>(null);
+  const [offered, setPlan] = useState<Plan | null>(null);
+  const plan = offered?.session === session ? offered : null;
   const latest = useRef(0);
 
   /** `before` is the catalog as it was before the move. */
-  async function offer(session: string, before: Note[], moves: Moves) {
+  async function offer(id: string, before: Note[], moves: Moves) {
+    if (!isCurrent(id)) return;
     const ask = ++latest.current;
     const context = relinkContext(before, moves);
     const candidates = before.filter(note => !moves.has(note.path) && linksInto(note, context));
@@ -39,27 +43,29 @@ export function useRelinkOffer({ open, flush, notify, run }: {
     const notes: string[] = [], drafts: string[] = [];
     let links = 0;
     for (const note of candidates) {
+      if (!isCurrent(id) || ask !== latest.current) return;
       try {
         const current = open();
         let text: string;
         if (current?.path === note.path && current.view) text = current.view.state.doc.toString();
         else {
-          const document = await desktop.read(session, note.path, undefined, true);
+          const document = await desktop.read(id, note.path, undefined, true);
           if (hasPendingDraft(document)) { drafts.push(note.path); continue; }
           text = document.text;
         }
         const count = inboundEdits(text, note.path, context).length;
         if (count) { notes.push(note.path); links += count; }
       } catch { /* unreadable now; it is not offered */ }
-      if (ask !== latest.current) return;
     }
-    if (notes.length) setPlan({ session, context, notes, links, drafts });
+    if (!isCurrent(id) || ask !== latest.current) return;
+    if (notes.length) setPlan({ session: id, context, notes, links, drafts });
     else if (drafts.length) notify(t('relink.linksInTheseNotesWereLeftAs', { value: failureSummary([], drafts) }));
   }
 
   async function apply(chosen: Plan) {
     setPlan(null);
     await run(async () => {
+      if (!isCurrent(chosen.session)) return;
       let updated = 0;
       const failed: { path: string; error: unknown }[] = [], drafts = [...chosen.drafts];
       for (const path of chosen.notes) {

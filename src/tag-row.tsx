@@ -66,7 +66,7 @@ const startsFrontmatter = /^---[ \t]*$/;
 function slotAt(state: EditorState) {
   const title = titleLine(state);
   if (title) return { at: title.to, side: 1 };
-  const start = startsFrontmatter.test(state.doc.line(1).text) ? frontmatterEnd(state.sliceDoc(0, 8192)) : 0;
+  const start = startsFrontmatter.test(state.doc.line(1).text) ? frontmatterEnd(state.doc) : 0;
   return { at: Math.min(start, state.doc.length), side: -1 };
 }
 
@@ -92,7 +92,11 @@ export function tagRowSlot(onHost: (element: HTMLElement, present: boolean) => v
 }
 
 /** The start of the note, where its front matter is. */
-const head = (view: EditorView | null) => view ? view.state.doc.sliceString(0, Math.min(view.state.doc.length, 8192)) : '';
+function head(view: EditorView | null) {
+  if (!view) return '';
+  const { doc } = view.state;
+  return doc.sliceString(0, frontmatterEnd(doc) || Math.min(doc.length, 1));
+}
 
 const cleanTag = (text: string) => text.trim().replace(/^#+/, '').replace(/\s+/g, '-').replace(/[,\[\]]/g, '');
 
@@ -123,7 +127,8 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
       if (!update.docChanged) return;
       if (!startsFrontmatter.test(update.startState.doc.line(1).text)
         && !startsFrontmatter.test(update.state.doc.line(1).text)) return;
-      if (!update.changes.touchesRange(0, Math.min(update.startState.doc.length, 8192))) return;
+      const end = frontmatterEnd(update.startState.doc) || update.startState.doc.length;
+      if (!update.changes.touchesRange(0, end)) return;
       window.clearTimeout(timer);
       timer = window.setTimeout(read, 300);
     });
@@ -139,17 +144,22 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
     return score < 0 || shown.includes(tag) ? [] : [{ tag, count, score }];
   }).sort((a, b) => a.score - b.score || b.count - a.count).slice(0, 8), [adding, known, term, shown]);
 
-  function write(next: string[]) {
+  function write(change: (tags: string[]) => string[]) {
     const editor = view();
     if (!editor || editor.state.readOnly || editor.composing) return;
-    const edit = setFrontMatterTags(head(editor), next);
+    const source = head(editor);
+    const previous = frontMatterTags(source);
+    const next = change(previous);
+    if (next === previous) return;
+    const edit = setFrontMatterTags(source, next);
+    if (!edit) return;
     editor.dispatch({ changes: edit, userEvent: 'input.tags', annotations: isolateHistory.of('full') });
     setListed(next);
   }
 
   function add(tag: string) {
     const value = cleanTag(tag);
-    if (value && !listed.includes(value)) write([...listed, value]);
+    if (value) write(tags => tags.includes(value) ? tags : [...tags, value]);
     setDraft('');
     setChosen(0);
     input.current?.focus();
@@ -171,7 +181,7 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
       setDraft('');
       view()?.focus();
     } else if (event.key === 'Backspace' && !draft && listed.length) {
-      write(listed.slice(0, -1));
+      write(tags => tags.slice(0, -1));
     }
   }
 
@@ -182,7 +192,7 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
         <TagIcon size={12} />{tag}
       </button>
       {writable && listed.includes(tag) && <button type="button" className="tag-chip-remove" aria-label={t('graph.removeTag', { value: tag })}
-        onClick={() => write(listed.filter(item => item !== tag))}><CloseIcon size={11} /></button>}
+        onClick={() => write(tags => tags.filter(item => item !== tag))}><CloseIcon size={11} /></button>}
     </span>)}
     {writable && (adding ? <span className="tag-add">
       <input ref={input} autoFocus value={draft} placeholder={t('tags.addTag')} aria-label={t('tags.addTag')} maxLength={60}

@@ -62,7 +62,8 @@ export async function readTemplate(session: string, path: string) {
  */
 export async function ensureDailyNote(session: string, folder: string, folders: string[], template: () => Promise<string | null>) {
   const base = folder.replace(/^\/+|\/+$/g, '');
-  const stem = dateStamp(new Date());
+  const now = new Date();
+  const stem = dateStamp(now);
   const path = joinPath(base, stem + '.md');
   if (base && !folders.includes(base)) {
     // Each level in turn: a folder is created inside one that exists.
@@ -76,7 +77,7 @@ export async function ensureDailyNote(session: string, folder: string, folders: 
     }
   }
   const source = await template();
-  const text = source === null ? '# ' + stem + '\n\n' : fillTemplate(source, stem);
+  const text = source === null ? '# ' + stem + '\n\n' : fillTemplate(source, stem, now);
   try {
     const commit = await createExclusive(session, path, text);
     return { path, text, commit, created: true };

@@ -61,7 +61,7 @@ export type NoteExportOptions = {
   /** Fetches any image the note references (vault-relative, blob:, data: or http(s)). */
   loadImageBlob: (target: string, signal?: AbortSignal) => Promise<Blob>;
   /** Short status text while the export runs. */
-  onProgress?: (message: string) => void;
+  onProgress?: (message: string, cancellable?: boolean) => void;
   /** Aborting stops the export before anything is written; it then resolves like a cancelled save dialog. */
   signal?: AbortSignal;
   host: HTMLElement;
@@ -81,7 +81,7 @@ export type NoteExportResult = {
 const exportFont = '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", system-ui, sans-serif';
 const monoFont = 'ui-monospace, "SF Mono", Menlo, Consolas, monospace';
 
-const reservedNames = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const reservedNames = /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\s*\.|$)/i;
 
 export function safeFileName(title: string, fallback: string) {
   const clean = (value: string) => {
@@ -611,6 +611,8 @@ function crc32Bytes(data: Uint8Array) {
 }
 
 function buildZip(entries: { name: string; data: Uint8Array }[]): Uint8Array[] {
+  // 0xffff is reserved for the ZIP64 entry count, which this writer does not emit.
+  if (entries.length >= 0xffff) throw new Error(t('export.tooManyDocumentImages'));
   const encoder = new TextEncoder();
   const parts: Uint8Array[] = [];
   const records: { name: Uint8Array; crc: number; size: number; offset: number }[] = [];
@@ -698,6 +700,7 @@ export function renderDocxBlob(
     { id: 'rIdNum', type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering', target: 'numbering.xml' },
   ];
   const mediaFiles: { name: string; data: Uint8Array }[] = [];
+  const mediaIds = new WeakMap<MediaImage, string>();
   const usedExts = new Set<string>();
   const links = new Map<string, string>();
   // Every ordered list gets its own numbering instance, so each one starts where the note says.
@@ -719,17 +722,21 @@ export function renderDocxBlob(
   }
 
   function registerImage(image: MediaImage, bytes: Uint8Array, docPrId: number, maxEmuW: number) {
-    const ext = image.ext;
-    usedExts.add(ext);
-    const idx = mediaFiles.length + 1;
-    const filename = `media/image${idx}.${ext}`;
-    const id = `rIdImg${idx}`;
-    mediaFiles.push({ name: `word/${filename}`, data: bytes });
-    rels.push({
-      id,
-      type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
-      target: filename,
-    });
+    let id = mediaIds.get(image);
+    if (!id) {
+      const ext = image.ext;
+      usedExts.add(ext);
+      const idx = mediaFiles.length + 1;
+      const filename = `media/image${idx}.${ext}`;
+      id = `rIdImg${idx}`;
+      mediaIds.set(image, id);
+      mediaFiles.push({ name: `word/${filename}`, data: bytes });
+      rels.push({
+        id,
+        type: 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/image',
+        target: filename,
+      });
+    }
     const emuPerPx = 9525;
     let cx = Math.round(image.width * emuPerPx);
     let cy = Math.round(image.height * emuPerPx);
@@ -1886,8 +1893,22 @@ export async function renderNoteExport(options: NoteExportOptions, lexed?: Lexed
   if (format === 'md') {
     // The file leaves the vault, so images linked by a relative path will not travel with it.
     let local = 0;
+    const count = (target: string) => { if (target && !/^(https?:|data:)/i.test(target)) local++; };
     exportMarkdown.walkTokens(tokens, token => {
-      if (token.type === 'image' && !/^(https?:|data:)/i.test((token as Tokens.Image).href)) local++;
+      if (token.type === 'image') count((token as Tokens.Image).href);
+      if (token.type !== 'code') return;
+      const { lang, text } = token as Tokens.Code;
+      const block = lang?.trim() === blockLanguage ? readBlock(text) : null;
+      if (!block) return;
+      if (block.kind !== 'data') {
+        for (const node of block.nodes) if (node.shape === 'image' && node.image) count(node.image);
+      } else {
+        const fields = block.fields.filter(field => field.type === 'image');
+        for (const record of block.records) for (const field of fields) {
+          const value = record.values[field.id];
+          if (Array.isArray(value)) for (const target of value) count(target);
+        }
+      }
     });
     return { blob: new Blob([text], { type: 'text/markdown;charset=utf-8' }), skippedImages: local, rawFormulas: 0 };
   }
@@ -1956,9 +1977,10 @@ export async function exportNote(options: NoteExportOptions): Promise<NoteExport
   const { blob, skippedImages, rawFormulas } = rendered;
   onProgress?.(t('export.writingFile'));
   try {
-    const savedPath = await desktop.writeExportFile(target, blob);
+    const savedPath = await desktop.writeExportFile(target, blob, signal, () => onProgress?.(t('export.writingFile'), false));
     return { savedPath, label: spec.label, skippedImages, rawFormulas, target };
   } catch (error) {
+    if (signal?.aborted && error === signal.reason) return cancelled;
     if (problem(error).code !== 'size') throw error;
     const megabytes = Math.max(1, Math.round(blob.size / (1024 * 1024)));
     throw new Error(t('export.exportedMbAndExceedsExportLimitSplit', { label: spec.label, size: megabytes }));

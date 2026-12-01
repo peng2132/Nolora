@@ -14,8 +14,10 @@ import { LruCache } from './lru';
 import { scanMathRanges } from './math-render';
 import { prefersReducedMotion } from './motion';
 import { blockLanguage, readBlock } from './note-blocks';
+import { headingIds, headingSlug } from './outline';
 import type { Note, Snapshot } from './types';
 import { noteName, problem } from './types';
+import { useToday } from './use-today';
 
 function escaped(text: string) {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
@@ -80,22 +82,17 @@ interface Rendered {
 let previewQueue = Promise.resolve();
 const previews = new LruCache<Rendered>(5, 3_000_000);
 
-function headingId(text: string) {
-  return text.toLowerCase().normalize('NFC').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
-}
-
 async function prepare(html: string, path: string): Promise<Rendered> {
   const template = document.createElement('template');
   template.innerHTML = DOMPurify.sanitize(html, { FORBID_ATTR: ['src', 'srcset'], ADD_ATTR: ['loading', 'data-math'] });
   const first = template.content.firstElementChild;
   const title = first?.tagName === 'H1' ? first.textContent ?? noteName(path) : noteName(path);
   if (first?.tagName === 'H1') first.remove();
-  const used = new Set<string>();
-  const headings = [...template.content.querySelectorAll('h1,h2,h3,h4,h5,h6')].map((heading, index) => {
+  const headingNodes = [...template.content.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+  const ids = headingIds(headingNodes.map(heading => heading.textContent ?? ''));
+  const headings = headingNodes.map((heading, index) => {
     const text = heading.textContent ?? '';
-    const slug = headingId(text) || 'heading';
-    const id = used.has(slug) ? slug + '-' + index : slug;
-    used.add(id);
+    const id = ids[index];
     heading.id = id;
     return { id, text, level: Number(heading.tagName.slice(1)) };
   });
@@ -139,10 +136,12 @@ export function Preview({ session, snapshot, note, outlineHost, onTag, onLink, n
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const content = useRef<HTMLDivElement>(null);
   const { path, text, editSeq } = snapshot;
+  const today = useToday();
+  const renderDay = text.includes(blockLanguage) ? today : '';
 
   useEffect(() => {
     let current = true;
-    const key = locale + '\0' + session + '\0' + path + '\0' + text;
+    const key = locale + '\0' + session + '\0' + path + '\0' + renderDay + '\0' + text;
     const cached = previews.get(key);
     if (cached) {
       setError(null);
@@ -165,7 +164,7 @@ export function Preview({ session, snapshot, note, outlineHost, onTag, onLink, n
       }
     });
     return () => { current = false; };
-  }, [session, path, editSeq, text, retry, locale]);
+  }, [session, path, editSeq, text, retry, locale, renderDay]);
 
   useEffect(() => {
     if (!rendered || !content.current) return;
@@ -249,8 +248,8 @@ export function Preview({ session, snapshot, note, outlineHost, onTag, onLink, n
     if (target.startsWith('#')) {
       let hash = target.slice(1);
       try { hash = decodeURIComponent(hash); } catch { return; }
-      const id = headingId(hash);
-      [...(content.current?.querySelectorAll<HTMLElement>('[id]') ?? [])].find(heading => heading.id === id || heading.id === hash)
+      const ids = [...(content.current?.querySelectorAll<HTMLElement>('[id]') ?? [])];
+      (ids.find(heading => heading.id === hash) ?? ids.find(heading => heading.id === headingSlug(hash)))
         ?.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
       return;
     }

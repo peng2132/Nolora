@@ -24,7 +24,7 @@ import { desktop, mac, modifier } from './desktop';
 import { prefersReducedMotion, usePresence } from './motion';
 import { exportFileName, renderGraphPng, type GraphPngInfo } from './graph-export';
 import {
-  direction, edgeGeometry, graphBounds, nodeCenter, nodePort, nodeRect, opposite, portVector, resolveEnd, type Rect,
+  direction, edgeGeometry, nodeCenter, nodePort, nodeRect, opposite, portVector, resolveEnd, type Rect,
 } from './graph-geometry';
 import { inkHit, strokeGap, strokePath, strokeSamples, thinStroke } from './graph-ink';
 import {
@@ -41,7 +41,7 @@ import { CanvasShortcuts, canvasKeys, shapeKeys, topicKeys } from './graph-short
 import { ShapeArt, ShapePicker } from './graph-shape-picker';
 import { isGraphShape, type GraphShape } from './graph-shapes';
 import {
-  autoRelationBend, branch, isBranch, isTopic, layoutGraph, mindToMarkdown, newTopic, parseMarkdownTopics, setFoldDepth,
+  autoRelationBend, branch, graphBounds, isBranch, isTopic, layoutGraph, mindToMarkdown, newTopic, parseMarkdownTopics, setFoldDepth,
   topicFamily, topicInsert, topicMove, topicTree, topicVisualReorder,
   type LayoutNode, type ParsedTopicItem, type TopicAction,
 } from './mind-map';
@@ -1501,19 +1501,27 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   function removeElements(removed: Set<string>, edges: Set<string>) {
     const current = graph.current;
     if (!removed.size && !edges.size) return;
-    // Locked items stay; they are unlocked first, from their context menu.
-    const before = removed.size + edges.size;
-    for (const node of current.nodes) if (removed.has(node.id) && isLocked(node)) removed.delete(node.id);
-    for (const edge of current.edges) if (edges.has(graphEdgeId(edge)) && isLocked(edge)) edges.delete(graphEdgeId(edge));
-    if (removed.size + edges.size < before) setFeedback(t('graph.lockedItemsWereKept'));
-    if (!removed.size && !edges.size) return;
+    // A locked connector also protects its attached nodes from deletion.
+    const protectedNodes = new Set(current.nodes.filter(isLocked).map(node => node.id));
+    let kept = false;
+    for (const edge of current.edges) if (isLocked(edge)) {
+      if (typeof edge.source === 'string') protectedNodes.add(edge.source);
+      if (typeof edge.target === 'string') protectedNodes.add(edge.target);
+      if (edges.delete(graphEdgeId(edge))) kept = true;
+    }
     const requested = [...removed];
+    removed.clear();
     const tree = topicTree(current);
     let hasTopic = mind;
-    for (const id of requested) if (tree.topics.has(id)) {
-      hasTopic = true;
-      for (const descendant of topicFamily(tree.children, id)) removed.add(descendant);
+    for (const id of requested) {
+      const topic = tree.topics.has(id);
+      const family = topic ? topicFamily(tree.children, id) : [id];
+      if (family.some(member => protectedNodes.has(member))) { kept = true; continue; }
+      hasTopic ||= topic;
+      for (const member of family) removed.add(member);
     }
+    if (kept) setFeedback(t('graph.lockedItemsWereKept'));
+    if (!removed.size && !edges.size) return;
     const parent = requested.length === 1 ? tree.incoming.get(requested[0])?.source : undefined;
     source.current = null;
     commit({ ...current, nodes: current.nodes.filter(node => !removed.has(node.id)),
@@ -2293,16 +2301,17 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       if (anchorId) {
         const addedNodes: GraphNode[] = [];
         const addedEdges: GraphEdge[] = [];
-        const walk = (item: ParsedTopicItem, parentId: string) => {
+        const pending: { item: ParsedTopicItem; parentId: string }[] = parsed.map(item => ({ item, parentId: anchorId })).reverse();
+        while (pending.length) {
+          const { item, parentId } = pending.pop()!;
           const id = crypto.randomUUID();
           addedNodes.push({
             id, x: 0, y: 0, shape: 'process', label: item.label,
-            topic: item.todo ? { todo: item.todo } : {},
+            topic: item.topic ?? (item.todo ? { todo: item.todo } : {}),
           });
           addedEdges.push(branch(parentId, id));
-          for (const child of item.children) walk(child, id);
-        };
-        for (const item of parsed) walk(item, anchorId);
+          for (let i = item.children.length - 1; i >= 0; i--) pending.push({ item: item.children[i], parentId: id });
+        }
         const nodes = current.nodes.map(n => n.id === anchorId && n.topic?.collapsed ? { ...n, topic: { ...n.topic, collapsed: false } } : n);
         commit({ ...current, nodes: [...nodes, ...addedNodes], edges: [...current.edges, ...addedEdges] }, true, { node: addedNodes[0]?.id }, true);
         return;

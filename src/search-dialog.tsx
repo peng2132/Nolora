@@ -5,7 +5,9 @@ import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
 import { CloseIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
 import { t } from './i18n';
+import { frontmatterEnd } from './live-markdown';
 import { useSlidingIndicator } from './motion';
+import { literalSearch, searchRange } from './search-match';
 import type { Match, Note, Preferences, SearchScope } from './types';
 import { folderName, noteName, problem } from './types';
 import { Dialog, IconButton } from './ui';
@@ -18,36 +20,33 @@ const resultRowHeight = 44;
 const viewportRows = 10; // The result pane is at most 400px high.
 const overscanRows = 6; // Also covers the group headers above the viewport.
 type Item = Match & { group: 'recent' | 'name' | 'tag' | 'body'; tag?: string; more?: number };
-// Front-matter fields a body hit on a note's first lines is likely to be: the tag group already shows those notes.
-const metadataLine = /^(?:---|tags|tag|title|aliases|alias|date|created|updated|categories|keywords)\s*:?/i;
 
 /**
  * 全部 lists each note once: a title match, else a tag match, else its first hit in the body (with the
  * count of the rest). Lines that are only metadata or the note's own title say nothing new and are left out;
  * the 正文 tab still lists every line.
  */
-function mergeByNote(names: Item[], tags: Item[], body: Match[], titleOf: (path: string) => string) {
+function mergeByNote(names: Item[], tags: Item[], body: Match[]) {
   const seen = new Set(names.map(item => item.path));
   const tagged = tags.filter(item => !seen.has(item.path) && (seen.add(item.path), true));
   const hits = new Map<string, Item>();
   for (const match of body) {
-    if (seen.has(match.path)) continue;
-    const text = (match.text ?? '').trim();
-    if ((match.line ?? 99) <= 40 && metadataLine.test(text)) continue;
-    if (fold(text.replace(/^#{1,6}\s+/, '')) === fold(titleOf(match.path))) continue;
+    if (seen.has(match.path) || match.frontMatter) continue;
     const first = hits.get(match.path);
     if (first) first.more = (first.more ?? 0) + 1;
     else hits.set(match.path, { ...match, group: 'body' });
   }
   return [...names, ...tagged, ...hits.values()];
 }
-const fold = (text: string) => text.normalize('NFC').toLowerCase();
 const foldedNotes = new WeakMap<Note, { note: Note; name: string; title: string; tags: string[] }>();
 
 function searchFields(note: Note) {
   let entry = foldedNotes.get(note);
   if (!entry) {
-    entry = { note, name: fold(noteName(note.path)), title: fold(note.title), tags: note.tags.map(fold) };
+    entry = {
+      note, name: noteName(note.path).normalize('NFC'), title: note.title.normalize('NFC'),
+      tags: note.tags.map(tag => tag.normalize('NFC')),
+    };
     foldedNotes.set(note, entry);
   }
   return entry;
@@ -55,25 +54,29 @@ function searchFields(note: Note) {
 
 /** The matching line with the hit emphasised. Body search ignores case, so the lookup does too. */
 function Snippet({ text, query }: { text: string; query: string }) {
-  const at = query ? text.toLowerCase().indexOf(query.toLowerCase()) : -1;
-  if (at < 0) return <>{text}</>;
-  return <>{text.slice(0, at)}<mark>{text.slice(at, at + query.length)}</mark>{text.slice(at + query.length)}</>;
+  const range = query ? searchRange(text, literalSearch(query)) : null;
+  if (!range) return <>{text}</>;
+  return <>{text.slice(0, range.from)}<mark>{text.slice(range.from, range.to)}</mark>{text.slice(range.to)}</>;
 }
 
 /** Title, file-name and tag matches from the catalog in memory: exact names first, then prefixes, then the rest. */
 function localMatches(index: { note: Note; name: string; title: string; tags: string[] }[], term: string) {
-  const needle = fold(term), label = needle.replace(/^#/, '');
+  const needle = literalSearch(term), label = term.replace(/^#/, '');
+  const tagNeedle = label ? literalSearch(label) : null;
+  const rankOf = (text: string) => {
+    const match = needle.exec(text);
+    return !match ? 3 : match.index > 0 ? 2 : match[0].length < text.length ? 1 : 0;
+  };
   const ranks: Item[][] = [[], [], []];
   const tags: Item[] = [];
   let nameCount = 0, tagCount = 0;
   for (const { note, name, title, tags: labels } of index) {
-    const rank = name === needle || title === needle ? 0 : name.startsWith(needle) || title.startsWith(needle) ? 1
-      : name.includes(needle) || title.includes(needle) ? 2 : -1;
-    if (rank >= 0) {
+    const rank = Math.min(rankOf(name), rankOf(title));
+    if (rank < 3) {
       nameCount++;
       if (ranks[rank].length < nameLimit) ranks[rank].push({ path: note.path, line: null, group: 'name' });
-    } else if (label) {
-      const at = labels.findIndex(tag => tag.includes(label));
+    } else if (tagNeedle) {
+      const at = labels.findIndex(tag => tagNeedle.test(tag));
       if (at >= 0) {
         tagCount++;
         if (tags.length < tagLimit) tags.push({ path: note.path, line: null, group: 'tag', tag: note.tags[at] });
@@ -137,13 +140,16 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     const timer = window.setTimeout(async () => {
       try {
         if (session === exampleSession) {
+          const needle = literalSearch(term);
+          const tag = literalSearch(term.replace(/^#/, ''));
           const list = notesRef.current.flatMap<Match>(note => {
-            const needle = term.toLowerCase();
-            if (mode === 'tag' && note.tags.some(tag => tag.toLowerCase().includes(needle.replace(/^#/, '')))) return [{ path: note.path, line: null }];
-            if (mode === 'name' && (noteName(note.path).toLowerCase().includes(needle) || note.title.toLowerCase().includes(needle))) return [{ path: note.path, line: null }];
+            if (mode === 'tag' && note.tags.some(label => tag.test(label.normalize('NFC')))) return [{ path: note.path, line: null }];
+            if (mode === 'name' && (needle.test(noteName(note.path).normalize('NFC')) || needle.test(note.title.normalize('NFC')))) return [{ path: note.path, line: null }];
             if (hostMode !== 'body') return [];
-            return exampleDocument(note.path).text.split('\n').flatMap((text, index) => text.normalize('NFC').toLowerCase().includes(needle)
-              ? [{ path: note.path, line: index + 1, text: text.trim().slice(0, 200) }] : []);
+            const text = exampleDocument(note.path).text;
+            const headerLines = text.slice(0, frontmatterEnd(text)).split('\n').length - 1;
+            return text.split('\n').flatMap((line, index) => needle.test(line.normalize('NFC'))
+              ? [{ path: note.path, line: index + 1, text: line.trim().slice(0, 200), frontMatter: index < headerLines }] : []);
           });
           if (live) { setResults(list); setRunning(false); }
           return;
@@ -155,15 +161,19 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
         if (!live) { void desktop.cancelSearch(session, id).catch(() => {}); return; }
         if (mode === 'all') {
           const source = notesRef.current;
-          const rows = await desktop.searchNotes(session, id, generationRef.current);
-          if (live) setVerified({ session, term, source, rows });
+          try {
+            const rows = await desktop.searchNotes(session, id, generationRef.current);
+            if (live) setVerified({ session, term, source, rows });
+          } catch (error) {
+            if (live) setStatus({ error: problem(error) });
+          }
         }
         while (live) {
           const batch = await desktop.nextMatches(session, id);
           if (!live || batch.queryId !== id) break;
           setResults(current => [...current, ...batch.matches]);
           if (batch.status !== 'running') {
-            setStatus({ limit: batch.status === 'limit', indexing: batch.status === 'indexing', skipped: batch.skipped });
+            setStatus(previous => ({ ...previous, limit: batch.status === 'limit', indexing: batch.status === 'indexing', skipped: batch.skipped }));
             setRunning(false);
             break;
           }
@@ -184,11 +194,10 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     .filter(path => byPath.has(path)).slice(0, 8).map((path): Item => ({ path, line: null, group: 'recent' })), [byPath, notes, preferences]);
   const items = useMemo((): Item[] => {
     if (!term) return recents;
-    return mode === 'all' && local
-      ? mergeByNote(local.names, local.tags, results,
-        path => byPath.get(path)?.title || noteName(path))
-      : results.map((match): Item => ({ ...match, group: mode === 'all' ? 'body' : mode }));
-  }, [term, recents, results, mode, local, byPath]);
+    return mode === 'all'
+      ? mergeByNote(local?.names ?? [], local?.tags ?? [], results)
+      : results.map((match): Item => ({ ...match, group: mode }));
+  }, [term, recents, results, mode, local]);
   const groups = useMemo(() => {
     const sections: { group: Item['group']; from: number; to: number }[] = [];
     items.forEach(({ group }, index) => {

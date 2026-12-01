@@ -19,11 +19,14 @@ encoding_rs = "0.8"
 fs2 = "0.4"
 grep-matcher = "0.1"
 grep-regex = "0.1"
+image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 libc = "0.2"
 notify = "8"
+oxideav-avif = "0.0.18"
 percent-encoding = "2"
 pulldown-cmark = "0.13"
+quick-xml = "0.42"
 redb = "2.6"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 serde = { version = "1", features = ["derive", "rc"] }

@@ -27,10 +27,16 @@ export function BackupSettings({ vault, session, disabled, flush, notify, onOpen
   async function now() {
     setBusy(true);
     setNote('');
-    const error = await backupNow(session, vault.vaultId, flush);
+    const result = await backupNow(session, vault.vaultId, flush);
     setBusy(false);
-    setNote(error ? t('backup.failed', { detail: problem(error).message }) : t('backup.savedTo', { path: config.dir }));
-    if (!error) notify?.(t('backup.backupComplete'));
+    if (!result) return;
+    if ('error' in result) {
+      setNote(t('backup.failed', { detail: problem(result.error).message }));
+      return;
+    }
+    const warning = result.unsaved ? t('backup.unsavedWarning', { detail: problem(result.unsaved).message }) : '';
+    setNote([warning, t('backup.savedTo', { path: result.path })].filter(Boolean).join(' '));
+    notify?.(warning || t('backup.backupComplete'));
   }
 
   async function restore() {

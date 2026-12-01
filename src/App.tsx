@@ -20,7 +20,7 @@ import { countWords } from './word-count';
 import { watchEditor } from './editor-watch';
 import { useNoteBuffer } from './buffer';
 import { useAutoBackup } from './backups';
-import { useBulkActions } from './bulk-actions';
+import { useBulkActions, type MoveBatch } from './bulk-actions';
 import { applyCatalogPatch, moveCatalogNote, noteAt, placeNote, settleCatalog, shapeOf, useScopedNotes } from './catalog';
 import { isFileLink } from './live-markdown';
 import { readHeadings, tagCounts, type CompletionCatalog } from './link-complete';
@@ -42,7 +42,7 @@ import type { NoteExportFormat } from './note-export';
 import { usePaneWidths } from './pane-resize';
 import { useStored } from './persisted';
 import type { RelationHistory } from './relations';
-import { applyEdits, relinkEdits } from './relink';
+import { applyEdits, relinkEdits, type TextEdit } from './relink';
 import { inboundEdits, relinkContext, type Moves } from './relink-notes';
 import { useRelinkOffer } from './relink-offer';
 import { TabStrip } from './tab-strip';
@@ -52,11 +52,12 @@ import { BlockTypeMenu } from './block-type';
 import { useTabs } from './use-tabs';
 import { VersionHistory } from './version-history';
 import { isShellCommand, shortcutCommand, type ShellCommand } from './shell-commands';
+import { literalSearch, searchRange } from './search-match';
 import { useSettings } from './use-settings';
 import { IconButton, Menu, MenuContent, MenuItem, MenuSubmenu, Modal, TooltipProvider } from './ui';
 import {
   baseFormat, emptyCatalog, emptyPreferences, fileName, folderName, joinPath, noteFromText, noteName, problem,
-  type Catalog, type Draft, type ExportTarget, type Match, type NoteDocument, type Preferences, type Scope,
+  type Catalog, type Draft, type ExportTarget, type Match, type Note, type NoteDocument, type Preferences, type Scope,
   type SearchScope, type Snapshot, type Vault, type Workspace,
 } from './types';
 import appIcon from '../src-tauri/icons/128x128@2x.png';
@@ -83,7 +84,7 @@ type Form = { kind: 'note' | 'folder' | 'copy'; initial?: string; parent?: strin
 type Removal = { kind: 'trash'; target: NoteTarget } | { kind: 'trash-folder'; path: string } | { kind: 'discard' } | { kind: 'overwrite' };
 type View = 'write' | 'source' | 'read';
 /** `travel` is set when going back or forward, which moves along the history instead of adding to it. */
-type OpenOptions = { line?: number; query?: string; draftId?: string; travel?: { index: number; place?: Place } };
+type OpenOptions = { line?: number; query?: string; draftId?: string; travel?: { index: number; place?: Place }; afterOpen?: () => void };
 const insideFolder = (path: string | undefined, folder: string) => path?.startsWith(folder + '/') ?? false;
 
 type ToastAction = { label: string; run: () => void };
@@ -156,7 +157,7 @@ export default function App() {
   const [formErrorCount, setFormErrorCount] = useState(0);
   const [remove, setRemove] = useState<Removal | null>(null);
   const [moving, setMoving] = useState<NoteTarget | null>(null);
-  const [recover, setRecover] = useState<Draft[] | null>(null);
+  const [recover, setRecover] = useState<{ session: string; drafts: Draft[] } | null>(null);
   const [search, setSearch] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
   const [searchMode, setSearchMode] = useState<SearchScope>('all');
@@ -171,12 +172,13 @@ export default function App() {
   const lastScan = useRef(0);
   // Only operations that save or replace the open note hold the editor; starring a note must not.
   const [locked, setLocked] = useState(false);
+  const saveBarrier = useRef(false);
   const [exporting, setExporting] = useState(false);
   const [blocked, setBlocked] = useState<{ text: string; next: () => Promise<void> } | null>(null);
   const currentSession = useRef<string | null>(null);
   const activeOperation = useRef(false);
   // What the user asked for while another operation was running; done as soon as it finishes.
-  const queued = useRef<{ open?: { path: string; options?: OpenOptions }; close?: boolean }>({});
+  const queued = useRef<{ open?: { session: string; path: string; options?: OpenOptions }; close?: boolean }>({});
   const hasSwapped = useRef(false);
   const editingBlock = useRef<(() => boolean) | null>(null);
   const onBlockEditing = useCallback((finish: (() => boolean) | null) => {
@@ -274,7 +276,7 @@ export default function App() {
           if (!native || sample) return (await fetch(await attachmentUrl(session, path, target), { signal })).blob();
           return desktop.asset(session, path, target);
         },
-        onProgress: text => { if (!cancel.signal.aborted) notify(text, stop, true); },
+        onProgress: (text, cancellable = true) => { if (!cancel.signal.aborted) notify(text, cancellable ? stop : undefined, true); },
         signal: cancel.signal,
         host,
       });
@@ -344,6 +346,8 @@ export default function App() {
     nav.reset(document?.path);
     setForm(null);
     setRemove(null);
+    setRecover(null);
+    setBlocked(null);
     setFocusEditor(!!document?.writable && id !== exampleSession);
     setMode('write');
     buffer.load(id, document);
@@ -352,16 +356,18 @@ export default function App() {
   }
 
   /** Resolves true when `action` ran to the end. */
-  async function run(action: () => Promise<void>, before: 'save' | 'allow-draft' | 'none' = 'none',
+  async function run(action: () => Promise<void>, before: 'save' | 'allow-draft' | 'draft' | 'none' = 'none',
     onFailure = (error: unknown) => notify(problem(error).message)) {
     if (activeOperation.current) return false;
     let done = false;
     activeOperation.current = true;
     setBusy(true);
     busySignal.set(true);
-    if (before !== 'none') setLocked(true);
+    saveBarrier.current = before !== 'none';
+    if (saveBarrier.current) setLocked(true);
     try {
-      if (before !== 'none') {
+      if (before === 'draft') await buffer.keepDraft();
+      else if (before !== 'none') {
         try { await buffer.flush(); }
         catch (error) {
           if (before === 'allow-draft') {
@@ -376,13 +382,14 @@ export default function App() {
     } catch (error) { onFailure(error); }
     finally {
       activeOperation.current = false;
+      saveBarrier.current = false;
       setBusy(false);
       busySignal.set(false);
       setLocked(false);
       const { open, close } = queued.current;
       queued.current = {};
       if (close) void events.current.close();
-      else if (open) void events.current.openNote(open.path, open.options);
+      else if (open && open.session === currentSession.current) void events.current.openNote(open.path, open.options);
     }
     return done;
   }
@@ -392,7 +399,7 @@ export default function App() {
     if (!id) return;
     // A second note clicked while the first is still loading wins; it is not thrown away.
     if (activeOperation.current) {
-      queued.current.open = { path, options };
+      queued.current.open = { session: id, path, options };
       return;
     }
     setMobileNote(true);
@@ -416,6 +423,7 @@ export default function App() {
         setJump({ line: options.line, query: options.query ?? '', path });
       }
       setGraph(null);
+      options?.afterOpen?.();
     };
     if (buffer.active.current?.document.path === path && !options?.draftId) await action();
     else await run(action, 'allow-draft');
@@ -481,7 +489,7 @@ export default function App() {
         showCreated(id, daily.path, daily.text, daily.commit.revision, await desktop.read(id, daily.path));
         setJump({ path: daily.path, line: daily.text.split('\n').length, query: '' });
       } else {
-        queued.current.open = { path: daily.path };
+        queued.current.open = { session: id, path: daily.path };
       }
     }, 'save');
   }
@@ -535,9 +543,13 @@ export default function App() {
           setScope({ kind: 'folder', value: path });
         } else if (form.kind === 'rename-folder') {
           if (form.path !== path) {
-            await relocateFolder(session, form.path, path);
-            const moves: Moves = new Map(before.filter(note => insideFolder(note.path, form.path))
-              .map(note => [note.path, path + note.path.slice(form.path.length)]));
+            const from = form.path;
+            const opened = buffer.active.current?.document.path;
+            const moves = folderMoves(before, opened, from, path);
+            const notice = await relocateFolder(session, from, path);
+            const detail = await rewriteFolderLinks(session, before, moves, from, path);
+            const warning = [notice, detail && t('note.movedWithLinkError', { path, detail })].filter(Boolean).join(' ');
+            if (warning) notify(warning);
             void relink.offer(session, before, moves);
           }
         } else if (form.kind === 'rename') {
@@ -550,8 +562,19 @@ export default function App() {
               favorites: previous.favorites.map(item => item === target.path ? path : item),
             }));
             remapPaths(item => item === target.path ? path : item);
-            if (buffer.active.current?.document.path === target.path) buffer.rebase(session, renamed);
-            void relink.offer(session, before, new Map([[target.path, path]]));
+            if (buffer.active.current?.document.path === target.path) flushSync(() => buffer.rebase(session, renamed));
+            const moves = new Map([[target.path, path]]);
+            const context = relinkContext(before, moves);
+            let relinkError = '';
+            try {
+              await rewriteNoteLinks(session, renamed, text => [
+                ...relinkEdits(text, target.path, path),
+                ...(text.includes('[[') ? inboundEdits(text, target.path, context, true) : []),
+              ].sort((a, b) => a.from - b.from));
+            } catch (error) { relinkError = t('note.movedWithLinkError', { path, detail: problem(error).message }); }
+            const warning = [renamed.moveNotice && problem(renamed.moveNotice).message, relinkError].filter(Boolean).join(' ');
+            if (warning) notify(warning);
+            void relink.offer(session, before, moves);
           }
         } else {
           const text = form.kind === 'copy' ? buffer.capture()?.text ?? '' : '# ' + stem + '\n\n';
@@ -610,54 +633,79 @@ export default function App() {
       const path = mapPath(current.path);
       setFocusEditor(false);
       if (path) {
-        const rebase = () => buffer.rebase(id, { ...current, path, draftId: crypto.randomUUID(), editSeq: 0 });
-        if (moveOrder) flushSync(rebase);
-        else rebase();
+        flushSync(() => buffer.rebase(id, { ...current, path, draftId: crypto.randomUUID(), editSeq: 0 }));
       }
       else buffer.load(id, null);
       if (!path) setMobileNote(false);
     }
-    if (notice) notify(t('folder.preferencesSaveFailed', { detail: problem(notice).message }));
-    else if (to === null) notify(t('note.trashed'));
+    const warning = notice ? t('folder.preferencesSaveFailed', { detail: problem(notice).message }) : '';
+    if (to === null) notify(warning || t('note.trashed'));
+    return warning;
+  }
+
+  function folderMoves(before: Note[], open: string | undefined, from: string, to: string): Moves {
+    const moves: Moves = new Map(before.filter(note => insideFolder(note.path, from))
+      .map(note => [note.path, to + note.path.slice(from.length)]));
+    if (open && insideFolder(open, from)) moves.set(open, to + open.slice(from.length));
+    return moves;
+  }
+
+  async function applyEditorRelink(view: EditorView, edits: TextEdit[]) {
+    if (!edits.length) return;
+    view.dispatch({ changes: edits, userEvent: 'input', annotations: isolateHistory.of('full') });
+    if (mode === 'read') setPreview(buffer.capture());
+    await buffer.flush();
+  }
+
+  async function rewriteNoteLinks(id: string, document: NoteDocument, editsFor: (text: string) => TextEdit[]) {
+    const current = buffer.active.current;
+    if (current?.session === id && current.document.path === document.path && current.view) {
+      await applyEditorRelink(current.view, editsFor(current.view.state.doc.toString()));
+      return;
+    }
+    const edits = editsFor(document.text);
+    if (!edits.length) return;
+    const snapshot: Snapshot = { path: document.path, text: applyEdits(document.text, edits), draftId: document.draftId,
+      editSeq: document.editSeq + 1, baseRevision: document.baseRevision, format: document.format };
+    const commit = await desktop.save(id, snapshot);
+    await desktop.confirm(id, snapshot.draftId, commit.id);
+  }
+
+  async function rewriteFolderLinks(id: string, before: Note[], moves: Moves, from: string, to: string) {
+    const context = relinkContext(before, moves);
+    const failed: { path: string; error: unknown }[] = [], drafts: string[] = [];
+    for (const [source, destination] of moves) {
+      const editsFor = (text: string) => [
+        ...relinkEdits(text, source, destination, { from, to }),
+        ...(text.includes('[[') ? inboundEdits(text, source, context, true) : []),
+      ].sort((a, b) => a.from - b.from);
+      try {
+        const current = buffer.active.current;
+        if (current?.session === id && current.document.path === destination && current.view) {
+          await applyEditorRelink(current.view, editsFor(current.view.state.doc.toString()));
+        } else {
+          const result = await editStoredNote(id, destination, text => {
+            const edits = editsFor(text);
+            return edits.length ? applyEdits(text, edits) : null;
+          });
+          if (result === 'draft') drafts.push(destination);
+        }
+      } catch (error) { failed.push({ path: destination, error }); }
+    }
+    return failureSummary(failed, drafts);
   }
 
   async function moveFolder(from: string, to: string, order: string[]) {
     if (!session || sample || !vault?.writable) return false;
     const before = notesRef.current;
     const open = buffer.active.current?.document.path;
-    const moves: Moves = new Map(before.filter(note => insideFolder(note.path, from))
-      .map(note => [note.path, to + note.path.slice(from.length)]));
-    if (open && insideFolder(open, from)) moves.set(open, to + open.slice(from.length));
+    const moves = folderMoves(before, open, from, to);
     return run(async () => {
-      await relocateFolder(session, from, to, order);
-      const context = relinkContext(before, moves);
-      const failed: { path: string; error: unknown }[] = [], drafts: string[] = [];
-      for (const [source, destination] of moves) {
-        const editsFor = (text: string) => [
-          ...relinkEdits(text, source, destination, { from, to }),
-          ...(text.includes('[[') ? inboundEdits(text, source, context, true) : []),
-        ].sort((a, b) => a.from - b.from);
-        try {
-          const current = buffer.active.current;
-          if (current?.document.path === destination && current.view) {
-            const edits = editsFor(current.view.state.doc.toString());
-            if (edits.length) {
-              current.view.dispatch({ changes: edits, userEvent: 'input', annotations: isolateHistory.of('full') });
-              await buffer.flush();
-            }
-          } else {
-            const result = await editStoredNote(session, destination, text => {
-              const edits = editsFor(text);
-              return edits.length ? applyEdits(text, edits) : null;
-            });
-            if (result === 'draft') drafts.push(destination);
-          }
-        } catch (error) { failed.push({ path: destination, error }); }
-      }
-      if (mode === 'read' && insideFolder(open, from)) setPreview(buffer.capture());
-      const detail = failureSummary(failed, drafts);
+      const notice = await relocateFolder(session, from, to, order);
+      const detail = await rewriteFolderLinks(session, before, moves, from, to);
       const path = folderName(to) || vault.name;
-      notify(detail ? t('note.movedWithLinkError', { path, detail }) : t('note.movedTo', { path }));
+      const summary = detail ? t('note.movedWithLinkError', { path, detail }) : t('note.movedTo', { path });
+      notify([summary, notice].filter(Boolean).join(' '));
       if (moves.size) void relink.offer(session, before, moves);
       void refresh(session).catch(() => {});
     }, insideFolder(open, from) ? 'save' : 'none');
@@ -667,7 +715,7 @@ export default function App() {
    * Moves a note into `folder`. Alone it reports in a toast and offers to update links to it;
    * as part of several (`batch`), it only adds itself to the batch's moves.
    */
-  async function moveNote(target: NoteTarget, folder: string, batch?: Moves) {
+  async function moveNote(target: NoteTarget, folder: string, batch?: MoveBatch) {
     if (!session) return false;
     const from = target.path, to = joinPath(folder, fileName(from));
     if (to === from) { setMoving(null); return false; }
@@ -700,31 +748,21 @@ export default function App() {
       setMoving(null);
       let relinkError = '';
       try {
-        if (open) {
-          const view = buffer.active.current?.view;
-          const edits = view ? relinkEdits(view.state.doc.toString(), from, to) : [];
-          if (view && edits.length) {
-            view.dispatch({ changes: edits, userEvent: 'input' });
-            // Reading mode shows a snapshot of the text; take a new one now that the links changed.
-            if (mode === 'read') { try { setPreview(buffer.capture()); } catch { /* the next mode switch refreshes it */ } }
-            await buffer.flush();
-          }
-        } else {
-          const edits = relinkEdits(moved.text, from, to);
-          if (edits.length) {
-            const snapshot: Snapshot = { path: to, text: applyEdits(moved.text, edits), draftId: moved.draftId,
-              editSeq: moved.editSeq + 1, baseRevision: moved.baseRevision, format: moved.format };
-            const commit = await desktop.save(session, snapshot);
-            await desktop.confirm(session, snapshot.draftId, commit.id);
-          }
-        }
+        await rewriteNoteLinks(session, moved, text => relinkEdits(text, from, to));
       } catch (error) {
         relinkError = problem(error).message;
       }
       const place = folder || vault?.name || t('library.name');
-      if (!batch || relinkError) notify(relinkError ? t('note.movedWithLinkError', { path: place, detail: relinkError }) : t('note.movedTo', { path: place }));
-      if (batch) batch.set(from, to);
-      else void relink.offer(session, before, new Map([[from, to]]));
+      const notice = moved.moveNotice && problem(moved.moveNotice).message;
+      const warning = relinkError && t('note.movedWithLinkError', { path: place, detail: relinkError });
+      if (batch) {
+        batch.moves.set(from, to);
+        if (notice) batch.warnings.push(notice);
+        if (warning) batch.warnings.push(warning);
+      } else {
+        notify([warning || t('note.movedTo', { path: place }), notice].filter(Boolean).join(' '));
+        void relink.offer(session, before, new Map([[from, to]]));
+      }
     }, open ? 'save' : 'none');
     return succeeded;
   }
@@ -965,10 +1003,15 @@ export default function App() {
   }
 
   /** Closes the open note (its last tab was closed), saving or keeping its draft first. */
-  function closeNote() {
+  function closeNote(afterClose?: () => void) {
     const id = session;
     if (!id) return;
-    void run(async () => { buffer.load(id, null); setMobileNote(false); }, 'allow-draft');
+    void run(async () => {
+      if (id !== currentSession.current) return;
+      buffer.load(id, null);
+      setMobileNote(false);
+      afterClose?.();
+    }, 'allow-draft');
   }
 
   const events = useRef({ notify, activate, refresh, command, openNote,
@@ -1089,22 +1132,22 @@ export default function App() {
     if (!jump || mode === 'read' || doc?.path !== jump.path) return;
     const view = buffer.active.current?.view;
     if (!view) return;
-    let line = Math.min(jump.line, view.state.doc.lines);
-    const fold = (text: string) => text.normalize('NFC').toLowerCase();
+    let line = Math.max(1, Math.min(jump.line, view.state.doc.lines));
+    let match: ReturnType<typeof searchRange> = null;
     if (jump.query) {
-      const query = fold(jump.query);
-      const matches = (number: number) => fold(view.state.doc.line(number).text).includes(query);
-      if (!matches(line)) {
+      const pattern = literalSearch(jump.query);
+      const find = (number: number) => searchRange(view.state.doc.line(number).text, pattern);
+      match = find(line);
+      if (!match) {
         for (let offset = 1; offset < view.state.doc.lines; offset++) {
-          if (line - offset > 0 && matches(line - offset)) { line -= offset; break; }
-          if (line + offset <= view.state.doc.lines && matches(line + offset)) { line += offset; break; }
+          if (line - offset > 0 && (match = find(line - offset))) { line -= offset; break; }
+          if (line + offset <= view.state.doc.lines && (match = find(line + offset))) { line += offset; break; }
         }
       }
     }
     const row = view.state.doc.line(line);
-    const at = jump.query ? row.text.toLowerCase().indexOf(jump.query.toLowerCase()) : 0;
-    const start = jump.column !== undefined ? Math.min(row.from + jump.column, row.to) : row.from + Math.max(0, at);
-    const end = at >= 0 && jump.query ? Math.min(start + jump.query.length, row.to) : start;
+    const start = jump.column !== undefined ? Math.min(row.from + jump.column, row.to) : row.from + (match?.from ?? 0);
+    const end = jump.column === undefined && match ? row.from + match.to : start;
     view.dispatch({
       selection: EditorSelection.single(start, end),
       effects: EditorView.scrollIntoView(start, { y: 'center' }),
@@ -1114,8 +1157,11 @@ export default function App() {
   }, [jump, mode, buffer.loaded?.version, doc?.path]);
 
   const shape = shapeOf(catalog.notes);
-  const tabs = useTabs(vault, doc?.path, shape, catalog.indexing, { open: path => void openNote(path), close: closeNote });
+  const tabs = useTabs(vault, doc?.path, shape, catalog.indexing, {
+    open: (path, afterOpen) => void openNote(path, { afterOpen }), close: closeNote,
+  });
   const relink = useRelinkOffer({
+    session, isCurrent: id => id === currentSession.current,
     open: () => { const current = buffer.active.current; return current ? { path: current.document.path, view: current.view } : null; },
     flush: () => buffer.flush(), notify, run: action => run(action),
   });
@@ -1142,7 +1188,10 @@ export default function App() {
     if (/^(https?:\/\/|mailto:)/i.test(target)) await desktop.openExternal(target);
     // A link to a PDF, a spreadsheet, any file that is not a note: the system's application opens it.
     else if (!wiki && isFileLink(target)) await desktop.openAsset(session, doc.path, target.replace(/^<|>$/g, ''));
-    else await openNote(await desktop.resolveLink(session, doc.path, target, wiki));
+    else {
+      const path = await desktop.resolveLink(session, doc.path, target, wiki);
+      if (currentSession.current === session) await openNote(path);
+    }
   }
 
   function updateHistory(view: EditorView | null) {
@@ -1170,7 +1219,11 @@ export default function App() {
 
   function showDrafts() {
     if (!session || sample) return;
-    void desktop.drafts(session).then(setRecover).catch(error => notify(problem(error).message));
+    void desktop.drafts(session).then(drafts => {
+      if (currentSession.current === session) setRecover({ session, drafts });
+    }).catch(error => {
+      if (currentSession.current === session) notify(problem(error).message);
+    });
   }
 
   const onNote = useEvent((path: string, click?: RowClick) => {
@@ -1230,6 +1283,10 @@ export default function App() {
   const updater = useDesktopUpdate(installAfterSaving);
   const updateNotice = updater?.noticeVersion ? t('update.available', { version: updater.noticeVersion }) : undefined;
   const getEditorView = useEvent(() => buffer.active.current?.view ?? null);
+  const canInsertUpload = useEvent((view: EditorView, id: string, path: string) => {
+    const current = buffer.active.current;
+    return !saveBarrier.current && current?.view === view && current.session === id && current.document.path === path;
+  });
   const onOpenTag = useEvent((tag: string) => selectScope({ kind: 'tag', value: tag }));
   const onAttachEditor = useEvent(attachEditor);
   const onChangeText = useEvent(changeText);
@@ -1403,9 +1460,10 @@ export default function App() {
                       if (!editorView || !session || !doc) return;
                       void desktop.pickImage(session, doc.path, notify, pickedName => {
                         const cleanAlt = pickedName.replace(/\.[^.]+$/, '') || '图片';
-                        const token = insertImageUploadPlaceholder(editorView, cleanAlt);
+                        const token = canInsertUpload(editorView, session, doc.path)
+                          ? insertImageUploadPlaceholder(editorView, cleanAlt) : null;
                         return target => finishImageUpload(editorView, buffer.active.current?.view === editorView,
-                          token, target, cleanAlt, notify);
+                          token, target, cleanAlt, notify, canInsertUpload(editorView, session, doc.path));
                       }).catch(error => notify(problem(error).message));
                     }}><ImagePlus size={16} /></IconButton>
                   </Toolbar.Button>}
@@ -1436,6 +1494,7 @@ export default function App() {
             {sidePanel && panes.noteSeparator}
             {session && <Editor text={doc.text} readOnly={!doc.writable || locked} visible={mode !== 'read'} focus={focusEditor}
               source={mode === 'source'} session={session} path={doc.path} attach={onAttachEditor} change={onChangeText}
+              canInsertUpload={canInsertUpload}
               notify={onNotify} onBlockEditing={onBlockEditing} save={onSaveNote} status={status}
               saveIssue={buffer.issue ? problem(buffer.issue).message : undefined} catalog={completions} tagRow={tagRow}
               onLink={onEditorLink} />}
@@ -1516,7 +1575,7 @@ export default function App() {
     <Modal open={!!blocked} onOpenChange={value => { if (!value) setBlocked(null); }} title={t('editor.saveIncomplete')} description={blocked?.text}>
       <div className="dialog-actions"><button className="button" onClick={() => setBlocked(null)}>{t('editor.continueEditing')}</button>
         <button className="button primary" disabled={busy} onClick={() => {
-          if (blocked) void run(async () => { await buffer.keepDraft(); setBlocked(null); await blocked.next(); });
+          if (blocked) void run(async () => { setBlocked(null); await blocked.next(); }, 'draft');
         }}>{t('note.keepDraft')}</button></div>
     </Modal>
     <Modal open={!!remove} onOpenChange={value => { if (!value && !busy) setRemove(null); }}
@@ -1539,9 +1598,12 @@ export default function App() {
         </button>;
       })}</div>
     </Modal>
-    <Modal open={recover !== null} onOpenChange={value => { if (!value) setRecover(null); }} title={t('note.recoverDrafts')}>
-      {recover?.length ? <div className="dialog-list">{recover.map(draft => <button key={draft.id}
-        onClick={() => { setRecover(null); void openNote(draft.path, { draftId: draft.id }); }}><NoteIcon size={17} />{noteName(draft.path)}<ChevronRight size={14} /></button>)}</div>
+    <Modal open={!!recover && recover.session === session} onOpenChange={value => { if (!value) setRecover(null); }} title={t('note.recoverDrafts')}>
+      {recover?.drafts.length ? <div className="dialog-list">{recover.drafts.map(draft => <button key={draft.id}
+        onClick={() => {
+          setRecover(null);
+          if (currentSession.current === recover.session) void openNote(draft.path, { draftId: draft.id });
+        }}><NoteIcon size={17} />{noteName(draft.path)}<ChevronRight size={14} /></button>)}</div>
         : <p className="modal-description">{t('note.noDrafts')}</p>}
     </Modal>
     {relink.dialog}

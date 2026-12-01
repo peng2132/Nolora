@@ -1,5 +1,6 @@
 import { markdownLanguage } from '@codemirror/lang-markdown';
-import { blockLanguage, blockSource, readBlockSource, type NoteBlock } from './note-blocks';
+import { blockLanguage, blockSource, maxBlockSource, readBlockSource, type NoteBlock } from './note-blocks';
+import { t } from './i18n';
 import { fileName, folderName } from './types';
 
 // Addresses that do not depend on where the note lives.
@@ -13,7 +14,7 @@ type FolderMove = { from: string; to: string };
  * A link target written relative to the note at `from`, rewritten so it names the same file once
  * the note lives at `to`. The way the target was written (percent-encoding, `<…>`, `#heading`) is kept.
  */
-export function relinkTarget(target: string, from: string, to: string, move?: FolderMove): string {
+export function relinkTarget(target: string, from: string, to: string, move?: FolderMove, noteLink = true): string {
   const wrapped = target.startsWith('<') && target.endsWith('>');
   const raw = wrapped ? target.slice(1, -1) : target;
   if (!raw || fixed.test(raw)) return target;
@@ -24,7 +25,8 @@ export function relinkTarget(target: string, from: string, to: string, move?: Fo
   // Folder names added on the way are written the way the rest of the target is: percent-encoded
   // if it is, and always when a name holds a character that would end the target.
   const encoded = /%[0-9a-f]{2}/i.test(raw);
-  const write = (name: string) => /[#?%]/.test(name) || (!wrapped && (encoded || /[\s()<>]/.test(name))) ? encodeURIComponent(name) : name;
+  const write = (name: string) => /[#?%<>]/.test(name) || (!wrapped && (encoded || /[\s()]/.test(name)))
+    ? encodeURIComponent(name).replace(/[()]/g, char => char === '(' ? '%28' : '%29') : name;
   const segment = (name: string) => ({ name, text: write(name) });
   function resolve(source: string) {
     const parts = folders(source).map(segment);
@@ -48,7 +50,12 @@ export function relinkTarget(target: string, from: string, to: string, move?: Fo
     if (current && same(names(current), names(parts))) return target;
   } else {
     // The note linking to itself keeps doing so.
-    if (same(names(parts), from)) return (wrapped ? '<' : '') + write(fileName(to)) + tail + (wrapped ? '>' : '');
+    const target = names(parts);
+    const extensionless = noteLink && same(target, from.replace(/\.md$/i, ''));
+    if (extensionless || same(target, from)) {
+      const name = extensionless ? fileName(to).replace(/\.md$/i, '') : fileName(to);
+      return (wrapped ? '<' : '') + write(name) + tail + (wrapped ? '>' : '');
+    }
     if (same(folderName(from), folderName(to))) return target;
   }
   const base = folders(to);
@@ -61,7 +68,7 @@ export function relinkTarget(target: string, from: string, to: string, move?: Fo
 function relinkBlock(block: NoteBlock, from: string, to: string, folderMove?: FolderMove): NoteBlock {
   let changed = false;
   const move = (target: string) => {
-    const next = relinkTarget(target, from, to, folderMove);
+    const next = relinkTarget(target, from, to, folderMove, false);
     changed ||= next !== target;
     return next;
   };
@@ -98,7 +105,11 @@ export function relinkEdits(text: string, from: string, to: string, folderMove?:
       if (info && text.slice(info.from, info.to).trim() === blockLanguage) {
         const block = readBlockSource(text.slice(node.from, node.to));
         const next = block && relinkBlock(block, from, to, folderMove);
-        if (block && next && next !== block) edits.push({ from: node.from, to: node.to, insert: blockSource(next) });
+        if (block && next && next !== block) {
+          const insert = blockSource(next);
+          if (insert.length > maxBlockSource) throw new Error(t('editor.blockHasReachedItsSizeLimitRemove'));
+          edits.push({ from: node.from, to: node.to, insert });
+        }
       }
       return false;
     }
@@ -106,7 +117,7 @@ export function relinkEdits(text: string, from: string, to: string, folderMove?:
     const owner = node.node.parent?.name;
     if (owner !== 'Link' && owner !== 'Image' && owner !== 'LinkReference') return;
     const target = text.slice(node.from, node.to);
-    const next = relinkTarget(target, from, to, folderMove);
+    const next = relinkTarget(target, from, to, folderMove, owner !== 'Image');
     if (next !== target) edits.push({ from: node.from, to: node.to, insert: next });
   } });
   return edits;

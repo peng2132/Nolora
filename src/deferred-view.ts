@@ -4,7 +4,10 @@ import { createElement, useEffect, useState, type ComponentType, type ReactNode 
 export function deferredView<Props extends object>(load: () => Promise<ComponentType<Props>>) {
   let loaded: ComponentType<Props> | undefined;
   let pending: Promise<ComponentType<Props>> | undefined;
-  const preload = () => pending ??= load().then(view => (loaded = view));
+  const preload = () => pending ??= Promise.resolve().then(load).then(view => (loaded = view), error => {
+    pending = undefined;
+    throw error;
+  });
 
   function DeferredView({ fallback, ...props }: Props & { fallback?: ReactNode }) {
     const [result, setResult] = useState<{ view: ComponentType<Props> } | { error: unknown }>();

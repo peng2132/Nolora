@@ -8,7 +8,7 @@ import {
 import { CloseIcon, CopyIcon, OutlineIcon, RenameIcon, SearchIcon, TrashIcon } from './icons';
 import { useCommitOnSave, type BlockImages } from './block-workspace';
 import { composing, FieldIcon } from './data-cells';
-import { today } from './data-formula';
+import { useToday } from './use-today';
 import { usePresence, useSlidingIndicator } from './motion';
 import { DataGrid, type Notify, type Update, type ViewUpdate } from './data-grid';
 import {
@@ -190,31 +190,6 @@ function useHistory(setDraft: (update: (block: DataBlock) => DataBlock) => void)
   const undo = useCallback(() => step(true), [step]);
   const redo = useCallback(() => step(false), [step]);
   return { update, undo, redo, version };
-}
-
-/** The local date, re-rendering when it changes: TODAY() and the calendar's marker must not stop at midnight. */
-function useToday() {
-  const [day, setDay] = useState(today);
-  useEffect(() => {
-    let timer = 0;
-    const check = () => {
-      window.clearTimeout(timer);
-      setDay(today());
-      const now = new Date();
-      timer = window.setTimeout(check, new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1).getTime() - now.getTime() + 500);
-    };
-    check();
-    // Timers stand still while the computer sleeps, so the date is looked at again whenever the window comes back.
-    const shown = () => { if (!document.hidden) check(); };
-    document.addEventListener('visibilitychange', shown);
-    window.addEventListener('focus', check);
-    return () => {
-      window.clearTimeout(timer);
-      document.removeEventListener('visibilitychange', shown);
-      window.removeEventListener('focus', check);
-    };
-  }, []);
-  return day;
 }
 
 export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImages & {
@@ -419,9 +394,9 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
         <div key={view.id + ':' + view.type} className="data-view-stage">
           {view.type === 'grid' && <DataGrid block={shown} view={view} rows={rows} search={term} update={update} updateView={updateView} images={images} onExpand={openRecord}
             focusRow={fresh} onFocused={() => setFresh(null)} notify={notify} />}
-          {view.type === 'kanban' && <DataKanban block={shown} view={view} rows={rows} update={update} updateView={updateView} images={images} onExpand={openRecord} />}
+          {view.type === 'kanban' && <DataKanban block={shown} view={view} rows={rows} update={update} updateView={updateView} images={images} onExpand={openRecord} notify={notify} />}
           {view.type === 'gallery' && <DataGallery block={shown} view={view} rows={rows} update={update} images={images} onExpand={openRecord} />}
-          {view.type === 'calendar' && <DataCalendar block={shown} view={view} rows={rows} day={day} update={update} updateView={updateView} onExpand={openRecord} />}
+          {view.type === 'calendar' && <DataCalendar block={shown} view={view} rows={rows} day={day} update={update} updateView={updateView} onExpand={openRecord} notify={notify} />}
         </div>
         {!rows.length && view.type === 'grid' && (query || view.filters.length > 0) && draft.records.length > 0 &&
           <p className="data-no-match">{t('data.noMatchingRecords')}</p>}

@@ -172,35 +172,72 @@ impl History {
         Ok(())
     }
 
-    /// Carries a note's versions along when its path changes. Best effort.
-    pub fn relocate(&self, from: &str, to: &str) {
+    /// Carries a note's versions along without replacing a version already at the new path.
+    pub fn relocate(&self, from: &str, to: &str) -> Result<()> {
         let (old, new) = (self.folder(from), self.folder(to));
-        if old == new || !old.is_dir() {
-            return;
+        if old == new {
+            return Ok(());
         }
-        // The new path can already have versions, left by a note that was trashed there.
-        if fs::rename(&old, &new).is_err() {
-            let Ok(entries) = fs::read_dir(&old) else { return };
-            for entry in entries.flatten() {
-                if parse_id(&entry.file_name().to_string_lossy()).is_some() {
-                    let _ = fs::rename(entry.path(), new.join(entry.file_name()));
+        let old = match fs::canonicalize(old) {
+            Ok(old) => old,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        fs::create_dir_all(&new)?;
+        let new = fs::canonicalize(new)?;
+        let source = files::root_handle(&old)?;
+        let target = files::root_handle(&new)?;
+        fs::write(new.join("path"), to)?;
+
+        // A previous note at the target can have a different version from the same millisecond.
+        for entry in fs::read_dir(&old)? {
+            let name = entry?.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let Some((mut time, kind)) = parse_id(name) else { continue };
+            loop {
+                let candidate = format!("{time:013}-{}", kind.name());
+                match files::relocate(&source, &old, name, &target, &new, &candidate) {
+                    Ok(()) => break,
+                    Err(error) if error.kind() == ErrorKind::AlreadyExists && time < 9_999_999_999_999 => {
+                        time += 1;
+                    }
+                    Err(error) => return Err(error.into()),
                 }
             }
-            let _ = fs::remove_file(old.join("path"));
-            let _ = fs::remove_dir(&old);
         }
-        let _ = fs::write(new.join("path"), to);
+        files::sync_dir(&target)?;
+        files::sync_dir(&source)?;
+        match fs::remove_file(old.join("path")) {
+            Ok(()) => (),
+            Err(error) if error.kind() == ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+        // Leave any unrecognized contents of the old version folder alone.
+        let _ = fs::remove_dir(&old);
+        Ok(())
     }
 
-    pub fn relocate_folder(&self, from: &str, to: &str) {
-        let Ok(entries) = fs::read_dir(&self.dir) else { return };
-        for entry in entries.flatten() {
-            let Ok(path) = fs::read_to_string(entry.path().join("path")) else {
-                continue;
+    pub fn relocate_folder(&self, from: &str, to: &str) -> Result<()> {
+        let entries = match fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        let mut paths = Vec::new();
+        for entry in entries {
+            let path = match fs::read_to_string(entry?.path().join("path")) {
+                Ok(path) => path,
+                Err(error) if error.kind() == ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
             };
             if let Some(suffix) = files::descendant_suffix(&path, from) {
-                self.relocate(&path, &format!("{to}{suffix}"));
+                let destination = format!("{to}{suffix}");
+                paths.push((path, destination));
             }
         }
+        for (path, destination) in paths {
+            self.relocate(&path, &destination)?;
+        }
+        Ok(())
     }
 }

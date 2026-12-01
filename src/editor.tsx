@@ -192,7 +192,7 @@ function editorLanguage() {
   ];
 }
 
-export const Editor = memo(function Editor({ text, readOnly, visible, focus, source, session, path, attach, change, onLink, notify, onBlockEditing, save, status, saveIssue, catalog, tagRow }: {
+export const Editor = memo(function Editor({ text, readOnly, visible, focus, source, session, path, attach, change, canInsertUpload, onLink, notify, onBlockEditing, save, status, saveIssue, catalog, tagRow }: {
   text: string;
   readOnly: boolean;
   visible: boolean;
@@ -202,6 +202,7 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
   path: string;
   attach: (view: EditorView | null) => void;
   change: (view: EditorView) => void;
+  canInsertUpload?: (view: EditorView, session: string, path: string) => boolean;
   onLink: (target: string, wiki: boolean) => void;
   notify: (message: string) => void;
   onBlockEditing: (finish: (() => boolean) | null) => void;
@@ -256,6 +257,7 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
     },
     remote: uploadConfirmation,
     live: () => !!view.current,
+    canInsert: editor => canInsertUpload?.(editor, session, path) ?? true,
     notify: message => events.current.notify(message),
   };
 
