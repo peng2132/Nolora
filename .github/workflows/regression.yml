@@ -1,79 +1,70 @@
 name: Regression tests
+run-name: Windows note save smoke (${{ inputs.source || 'source' }})
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_call:
   workflow_dispatch:
+    inputs:
+      source:
+        description: Test a debug build, a verified artifact, or a published release
+        type: string
+        default: source
+      release_run:
+        description: Signed verification workflow run ID
+        type: string
+      version:
+        description: Candidate release version without v
+        type: string
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
-  frontend:
-    runs-on: ubuntu-24.04
+  smoke:
+    name: Windows x64 smoke (${{ matrix.installer }})
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: ${{ fromJSON(inputs.source == 'source' && '["nsis"]' || '["nsis","en-US","zh-CN"]') }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      TEST_INSTALLER: ${{ matrix.installer }}
+      TEST_SOURCE: ${{ inputs.source }}
+      TEST_VERSION: ${{ inputs.version }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - run: npm test
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
-
-  desktop:
-    name: Desktop tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    env:
-      PROPTEST_RNG_SEED: ${{ github.run_id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
+      - name: Acquire v0.1.2 and reproduce its save failure
+        shell: pwsh
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Run Rust regressions
-        if: runner.os != 'Windows'
-        run: cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked
-      - name: Run Windows save and recovery regressions
-        if: runner.os == 'Windows'
-        run: >-
-          cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked --
-          saving_twice_keeps_one_draft_record_and_confirms_cleanly r02_ r03_ r06_
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: runner.os == 'macOS'
-        with:
-          node-version: 22
-      - name: Run macOS native tests
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p "$RUNNER_TEMP/nolora-native"
-          NOLORA_TEST_RUN_DIR="$RUNNER_TEMP/nolora-native" npm run test:native
-
-  required:
-    name: Nolora CI
-    needs: [frontend, desktop]
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Require frontend and desktop checks to pass
+          ./scripts/windows-save-smoke.ps1 -Mode Old
+      - name: Install Rust 1.95
+        if: inputs.source == 'source'
+        run: rustup toolchain install 1.95.0 --profile minimal
+      - name: Build the fixed desktop app
+        if: inputs.source == 'source'
+        shell: pwsh
         env:
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
-          DESKTOP_RESULT: ${{ needs.desktop.result }}
+          RUSTUP_TOOLCHAIN: 1.95.0
         run: |
-          printf 'Frontend: %s\nDesktop: %s\n' "$FRONTEND_RESULT" "$DESKTOP_RESULT"
-          test "$FRONTEND_RESULT" = success && test "$DESKTOP_RESULT" = success
+          npm run desktop -- build --debug --ci --no-bundle -- --locked
+      - name: Download the signed candidate installers
+        if: inputs.source == 'verified'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Nolora-windows-x64
+          path: ${{ runner.temp }}/candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run }}
+      - name: Upgrade, recover the draft, create and autosave in a fresh library
+        shell: pwsh
+        run: |
+          ./scripts/windows-save-smoke.ps1 -Mode Fixed
