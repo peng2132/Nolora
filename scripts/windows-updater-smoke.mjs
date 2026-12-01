@@ -21,11 +21,13 @@ await mkdir(data, { recursive: true });
 await mkdir(folder, { recursive: true });
 const path = await realpath(folder);
 const note = 'Smoke.md';
+const paragraph = '用于测试升级的正文。';
 const marker = 'Synthetic text entered before applying an update.';
 const notePath = join(path, note);
 const board = { version: 1, kind: 'board', nodes: [{ id: 'Plan', x: 0, y: 0, label: 'Plan', shape: 'process' }], edges: [] };
 const checkBoard = INSTALLER === 'nsis' && (probe || !['0.1.2', '0.1.3', '0.1.4'].includes(TO_VERSION));
-await writeFile(notePath, '# Windows update smoke\n\n' + (checkBoard ? '```nolora-block\n' + JSON.stringify(board) + '\n```\n\n' : ''));
+await writeFile(notePath, '# Windows update smoke\n\n' + paragraph + '\n\n' +
+  (checkBoard ? '```nolora-block\n' + JSON.stringify(board) + '\n```\n\n' : ''));
 await writeFile(join(appData, 'language.json'), JSON.stringify('en'));
 await writeFile(join(appData, 'libraries.json'), JSON.stringify({
   active: vaultId,
@@ -125,8 +127,10 @@ async function checkWhiteboard(page) {
 }
 
 async function exerciseUpgrade(legacyMsi) {
-  await previous.page.locator('.cm-content').click();
-  await previous.page.keyboard.press('Control+End');
+  const editor = previous.page.locator('.cm-content');
+  await editor.getByText(paragraph, { exact: true }).click();
+  assert.ok(await editor.evaluate(element => element.contains(document.activeElement)), 'The note must have keyboard focus before typing.');
+  await previous.page.keyboard.press('End');
   await previous.page.keyboard.insertText(marker);
 
   await previous.page.keyboard.press('Control+Comma');
