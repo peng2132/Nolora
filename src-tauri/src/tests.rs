@@ -42,7 +42,7 @@ fn snapshot(
 #[test]
 fn folder_changes_preserve_nested_content_and_path_boundaries() {
     let run = tempfile::tempdir().unwrap();
-    let root_path = run.path();
+    let root_path = &fs::canonicalize(run.path()).unwrap();
     fs::create_dir_all(root_path.join("记录/周记")).unwrap();
     fs::create_dir(root_path.join("记录归档")).unwrap();
     let note = "记录/周记/第一周.md";
@@ -103,7 +103,7 @@ fn folder_moves_to_macos_trash() {
 #[test]
 fn moving_folders_reparents_without_replacing_or_changing_contents() {
     let run = tempfile::tempdir().unwrap();
-    let root_path = run.path();
+    let root_path = &fs::canonicalize(run.path()).unwrap();
     fs::create_dir_all(root_path.join("项目/周记")).unwrap();
     fs::create_dir_all(root_path.join("归档/项目")).unwrap();
     fs::write(root_path.join("项目/周记/笔记.md"), "原稿").unwrap();
@@ -145,7 +145,7 @@ fn preserves_utf8_bom_crlf_and_missing_final_newline() {
 #[test]
 fn late_draft_keeps_latest_text_and_rebases_after_restart() {
     let run = tempfile::tempdir().unwrap();
-    let root_path = run.path().join("vault");
+    let root_path = fs::canonicalize(run.path()).unwrap().join("vault");
     let drafts_path = run.path().join("drafts");
     fs::create_dir(&root_path).unwrap();
     let root = files::root_handle(&root_path).unwrap();
@@ -236,9 +236,10 @@ fn changed_disk_bytes_are_kept_next_to_the_recovery_draft() {
 #[test]
 fn exclusive_create_and_rename_do_not_overwrite_names() {
     let run = tempfile::tempdir().unwrap();
-    let root = files::root_handle(run.path()).unwrap();
-    fs::write(run.path().join("同名.md"), "保留").unwrap();
-    let mut docs = documents_at(run.path().join("drafts"));
+    let root_path = fs::canonicalize(run.path()).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    fs::write(root_path.join("同名.md"), "保留").unwrap();
+    let mut docs = documents_at(root_path.join("drafts"));
     let new = snapshot(
         "同名.md",
         Uuid::new_v4(),
@@ -247,22 +248,22 @@ fn exclusive_create_and_rename_do_not_overwrite_names() {
         None,
         Format::default(),
     );
-    assert!(docs.save(&root, run.path(), new, false).is_err());
-    fs::write(run.path().join("笔记.md"), "内容").unwrap();
-    assert!(documents::rename(
+    assert_eq!(docs.save(&root, &root_path, new, false).unwrap_err().code, "exists");
+    fs::write(root_path.join("笔记.md"), "内容").unwrap();
+    let collision = documents::rename(
         &root,
-        run.path(),
+        &root_path,
         "笔记.md",
         "同名.md",
-        &files::hash("内容".as_bytes())
-    )
-    .is_err());
+        &files::hash("内容".as_bytes()),
+    ).unwrap_err();
+    assert_eq!(collision.code, "exists");
     assert_eq!(
-        fs::read_to_string(run.path().join("同名.md")).unwrap(),
+        fs::read_to_string(root_path.join("同名.md")).unwrap(),
         "保留"
     );
     assert_eq!(
-        fs::read_to_string(run.path().join("笔记.md")).unwrap(),
+        fs::read_to_string(root_path.join("笔记.md")).unwrap(),
         "内容"
     );
 }
@@ -555,10 +556,44 @@ fn half_written_candidate_is_cleared_instead_of_reported_as_a_conflict() {
     assert_eq!(fs::read_to_string(leftover).unwrap(), "别人的内容");
 }
 
+#[cfg(unix)]
+#[test]
+fn r15_opening_a_draft_read_only_leaves_an_interrupted_swap_for_the_writer() {
+    let run = tempfile::tempdir().unwrap();
+    let root_path = run.path().join("vault");
+    let drafts = run.path().join("drafts");
+    fs::create_dir(&root_path).unwrap();
+    let root = files::root_handle(&root_path).unwrap();
+    let path = "笔记.md";
+    let note = root_path.join(path);
+    let (id, candidate) =
+        interrupted_save(&root_path, &drafts, path, "旧稿", "新稿", "新稿".as_bytes());
+    let aside = candidate.with_extension("write.swap");
+    fs::rename(&note, &aside).unwrap();
+    let record = drafts.join(format!("{id}.json"));
+    let original_record = fs::read(&record).unwrap();
+    let mut docs = documents_at(drafts);
+
+    let document = docs.read(&root, path, false, Some(id)).unwrap();
+    assert!(!document.writable && document.recovered);
+    assert_eq!(document.text, "新稿");
+    assert!(!note.exists());
+    assert_eq!(fs::read_to_string(&aside).unwrap(), "旧稿");
+    assert_eq!(fs::read_to_string(&candidate).unwrap(), "新稿");
+    assert_eq!(fs::read(&record).unwrap(), original_record);
+
+    let document = docs.read(&root, path, true, Some(id)).unwrap();
+    assert!(document.recovered && document.problem.is_none());
+    assert_eq!(document.text, "新稿");
+    assert_eq!(fs::read_to_string(&note).unwrap(), "旧稿");
+    assert!(!aside.exists());
+    assert!(!candidate.exists());
+}
+
 #[test]
 fn keeping_my_version_overwrites_the_disk_and_files_what_was_there() {
     let run = tempfile::tempdir().unwrap();
-    let root_path = run.path().join("vault");
+    let root_path = fs::canonicalize(run.path()).unwrap().join("vault");
     fs::create_dir(&root_path).unwrap();
     let root = files::root_handle(&root_path).unwrap();
     let path = "笔记.md";
@@ -612,7 +647,7 @@ fn keeping_my_version_overwrites_the_disk_and_files_what_was_there() {
 #[test]
 fn first_save_of_a_legacy_note_keeps_its_original_bytes() {
     let run = tempfile::tempdir().unwrap();
-    let root_path = run.path().join("vault");
+    let root_path = fs::canonicalize(run.path()).unwrap().join("vault");
     fs::create_dir(&root_path).unwrap();
     let root = files::root_handle(&root_path).unwrap();
     let path = "舊筆記.md";
@@ -871,6 +906,55 @@ fn automatic_backups_rotate_and_restore_into_a_new_folder() {
     assert!(!out.join("hostile").exists() && !base.join("escape").exists());
     fs::write(out.join("junk.zip"), "not a zip").unwrap();
     assert_eq!(crate::backup::restore_zip(&out.join("junk.zip")).unwrap_err().code, "format");
+}
+
+#[test]
+fn r16_automatic_backup_keeps_the_previous_archive_when_a_note_cannot_be_read() {
+    // Root can still read files with no permissions.
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+
+    let run = tempfile::tempdir().unwrap();
+    let vault = pbt::vault_at(run.path());
+    let out = run.path().join("backups");
+    fs::create_dir(&out).unwrap();
+    let note = vault.root_path.join("笔记.md");
+    fs::write(&note, "可恢复的原稿").unwrap();
+    let first = crate::backup::backup_to(&vault, &out, "20261201", 1).unwrap();
+    let original = fs::read(&first.path).unwrap();
+
+    #[cfg(unix)]
+    let permissions = {
+        use std::os::unix::fs::PermissionsExt;
+        let permissions = fs::metadata(&note).unwrap().permissions();
+        fs::set_permissions(&note, fs::Permissions::from_mode(0o000)).unwrap();
+        permissions
+    };
+    #[cfg(windows)]
+    let exclusive = {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(&note).unwrap()
+    };
+    assert!(fs::File::open(&note).is_err());
+
+    let automatic = crate::backup::backup_to(&vault, &out, "20261202", 1);
+    let manual = out.join("manual.zip");
+    let manual_result = crate::backup::write_zip_backup(&vault, &manual);
+    #[cfg(unix)]
+    fs::set_permissions(&note, permissions).unwrap();
+    #[cfg(windows)]
+    drop(exclusive);
+
+    assert!(automatic.is_err(), "{automatic:?}");
+    assert_eq!(fs::read(&first.path).unwrap(), original);
+    assert_eq!(manual_result.unwrap().skipped_paths, ["笔记.md"]);
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 2);
+
+    let next = crate::backup::backup_to(&vault, &out, "20261203", 1).unwrap();
+    assert!(Path::new(&next.path).is_file() && manual.is_file());
+    assert!(!Path::new(&first.path).exists());
 }
 
 #[test]

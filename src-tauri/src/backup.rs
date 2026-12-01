@@ -74,6 +74,7 @@ struct Scan {
     dirs: Vec<(String, i64)>,
     skipped: u32,
     skipped_paths: Vec<String>,
+    first_read_error: Option<Error>,
 }
 
 impl Scan {
@@ -82,6 +83,11 @@ impl Scan {
         if self.skipped_paths.len() < SKIPPED_SAMPLE {
             self.skipped_paths.push(path);
         }
+    }
+
+    fn unreadable(&mut self, path: String, error: impl Into<Error>) {
+        self.skip(path);
+        self.first_read_error.get_or_insert_with(|| error.into());
     }
 }
 
@@ -106,39 +112,43 @@ fn scan_vault(root: &Dir) -> Result<Scan> {
         let dir = match files::dir_at(root, &parent) {
             Ok(dir) => dir,
             Err(error) if parent.is_empty() => return Err(error),
-            Err(_) => {
-                scan.skip(format!("{parent}/"));
+            Err(error) => {
+                scan.unreadable(format!("{parent}/"), error);
                 continue;
             }
         };
         let entries = match dir.entries() {
             Ok(entries) => entries,
             Err(error) if parent.is_empty() => return Err(error.into()),
-            Err(_) => {
-                scan.skip(format!("{parent}/"));
+            Err(error) => {
+                scan.unreadable(format!("{parent}/"), error);
                 continue;
             }
         };
         let mut children = Vec::new();
         for entry in entries {
-            let Ok(entry) = entry else {
-                scan.skip(files::join(&parent, "（无法读取的项目）"));
-                continue;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    scan.unreadable(files::join(&parent, "（无法读取的项目）"), error);
+                    continue;
+                }
             };
             let Ok(name) = entry.file_name().into_string() else {
                 scan.skip(files::join(&parent, "（文件名不是有效的 UTF-8）"));
                 continue;
             };
-            let kind = entry.file_type().ok();
+            let kind = entry.file_type();
             if !files::eligible_name(&name) {
                 if !unremarkable(&name) {
-                    let suffix = if kind.is_some_and(|kind| kind.is_dir()) { "/" } else { "" };
+                    let suffix = if kind.is_ok_and(|kind| kind.is_dir()) { "/" } else { "" };
                     scan.skip(format!("{}{suffix}", files::join(&parent, &name)));
                 }
                 continue;
             }
             match kind {
-                Some(kind) if kind.is_dir() || kind.is_file() => children.push((name, kind.is_dir())),
+                Ok(kind) if kind.is_dir() || kind.is_file() => children.push((name, kind.is_dir())),
+                Err(error) if !unremarkable(&name) => scan.unreadable(files::join(&parent, &name), error),
                 // Symlinks and special files are never followed out of the vault.
                 _ => scan.skip(files::join(&parent, &name)),
             }
@@ -149,19 +159,27 @@ fn scan_vault(root: &Dir) -> Result<Scan> {
             let rel = files::join(&parent, &name);
             if is_dir {
                 // A directory swapped for a link after listing is refused here.
-                if let Ok(child) = dir.open_dir_nofollow(&name) {
-                    scan.folders = scan.folders.saturating_add(1);
-                    let modified = child.dir_metadata().map_or(0, |meta| modified_seconds(&meta));
-                    scan.dirs.push((rel.clone(), modified));
-                    stack.push(rel);
-                } else {
-                    scan.skip(format!("{rel}/"));
+                match dir.open_dir_nofollow(&name) {
+                    Ok(child) => {
+                        scan.folders = scan.folders.saturating_add(1);
+                        let modified = child.dir_metadata().map_or(0, |meta| modified_seconds(&meta));
+                        scan.dirs.push((rel.clone(), modified));
+                        stack.push(rel);
+                    }
+                    Err(error) => scan.unreadable(format!("{rel}/"), error),
                 }
                 continue;
             }
-            let Ok(meta) = files::normal_metadata(&dir, &name) else {
-                scan.skip(rel);
-                continue;
+            let meta = match files::normal_metadata(&dir, &name) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    if unremarkable(&name) {
+                        scan.skip(rel);
+                    } else {
+                        scan.unreadable(rel, error);
+                    }
+                    continue;
+                }
             };
             let modified = modified_seconds(&meta);
             let size = meta.len();
@@ -589,12 +607,19 @@ impl<W: Write + Seek> ZipWriter<W> {
 }
 
 pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
+    write_zip(vault, dest, false)
+}
+
+fn write_zip(vault: &Vault, dest: &Path, require_readable_files: bool) -> Result<BackupResult> {
     vault.require_live()?;
     let parent = dest
         .parent()
         .ok_or_else(|| Error::new("path", "error.invalidBackupDestination"))?;
     fs::create_dir_all(parent)?;
     let mut scan = scan_vault(&vault.root)?;
+    if let Some(error) = scan.first_read_error.take().filter(|_| require_readable_files) {
+        return Err(error);
+    }
 
     // A backup saved inside the vault must not swallow the archive it is replacing.
     let destination = dest
@@ -647,6 +672,7 @@ pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
             .and_then(|dir| files::open_file(dir, &item.name).map_err(Into::into));
         match opened {
             Ok(file) => zip.add(&item.rel, file, dos_datetime(local_civil(item.modified)))?,
+            Err(error) if require_readable_files && !unremarkable(&item.name) => return Err(error),
             Err(_) => missing.push(item.rel.clone()),
         }
     }
@@ -728,7 +754,8 @@ pub fn backup_to(vault: &Vault, dir: &Path, date: &str, keep: u32) -> Result<Bac
         serial += 1;
         dest = dir.join(format!("{prefix}{stamp}-{serial}{suffix}"));
     }
-    let result = write_zip_backup(vault, &dest)?;
+    // A read failure must keep the last complete automatic backup available.
+    let result = write_zip(vault, &dest, true)?;
 
     let mut older = Vec::new();
     for entry in fs::read_dir(&dir)?.flatten() {

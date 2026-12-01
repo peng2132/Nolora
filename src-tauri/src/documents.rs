@@ -298,7 +298,12 @@ impl Documents {
             let parent = files::note_parent(root, path)?;
             let target = files::basename(path);
             if let Some(pending) = draft.pending.clone() {
-                match verify(&parent, path, &pending)? {
+                let state = if writable {
+                    settle_and_verify(&parent, path, &pending)?
+                } else {
+                    verify(&parent, path, &pending)?
+                };
+                match state {
                     Verification::Applied if writable => {
                         self.finalize(&parent, &mut draft, pending)?;
                         if draft.latest.text.is_empty() && draft.latest.edit_seq == 0 {
@@ -391,7 +396,7 @@ impl Documents {
                 return Err(Error::new("record", "error.draftPathChanged"));
             }
             if let Some(pending) = draft.pending.clone() {
-                match verify(&parent, &snapshot.path, &pending) {
+                match settle_and_verify(&parent, &snapshot.path, &pending) {
                     Ok(Verification::Applied) if pending.seq == snapshot.edit_seq => {
                         return Ok(commit(&pending))
                     }
@@ -500,7 +505,7 @@ impl Documents {
             pending.before.is_some(),
             &pending.backup(),
         );
-        match verify(&parent, &draft.latest.path, &pending)? {
+        match settle_and_verify(&parent, &draft.latest.path, &pending)? {
             Verification::Applied => {
                 files::sync_saved_file(&parent, target)?;
                 files::sync_dir(&parent)?;
@@ -557,7 +562,7 @@ impl Documents {
             .filter(|pending| pending.id == commit_id)
             .ok_or_else(|| Error::new("stale", "error.saveSuperseded"))?;
         let parent = files::note_parent(root, &draft.latest.path)?;
-        match verify(&parent, &draft.latest.path, &pending)? {
+        match settle_and_verify(&parent, &draft.latest.path, &pending)? {
             Verification::Applied => {
                 self.finalize(&parent, &mut draft, pending)?;
                 Ok(draft.latest.path)
@@ -672,8 +677,12 @@ fn write_candidate(parent: &Dir, target: &str, pending: &Pending, encoded: &[u8]
     Ok(())
 }
 
-fn verify(parent: &Dir, path: &str, pending: &Pending) -> Result<Verification> {
+fn settle_and_verify(parent: &Dir, path: &str, pending: &Pending) -> Result<Verification> {
     settle_fallback_swap(parent, files::basename(path), &pending.backup())?;
+    verify(parent, path, pending)
+}
+
+fn verify(parent: &Dir, path: &str, pending: &Pending) -> Result<Verification> {
     let target = files::revision(parent, files::basename(path))?;
     let backup = files::revision(parent, &pending.backup())?;
     if target.as_deref() == Some(&pending.after) && backup == pending.before {

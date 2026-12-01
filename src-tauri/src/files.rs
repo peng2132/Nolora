@@ -526,9 +526,23 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T
 
 /// Moves an unreadable record aside so the app can start over without destroying it.
 pub fn quarantine(path: &Path) {
-    let mut aside = path.as_os_str().to_owned();
-    aside.push(".corrupt");
-    let _ = fs::rename(path, aside);
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return;
+    };
+    let Some(parent) = path.parent().and_then(|path| fs::canonicalize(path).ok()) else {
+        return;
+    };
+    let Ok(dir) = root_handle(&parent) else {
+        return;
+    };
+
+    let aside = format!("{name}.corrupt");
+    if relocate(&dir, &parent, name, &dir, &parent, &aside)
+        .is_err_and(|error| error.kind() == ErrorKind::AlreadyExists)
+    {
+        let aside = format!("{name}.{}.corrupt", Uuid::new_v4());
+        let _ = relocate(&dir, &parent, name, &dir, &parent, &aside);
+    }
 }
 
 /// Reads a record the app can rebuild. A damaged one is set aside instead of blocking the app.
@@ -588,7 +602,8 @@ pub fn lock_directory(data: &Path, identity: &str) -> Result<Option<fs::File>> {
         .open(directory.join(hash(identity.as_bytes())))?;
     match fs2::FileExt::try_lock_exclusive(&file) {
         Ok(()) => Ok(Some(file)),
-        Err(e) if e.kind() == ErrorKind::WouldBlock => Ok(None),
+        // Windows reports a lock violation, which Rust does not classify as WouldBlock.
+        Err(error) if error.raw_os_error() == fs2::lock_contended_error().raw_os_error() => Ok(None),
         Err(e) => Err(e.into()),
     }
 }
