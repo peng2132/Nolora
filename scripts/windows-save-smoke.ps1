@@ -59,7 +59,12 @@ if ($Mode -eq 'Old') {
     throw "Unknown package source $env:TEST_SOURCE"
 }
 
-Write-Host "Testing $Mode using $app ($((Get-Item -LiteralPath $app).VersionInfo.ProductVersion))"
+$productVersion = (Get-Item -LiteralPath $app).VersionInfo.ProductVersion
+if ($Mode -eq 'Old' -and $productVersion -ne '0.1.2') { throw "Expected v0.1.2 but found $productVersion" }
+if ($Mode -eq 'Fixed' -and $env:TEST_SOURCE -ne 'source' -and $productVersion -ne $env:TEST_VERSION) {
+    throw "Expected v$env:TEST_VERSION but found $productVersion"
+}
+Write-Host "Testing $Mode using $app ($productVersion)"
 node ./scripts/windows-save-smoke.mjs $Mode $app $stateDir
 $result = $LASTEXITCODE
 if ($result -ne 0) {

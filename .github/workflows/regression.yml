@@ -1,5 +1,5 @@
 name: Regression tests
-run-name: Windows note save smoke (${{ inputs.source || 'source' }})
+run-name: Desktop note save smoke (${{ inputs.source || 'source' }})
 
 on:
   workflow_dispatch:
@@ -22,6 +22,7 @@ permissions:
 jobs:
   smoke:
     name: Windows x64 smoke (${{ matrix.installer }})
+    if: inputs.source != 'linux-fixture'
     runs-on: windows-2025
     timeout-minutes: 30
     strategy:
@@ -84,7 +85,7 @@ jobs:
 
   linux:
     name: Linux x64 smoke (${{ matrix.installer }})
-    if: inputs.source == 'verified' || inputs.source == 'published'
+    if: inputs.source == 'verified' || inputs.source == 'published' || inputs.source == 'linux-fixture'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:

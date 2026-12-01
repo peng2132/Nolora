@@ -100,7 +100,7 @@ edit_note 'Synthetic Linux upgrade note'
 close_app
 printf 'Installed and exercised v0.1.2 %s.\n' "$TEST_INSTALLER"
 
-if [ "$TEST_SOURCE" = published ]; then
+if [ "$TEST_SOURCE" = published ] || [ "$TEST_SOURCE" = linux-fixture ]; then
     candidate=$(download_package "$TEST_VERSION")
 else
     candidate=$(find "$RUNNER_TEMP/candidate" -name "Nolora_${TEST_VERSION}_amd64.$TEST_INSTALLER" -type f -print -quit)
