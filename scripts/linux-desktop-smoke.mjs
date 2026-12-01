@@ -40,26 +40,32 @@ const session = await request('POST', '/session', {
 const base = '/session/' + session.sessionId;
 const find = (selector) => waitFor(selector, async () =>
   (await request('POST', base + '/element', { using: 'css selector', value: selector }))[elementKey]);
-const click = (element) => request('POST', base + '/element/' + element + '/click', {});
+const evaluate = (script, args = []) => request('POST', base + '/execute/sync', { script, args });
 const disk = () => readFile(join(library, '未命名.md'), 'utf8');
 
 try {
   await find(previous ? '.cm-content' : '.empty-document-actions button');
-  await waitFor('the first-launch animation to finish', () =>
-    request('POST', base + '/execute/sync', {
-      script: 'return !document.documentElement.dataset.intro;',
-      args: [],
-    }));
+  await waitFor('the first-launch animation to finish', () => evaluate('return !document.documentElement.dataset.intro;'));
   if (!previous) {
-    await click(await find('.empty-document-actions button'));
+    await evaluate("document.querySelector('.empty-document-actions button').click();");
   }
   const editor = await find('.cm-content');
   if (previous) {
     assert.ok((await request('GET', base + '/element/' + editor + '/text')).includes(previous));
     assert.ok((await disk()).includes(previous));
   }
-  await click(editor);
-  await request('POST', base + '/element/' + editor + '/value', { text: '\uE010' + next, value: Array.from('\uE010' + next) });
+  assert.ok(await evaluate(`
+    const editor = document.querySelector('.cm-content');
+    editor.focus();
+    const lines = editor.querySelectorAll('.cm-line');
+    const range = document.createRange();
+    range.selectNodeContents(lines[lines.length - 1]);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    return document.execCommand('insertText', false, arguments[0]);
+  `, [next]));
   const saved = await waitFor('the autosaved note', async () => {
     const text = await disk();
     return text.includes(next) && text;
