@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WixLocalization Culture="en-US" Codepage="1252" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="WelcomeDlgTitle">{\WixUI_Font_Bigger}Install Nolora</String>
+  <String Id="WelcomeDlgDescription">Nolora is an offline Markdown notebook. Click Next to choose where to install the app.</String>
+  <String Id="InstallDirDlgTitle">{\WixUI_Font_Title}Choose where to install Nolora</String>
+  <String Id="InstallDirDlgDescription">Choose a folder for the app. You can choose your note library after opening Nolora.</String>
+  <String Id="ExitDialogTitle">{\WixUI_Font_Bigger}Nolora Setup is complete</String>
+  <String Id="ExitDialogDescription">Click Finish to close Nolora Setup.</String>
+  <String Id="LaunchApp">Open Nolora</String>
+  <String Id="DowngradeErrorMessage">A newer version of Nolora is already installed on this computer.</String>
+  <String Id="PathEnvVarFeature">Add the Nolora install folder to PATH so you can open Nolora from the command line.</String>
+  <String Id="InstallAppFeature">Install the Nolora desktop app.</String>
+</WixLocalization>

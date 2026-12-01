@@ -1,7 +1,13 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<WixLocalization Culture="zh-cn" Codepage="936" xmlns="http://schemas.microsoft.com/wix/2006/localization">
-  <String Id="LaunchApp">启动 Nolora</String>
-  <String Id="DowngradeErrorMessage">本机已安装更新版本的 Nolora。</String>
-  <String Id="PathEnvVarFeature">将 Nolora 的安装目录添加到系统 PATH，以便从任意目录运行 Nolora。</String>
-  <String Id="InstallAppFeature">安装 Nolora。</String>
+<WixLocalization Culture="zh-CN" Codepage="936" xmlns="http://schemas.microsoft.com/wix/2006/localization">
+  <String Id="WelcomeDlgTitle">{\WixUI_Font_Bigger}安装 Nolora</String>
+  <String Id="WelcomeDlgDescription">Nolora 是一款离线 Markdown 笔记应用。点击“下一步”选择程序的安装位置。</String>
+  <String Id="InstallDirDlgTitle">{\WixUI_Font_Title}选择 Nolora 的安装位置</String>
+  <String Id="InstallDirDlgDescription">选择存放 Nolora 程序文件的文件夹。打开应用后，再选择你的笔记库。</String>
+  <String Id="ExitDialogTitle">{\WixUI_Font_Bigger}Nolora 安装向导已完成</String>
+  <String Id="ExitDialogDescription">点击“完成”关闭 Nolora 安装向导。</String>
+  <String Id="LaunchApp">打开 Nolora</String>
+  <String Id="DowngradeErrorMessage">这台电脑上已安装更新版本的 Nolora。</String>
+  <String Id="PathEnvVarFeature">将 Nolora 的安装位置加入系统 PATH，以便从命令行启动。</String>
+  <String Id="InstallAppFeature">安装 Nolora 桌面应用。</String>
 </WixLocalization>
