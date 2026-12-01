@@ -5,8 +5,9 @@ use crate::{
     markdown,
 };
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 use uuid::Uuid;
 
@@ -14,6 +15,26 @@ use uuid::Uuid;
 pub(crate) mod pbt;
 #[path = "tests/vault_properties.rs"]
 mod properties;
+
+pub(crate) fn set_modified(path: &Path, modified: SystemTime) -> io::Result<()> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_BACKUP_SEMANTICS, FILE_WRITE_ATTRIBUTES,
+        };
+
+        // Some fixtures set the age of directories as well as ordinary files.
+        fs::OpenOptions::new()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = fs::File::open(path)?;
+
+    file.set_modified(modified)
+}
 
 // Version history goes beside the drafts, as it does under a library's metadata folder.
 fn documents_at(drafts: PathBuf) -> Documents {
