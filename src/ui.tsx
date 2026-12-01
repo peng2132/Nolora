@@ -108,14 +108,15 @@ export function MenuItem({ children, icon, shortcut, selected, danger, context, 
   </Item>;
 }
 
-export function Modal({ open, onOpenChange, title, description, children, className = '', onOpenAutoFocus, closeDisabled }: {
+export function Modal({ open, onOpenChange, title, description, children, className = '', onOpenAutoFocus, onCloseAutoFocus, closeDisabled }: {
   open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string;
   children: ReactNode; className?: string; closeDisabled?: boolean;
   onOpenAutoFocus?: ComponentPropsWithoutRef<typeof Dialog.Content>['onOpenAutoFocus'];
+  onCloseAutoFocus?: ComponentPropsWithoutRef<typeof Dialog.Content>['onCloseAutoFocus'];
 }) {
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal><Dialog.Overlay className="modal-overlay" />
-      <Dialog.Content tabIndex={-1} className={'modal ' + className}
+      <Dialog.Content tabIndex={-1} className={'modal ' + className} onCloseAutoFocus={onCloseAutoFocus}
         onOpenAutoFocus={event => {
           if (onOpenAutoFocus) { onOpenAutoFocus(event); return; }
           event.preventDefault();

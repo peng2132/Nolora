@@ -61,6 +61,19 @@ function checkSiteLabel(path, label) {
 }
 const site = readFileSync('web/index.html', 'utf8');
 const chineseLabel = site.match(/<p\b[^>]*\bdata-i18n="dl\.fine"[^>]*>([\s\S]*?)<\/p>/)?.[1];
+const installers = {
+  mac: `Nolora_${version}_aarch64.dmg`,
+  win: `Nolora_${version}_x64-setup.exe`,
+  linux: `Nolora_${version}_amd64.AppImage`,
+};
+const links = [...site.matchAll(/<a\b[^>]*>/g)].map(match => match[0]);
+for (const [os, installer] of Object.entries(installers)) {
+  const expected = `https://github.com/peng2132/Nolora/releases/download/${tag}/${installer}`;
+  const downloads = links.filter(link => link.match(/\sdata-os="([^"]+)"/)?.[1] === os);
+  if (downloads.length !== 1 || downloads[0].match(/\shref="([^"]+)"/)?.[1] !== expected) {
+    problems.push(`web/index.html must link the ${os} download directly to ${expected}.`);
+  }
+}
 for (const { code } of languages) {
   const label = (await loadLocale(code)).page?.['dl.fine'];
   if (code === 'zh-CN') {

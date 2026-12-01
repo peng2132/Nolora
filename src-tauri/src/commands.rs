@@ -1853,13 +1853,33 @@ async fn reveal_folder(
 }
 
 #[tauri::command]
-fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>) -> Result<()> {
+fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>, caption_theme: Option<String>) -> Result<()> {
     let parsed = match theme.as_deref() {
         Some("light") => Some(tauri::Theme::Light),
         Some("dark") => Some(tauri::Theme::Dark),
         _ => None,
     };
-    window.set_theme(parsed).map_err(|error| Error::new("window", "error.windowTheme").with_param("detail", error.to_string()))
+    window.set_theme(parsed).map_err(|error| Error::new("window", "error.windowTheme").with_param("detail", error.to_string()))?;
+    #[cfg(target_os = "windows")]
+    if let Ok(hwnd) = window.hwnd() {
+        use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR};
+
+        // COLORREF is 0x00bbggrr. These colors match --paper and --ink in styles.css.
+        let (background, text) = match caption_theme.as_deref() {
+            Some("light") => (0x00ffffff, 0x001f1d1d),
+            Some("dark") => (0x001e1e1e, 0x00f7f5f5),
+            _ => (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT),
+        };
+        for (attribute, color) in [(DWMWA_CAPTION_COLOR, background), (DWMWA_TEXT_COLOR, text)] {
+            // Older Windows versions leave the system colors in place when these attributes are unsupported.
+            unsafe {
+                DwmSetWindowAttribute(hwnd.0, attribute as u32, (&color as *const u32).cast(), std::mem::size_of::<u32>() as u32);
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = caption_theme;
+    Ok(())
 }
 
 #[tauri::command]
@@ -1983,28 +2003,34 @@ fn commit_locale(
 fn set_locale(app: AppHandle, host: State<'_, Arc<Host>>, locale: Locale) -> Result<()> {
     let state = app.state::<Mutex<Locale>>();
     let mut current = state.lock().unwrap();
-    let changed = *current != locale;
-    let menu_error = |error: tauri::Error| Error::new("window", "error.menuUpdate").with_param("detail", error.to_string());
-    let menu = changed.then(|| app_menu(&app, locale)).transpose().map_err(menu_error)?;
-    let previous_menu = app.menu();
     let path = host.data.join(locale::PREFERENCE_FILE);
     let (temp, dir) = files::prepare_json(&path, &locale)?;
-    commit_locale(
-        &mut current,
-        locale,
-        || menu.map_or(Ok(()), |menu| app.set_menu(menu).map(|_| ()).map_err(menu_error)),
-        || {
-            if changed {
-                let restored = match previous_menu {
-                    Some(menu) => app.set_menu(menu),
-                    None => app.remove_menu(),
-                };
-                restored.map_err(menu_error)?;
-            }
-            Ok(())
-        },
-        || Ok(temp.persist(path).map_err(|error| error.error).map(|_| ())?),
-    )?;
+    let persist = || Ok(temp.persist(path).map_err(|error| error.error).map(|_| ())?);
+    #[cfg(target_os = "windows")]
+    commit_locale(&mut current, locale, || Ok(()), || Ok(()), persist)?;
+    #[cfg(not(target_os = "windows"))]
+    {
+        let changed = *current != locale;
+        let menu_error = |error: tauri::Error| Error::new("window", "error.menuUpdate").with_param("detail", error.to_string());
+        let menu = changed.then(|| app_menu(&app, locale)).transpose().map_err(menu_error)?;
+        let previous_menu = app.menu();
+        commit_locale(
+            &mut current,
+            locale,
+            || menu.map_or(Ok(()), |menu| app.set_menu(menu).map(|_| ()).map_err(menu_error)),
+            || {
+                if changed {
+                    let restored = match previous_menu {
+                        Some(menu) => app.set_menu(menu),
+                        None => app.remove_menu(),
+                    };
+                    restored.map_err(menu_error)?;
+                }
+                Ok(())
+            },
+            persist,
+        )?;
+    }
     // The durable file is already visible after rename. On a later power loss the next
     // process reads whichever preference survived and uses it for both UI and menu.
     if let Err(error) = files::sync_dir(&dir) {
@@ -2013,6 +2039,13 @@ fn set_locale(app: AppHandle, host: State<'_, Arc<Host>>, locale: Locale) -> Res
     Ok(())
 }
 
+fn initial_locale(data: &Path) -> Locale {
+    files::read_json(&data.join(locale::PREFERENCE_FILE))
+        .unwrap_or(None)
+        .unwrap_or_else(locale::system_locale)
+}
+
+#[cfg(not(target_os = "windows"))]
 fn app_menu(app: &AppHandle, locale: Locale) -> tauri::Result<tauri::menu::Menu<tauri::Wry>> {
     use tauri::menu::{AboutMetadata, Menu, SubmenuBuilder, HELP_SUBMENU_ID, WINDOW_SUBMENU_ID};
 
@@ -2026,7 +2059,7 @@ fn app_menu(app: &AppHandle, locale: Locale) -> tauri::Result<tauri::menu::Menu<
         ..Default::default()
     };
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    #[cfg(target_os = "macos")]
     // Route Quit through the app so the WebView can save before exit.
     let quit = tauri::menu::MenuItem::with_id(
         app,
@@ -2065,11 +2098,6 @@ fn app_menu(app: &AppHandle, locale: Locale) -> tauri::Result<tauri::menu::Menu<
         .text("close-tab", locale.text("tab.close"))
         .text("reopen-tab", locale.text("tab.reopen"))
         .text("close-window", locale.text("native.closeWindow"))
-        .build()?;
-    #[cfg(target_os = "windows")]
-    let file = SubmenuBuilder::new(app, locale.text("native.file"))
-        .close_window_with_text(locale.text("native.closeWindow"))
-        .item(&quit)
         .build()?;
     let edit = SubmenuBuilder::new(app, locale.text("native.edit"))
         .undo_with_text(locale.text("common.undo"))
@@ -2115,7 +2143,7 @@ fn app_menu(app: &AppHandle, locale: Locale) -> tauri::Result<tauri::menu::Menu<
     Menu::with_items(app, &[
         #[cfg(target_os = "macos")]
         &application,
-        #[cfg(any(target_os = "macos", target_os = "windows"))]
+        #[cfg(target_os = "macos")]
         &file,
         &edit,
         #[cfg(target_os = "macos")]
@@ -2128,6 +2156,7 @@ fn app_menu(app: &AppHandle, locale: Locale) -> tauri::Result<tauri::menu::Menu<
 }
 
 /// Menu items that only tell the window what was chosen, as a `menu-action` event.
+#[cfg(not(target_os = "windows"))]
 const MENU_ACTIONS: [&str; 19] = [
     "settings", "new-note", "daily-note", "open-vault", "save", "export-pdf", "export-html",
     "find", "search", "toggle-sidebar", "toggle-source", "read-mode", "outline", "focus-mode",
@@ -2135,7 +2164,7 @@ const MENU_ACTIONS: [&str; 19] = [
 ];
 
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Registered first: a second launch hands over to the running app here and exits.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             if let Some(window) = app.get_webview_window("main") {
@@ -2152,12 +2181,11 @@ pub fn run() {
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_updater::Builder::new().build());
+    #[cfg(not(target_os = "windows"))]
+    let builder = builder
         .menu(|app| {
-            let data = app.path().app_data_dir()?;
-            let initial = files::read_json(&data.join(locale::PREFERENCE_FILE))
-                .unwrap_or(None)
-                .unwrap_or_else(locale::system_locale);
+            let initial = initial_locale(&app.path().app_data_dir()?);
             app.manage(Mutex::new(initial));
             app_menu(app, initial)
         })
@@ -2178,7 +2206,8 @@ pub fn run() {
                 let _ = app.emit_to("main", "menu-action", id);
             }
             _ => (),
-        })
+        });
+    let app = builder
         .setup(|app| {
             #[cfg(target_os = "macos")]
             if let Some(window) = app.get_webview_window("main") {
@@ -2188,6 +2217,8 @@ pub fn run() {
                 let _ = window.with_webview(|webview| unsafe { nolora_install_native_input(webview.inner()) });
             }
             let data = app.path().app_data_dir()?;
+            #[cfg(target_os = "windows")]
+            app.manage(Mutex::new(initial_locale(&data)));
             let cache = app.path().app_cache_dir()?;
             app.manage(Arc::new(Host {
                 data,
@@ -2289,6 +2320,30 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn window_configuration_keeps_windows_native_frame_and_macos_overlay() {
+        use tauri::utils::{config::{self, Config}, platform::Target, TitleBarStyle};
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let config_for = |target| {
+            let (value, _) = config::parse::read_from(target, root).unwrap();
+            serde_json::from_value::<Config>(value).unwrap()
+        };
+        let windows = config_for(Target::Windows);
+        let macos = config_for(Target::MacOS);
+        let window = &windows.app.windows[0];
+        let mac = &macos.app.windows[0];
+        assert_eq!(window.label, "main");
+        assert!(window.decorations && window.resizable && window.maximizable);
+        assert!(window.minimizable && window.closable && !window.transparent);
+        assert!(!window.hidden_title && window.window_effects.is_none());
+        assert!(matches!(window.title_bar_style, TitleBarStyle::Visible));
+        assert_eq!((window.min_width, window.min_height), (mac.min_width, mac.min_height));
+        assert!(!window.drag_drop_enabled && !window.use_https_scheme);
+        assert!(mac.transparent && mac.hidden_title && mac.window_effects.is_some());
+        assert!(matches!(mac.title_bar_style, TitleBarStyle::Overlay));
+    }
 
     #[test]
     fn remote_svg_validation_checks_the_document_and_its_root() {

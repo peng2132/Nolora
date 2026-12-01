@@ -453,11 +453,6 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 .icon-button:hover:not(:disabled), .icon-button[data-state="open"] { background: var(--hover); color: var(--ink); }
 .icon-button:active:not(:disabled) { background: var(--active); }
 .icon-button:focus-visible { color: var(--ink); }
-.icon-button[data-update-available] { position: relative; }
-.icon-button[data-update-available]::after {
-  content: ''; position: absolute; inset-block-start: 3px; inset-inline-end: 3px;
-  width: 6px; height: 6px; border-radius: 50%; background: var(--accent); pointer-events: none;
-}
 :where(.icon-button, .menu-item, .button, .sidebar-nav-item, .tag-row, .folder-link, .open-vault, .sidebar-search,
   .note-row, .dialog-list button, .result-icon, .insert-menu-search,
   .settings-nav button, .settings-options label > span, .settings-shortcuts dt, .block-return) > .lucide {
@@ -989,6 +984,15 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 .search-footer span { display: inline-flex; align-items: center; gap: 3px; }
 .search-footer kbd { display: grid; place-items: center; width: 16px; height: 16px; }
 .search-total { margin-left: auto; text-align: end; }
+
+@media (forced-colors: active) {
+  .sidebar-nav-item[aria-current="page"], .folder-row.selected, .tag-row[aria-current],
+  .note-row.active, .note-row[aria-selected="true"], .settings-nav button[aria-pressed="true"],
+  .search-tabs button[aria-pressed="true"], .search-result.current {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+}
 
 @media (max-width: 1080px) {
   .app-shell, .app-shell.with-list {

@@ -48,7 +48,7 @@
         </button>
         <ul class="lang-list" id="lang-list" role="menu" hidden></ul>
       </div>
-      <a class="btn btn-ghost btn-small" href="#download" data-i18n="nav.download">下载</a>
+      <a class="btn btn-ghost btn-small" href="#download" data-primary-download data-i18n="nav.download">下载</a>
     </div>
   </header>
 
@@ -60,7 +60,7 @@
         <h1 class="display reveal" style="--d:1" data-i18n="hero.title"><span class="line">每一篇笔记</span><span class="line">都是一颗星</span></h1>
         <p class="lede reveal" style="--d:2" data-i18n="hero.lede">用双链把想法连成星座。笔记就是硬盘上的&nbsp;<code>.md</code>&nbsp;文件，离线可用，不用注册。</p>
         <div class="hero-actions reveal" style="--d:3">
-          <a class="btn btn-gold" href="#download">
+          <a class="btn btn-gold" href="#download" data-primary-download>
             <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 3v10m0 0-4-4m4 4 4-4M4 16h12" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>
             <span data-i18n="hero.cta">免费下载</span>
           </a>
@@ -163,17 +163,17 @@
         <h2 class="display display-finale reveal" style="--d:1" data-i18n="dl.title"><span class="line">从第一颗星开始</span></h2>
         <p class="lede reveal" style="--d:2" data-i18n="dl.body"><span class="nw">免费下载，</span><span class="nw">打开一个文件夹，</span><span class="nw">写下第一篇笔记。</span></p>
         <div class="platforms">
-          <a class="platform reveal" style="--d:3" data-os="mac" href="https://github.com/peng2132/Nolora/releases/latest" target="_blank" rel="noopener">
+          <a class="platform reveal" style="--d:3" data-os="mac" href="https://github.com/peng2132/Nolora/releases/download/v0.1.4/Nolora_0.1.4_aarch64.dmg">
             <span class="platform-glyph" aria-hidden="true">⌘</span>
-            <span class="platform-text"><b>macOS</b><small>.dmg</small></span>
+            <span class="platform-text"><b>macOS</b><small>Apple Silicon · .dmg</small></span>
           </a>
-          <a class="platform reveal" style="--d:4" data-os="win" href="https://github.com/peng2132/Nolora/releases/latest" target="_blank" rel="noopener">
+          <a class="platform reveal" style="--d:4" data-os="win" href="https://github.com/peng2132/Nolora/releases/download/v0.1.4/Nolora_0.1.4_x64-setup.exe">
             <span class="platform-glyph" aria-hidden="true"><svg viewBox="0 0 20 20" width="18" height="18"><path d="M3 4.6 9 3.8v5.7H3zm7-.9L17 2.8v6.7h-7zM3 10.5h6v5.7L3 15.4zm7 0h7v6.7l-7-.9z" fill="currentColor"/></svg></span>
-            <span class="platform-text"><b>Windows</b><small>.msi · .exe</small></span>
+            <span class="platform-text"><b>Windows</b><small>x64 · .exe</small></span>
           </a>
-          <a class="platform reveal" style="--d:5" data-os="linux" href="https://github.com/peng2132/Nolora/releases/latest" target="_blank" rel="noopener">
+          <a class="platform reveal" style="--d:5" data-os="linux" href="https://github.com/peng2132/Nolora/releases/download/v0.1.4/Nolora_0.1.4_amd64.AppImage">
             <span class="platform-glyph" aria-hidden="true"><svg viewBox="0 0 20 20" width="18" height="18"><path d="m4 6 4 4-4 4m6 0h6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
-            <span class="platform-text"><b>Linux</b><small>.AppImage · .deb</small></span>
+            <span class="platform-text"><b>Linux</b><small>x64 · AppImage</small></span>
           </a>
         </div>
         <p class="fine reveal" style="--d:6" data-i18n="dl.fine">v0.1.4 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a></p>

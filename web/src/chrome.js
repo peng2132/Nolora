@@ -29,15 +29,16 @@ export function initChrome({ i18n }) {
   }, { rootMargin: '-48% 0px -48% 0px' });
   document.querySelectorAll('[data-scene]').forEach(section => chapters.observe(section));
 
-  // Put the visitor's own platform first and in gold.
-  const ua = (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent || '').toLowerCase();
-  const os = ua.includes('mac') ? 'mac' : ua.includes('win') ? 'win' : ua.includes('linux') && !/android/.test(navigator.userAgent.toLowerCase()) ? 'linux' : '';
-  if (os) {
-    const mine = document.querySelector(`.platform[data-os="${os}"]`);
-    if (mine) {
-      mine.classList.add('is-mine');
-      mine.parentElement.prepend(mine);
-    }
+  // Use the same installer as the matching platform card for the main download buttons.
+  const platform = (navigator.userAgentData?.platform || navigator.platform || navigator.userAgent).toLowerCase();
+  const mobile = navigator.userAgentData?.mobile || /android|iphone|ipad|ipod|cros/i.test(navigator.userAgent)
+    || (platform === 'macintel' && navigator.maxTouchPoints > 1);
+  const os = mobile ? '' : platform.includes('mac') ? 'mac' : platform.includes('win') ? 'win' : platform.includes('linux') ? 'linux' : '';
+  const mine = document.querySelector(`.platform[data-os="${os}"]`);
+  if (mine) {
+    mine.classList.add('is-mine');
+    mine.parentElement.prepend(mine);
+    document.querySelectorAll('[data-primary-download]').forEach(link => { link.href = mine.href; });
   }
 
   const year = document.getElementById('year');

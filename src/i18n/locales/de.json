@@ -7,6 +7,7 @@
   "update.checkFailed": "Updatesuche fehlgeschlagen. Versuche es in Kürze erneut.",
   "update.available": "Nolora {version} ist verfügbar.",
   "update.releaseNotes": "Versionshinweise",
+  "update.noNotes": "Für diese Version sind keine Versionshinweise verfügbar.",
   "update.downloading": "Update wird heruntergeladen…",
   "update.installing": "Notiz wird gespeichert und Update installiert…",
   "update.installFailed": "Update fehlgeschlagen. Versuche es erneut oder öffne die Veröffentlichung auf GitHub.",

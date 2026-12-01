@@ -584,6 +584,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const allowContext = useRef(false);
   const suppressContextUntil = useRef(0);
   const panning = space || rightPan;
+  const activeTool = panning ? 'hand' : tool;
   const topicDrag = useRef<TopicDrag | null>(null);
   const dropHighlight = useRef<HTMLElement | null>(null);
   const [adjusting, setAdjusting] = useState(false);
@@ -1095,6 +1096,8 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   }
 
   function choose(next: Tool) {
+    releaseSpace();
+    endRightPan();
     cancelLayoutAnim();
     cancelPlacement();
     setPicker(null);
@@ -1205,6 +1208,11 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     pointerAt.current = isCanvasTarget(event.target) ? { x: event.clientX, y: event.clientY } : null;
     const pan = rightPanGesture.current;
     if (!pan || pan.id !== event.pointerId) return;
+    // Releasing the right button can leave the pointer down if another button is still held.
+    if (!(event.buttons & 2)) {
+      endRightPan(event);
+      return;
+    }
     const dx = event.clientX - pan.origin.x, dy = event.clientY - pan.origin.y;
     if (!pan.moved && Math.hypot(dx, dy) >= 4) {
       pan.moved = true;
@@ -2835,7 +2843,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     if (key === 'escape') {
       // Esc never leaves the editor: it cancels the tool, then clears the selection, then does nothing.
       run(() => {
-        if (gesture.current || tool !== 'select') choose('select');
+        if (gesture.current || panning || tool !== 'select') choose('select');
         else if (entered.current) {
           // Leaving an opened group selects it whole again.
           entered.current = null;
@@ -2871,7 +2879,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     }
     if (event.code === 'Space' && !target?.matches('button:focus-visible') && !gesture.current) {
       run(() => {
-        if (spaceHeld.current) return;
+        if (spaceHeld.current || event.repeat) return;
         spaceHeld.current = true;
         hidePlacement();
         setSpace(true);
@@ -2923,14 +2931,19 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     const next = toolKey ?? shape ?? (!mind && key === 'c' ? 'connect' : undefined);
     if (next && !event.shiftKey) run(() => choose(next));
   };
+
+  function releaseSpace() {
+    if (!spaceHeld.current) return;
+    spaceHeld.current = false;
+    setSpace(false);
+  }
+
   useEffect(() => {
     alive.current = true;
     const listener = (event: KeyboardEvent) => keyboard.current(event);
-    const releaseSpace = () => {
+    const releasePanning = () => {
+      releaseSpace();
       endRightPan();
-      if (!spaceHeld.current) return;
-      spaceHeld.current = false;
-      setSpace(false);
     };
     const releaseKey = (event: KeyboardEvent) => { if (event.code === 'Space') releaseSpace(); };
     const paste = (event: ClipboardEvent) => paster.current(event);
@@ -2950,7 +2963,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
     };
     window.addEventListener('keydown', listener, true);
     window.addEventListener('keyup', releaseKey, true);
-    window.addEventListener('blur', releaseSpace);
+    window.addEventListener('blur', releasePanning);
     window.addEventListener('paste', paste);
     window.addEventListener('beforepaste', allowPaste);
     surface?.addEventListener('gesturestart', pinchStart, { passive: false });
@@ -2960,7 +2973,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       adjustment.current?.abort();
       window.removeEventListener('keydown', listener, true);
       window.removeEventListener('keyup', releaseKey, true);
-      window.removeEventListener('blur', releaseSpace);
+      window.removeEventListener('blur', releasePanning);
       window.removeEventListener('paste', paste);
       window.removeEventListener('beforepaste', allowPaste);
       surface?.removeEventListener('gesturestart', pinchStart);
@@ -3100,7 +3113,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
 
   function toolButton(value: keyof typeof canvasTools) {
     const { icon: Icon, shortcut, name } = canvasTools[value];
-    return <IconButton key={value} label={name} shortcut={shortcut} aria-pressed={tool === value || (value === 'connect' && tool === 'line')}
+    return <IconButton key={value} label={name} shortcut={shortcut} aria-pressed={activeTool === value || (value === 'connect' && activeTool === 'line')}
       onMouseDown={event => event.preventDefault()} onClick={() => choose(value)}>
       <Icon size={18} />
     </IconButton>;
@@ -3111,7 +3124,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
   const topicHasChildren = topicSelected && !!topicTree(graph.current).children.get(topicSelected.id)?.length;
   const contextEdge = context?.edge;
   const canvasContent = <div ref={canvas} tabIndex={-1} className="block-canvas" data-kind={initial.kind}
-    data-tool={panning ? 'hand' : tool} data-right-pan={rightPan || undefined} data-relating={relatingFrom ? 'true' : undefined}
+    data-tool={activeTool} data-right-pan={rightPan || undefined} data-relating={relatingFrom ? 'true' : undefined}
     data-placement={!panning && isShapeTool(tool)} data-adjusting={adjusting} data-multiple={selection > 1}
     onContextMenuCapture={canvasContext}
     onDragOver={dragOverCanvas} onDrop={dropOnCanvas}
@@ -3140,7 +3153,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
       onSelectionDragStart={(_, nodes) => beginDrag(undefined, nodes)}
       onSelectionDrag={(event, nodes) => { snapDrag(event, nodes); carryDrag(nodes); }} onSelectionDragStop={endDrag}
       onSelectionStart={() => { marquee.current = null; }} onSelectionEnd={finishMarquee}
-      onNodeDoubleClick={(_, node) => { if (tool === 'select' && !enterGroup(node.id)) startText(node.data.node); }}
+      onNodeDoubleClick={(_, node) => { if (activeTool === 'select' && !enterGroup(node.id)) startText(node.data.node); }}
       onNodeClick={(event, node) => {
         if (relatingRef.current && node.data.node.topicView) {
           completeRelating(node.id);
@@ -3174,7 +3187,7 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
         selectGroups();
       }}
       onEdgeDoubleClick={(_, edge) => {
-        if (tool !== 'select' || edge.data?.edge.branch) return;
+        if (activeTool !== 'select' || edge.data?.edge.branch) return;
         const group = groupIndex(graph.current).get('e:' + edge.id);
         if (group && group !== entered.current) {
           entered.current = group;
@@ -3295,13 +3308,13 @@ function GraphScene({ initial, onChange, onExit, loadImage, pickImage, saveImage
           <Search size={18} />
         </IconButton>
       </> : <>
-        <ShapePicker open={picker === 'shapes'} active={isGraphShape(tool)} defaultCategory={board ? '基础图形' : '流程图'}
+        <ShapePicker open={picker === 'shapes'} active={isGraphShape(activeTool)} defaultCategory={board ? '基础图形' : '流程图'}
           onOpenChange={open => togglePicker('shapes', open)} onPick={choose} />
         {tools.map(value => value === 'note'
-          ? <NotePicker key={value} open={picker === 'notes'} active={tool === 'note'} shortcut={canvasKeys.note} value={noteColor}
+          ? <NotePicker key={value} open={picker === 'notes'} active={activeTool === 'note'} shortcut={canvasKeys.note} value={noteColor}
               onOpenChange={open => togglePicker('notes', open)} onPick={color => { setNoteColor(color); choose('note'); }} />
           : value === 'pen'
-            ? <PenPicker key={value} open={picker === 'pen'} active={tool === 'pen'} shortcut={canvasKeys.pen} value={pen}
+            ? <PenPicker key={value} open={picker === 'pen'} active={activeTool === 'pen'} shortcut={canvasKeys.pen} value={pen}
                 onOpenChange={open => togglePicker('pen', open)} onChange={choosePen} />
             : toolButton(value))}
       </>}

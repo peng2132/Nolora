@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { desktop, mac, modifier, native } from './desktop';
 import { releasesUrl, type DesktopUpdate } from './desktop-update';
+import { UpdateActions } from './update-prompt';
 import { exampleSession } from './examples';
 import { CopyIcon, EditIcon, RevealIcon } from './icons';
 import { formatMessage, formatNumber, isLocale, languages, t, type MessageKey } from './i18n';
@@ -66,7 +67,7 @@ function InlineConfirm({ text, action, busy, onCancel, onConfirm, children }: {
 
 const emptyJson = (text: string) => !text.trim() || text.replace(/\s+/g, '') === '{}';
 
-export function SettingsDialog({ open, onOpenChange, settings, vault, session, onOpenVault, onOpenRestored, onRevealVault, notify, flush, updater, templates = [] }: {
+export function SettingsDialog({ open, onOpenChange, settings, vault, session, onOpenVault, onOpenRestored, onRevealVault, notify, flush, updater, showUpdateDetails, templates = [] }: {
   open: boolean;
   /** Paths of the notes in the template folder. */
   templates?: string[];
@@ -79,6 +80,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   onOpenRestored?(path: string): void;
   onRevealVault?(): void;
   updater: DesktopUpdate | null;
+  showUpdateDetails: (opener: HTMLButtonElement) => void;
   notify?(message: string): void;
   /** Writes unsaved editor text to disk, so storage tools see the notes as they are now. */
   flush?(): Promise<void>;
@@ -691,7 +693,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 </div>)}
               </dl>
             </section>)}
-            {section === 'updates' && <SoftwareUpdates updater={updater} />}
+            {section === 'updates' && <SoftwareUpdates updater={updater} showDetails={showUpdateDetails} />}
           </div>
         </div>
       </div>
@@ -707,7 +709,7 @@ function Field({ label, hint, stack, children }: { label: ReactNode; hint?: stri
   </label>;
 }
 
-function SoftwareUpdates({ updater }: { updater: DesktopUpdate | null }) {
+function SoftwareUpdates({ updater, showDetails }: { updater: DesktopUpdate | null; showDetails: (opener: HTMLButtonElement) => void }) {
   const { status = 'idle', version = buildVersion, availableVersion, noticeVersion, installing, manualInstall, progress } = updater ?? {};
   const hasActions = availableVersion && status !== 'checking' && !installing;
   const message = status === 'idle' ? null : status === 'available'
@@ -727,14 +729,12 @@ function SoftwareUpdates({ updater }: { updater: DesktopUpdate | null }) {
         <p role={status.endsWith('Failed') ? 'alert' : 'status'}>{message}</p>
         {status === 'downloading' && <progress max={100} value={progress} aria-label={t('update.downloading')} />}
         {manualInstall && hasActions && <p>{t('update.msiLanguage')}</p>}
-        {!manualInstall && hasActions && <button type="button" className="text-button" onClick={updater.openRelease}>{t('update.releaseNotes')}</button>}
+        {hasActions && <button type="button" className="text-button" aria-haspopup="dialog"
+          onClick={event => showDetails(event.currentTarget)}>{t('update.releaseNotes')}</button>}
       </div>
-      {hasActions && <span className="mac-row-actions">
-        {noticeVersion && <button type="button" className="button" onClick={updater.defer}>{t('update.later')}</button>}
-        {manualInstall
-          ? <button type="button" className="button primary" onClick={updater.openRelease}>{t('update.viewRelease')}</button>
-          : <button type="button" className="button primary" onClick={updater.install}>{t('update.install')}</button>}
-      </span>}
+      {hasActions && <div className="mac-row-actions">
+        <UpdateActions updater={updater} onLater={noticeVersion ? updater.defer : undefined} />
+      </div>}
     </div>}
   </div>;
 }

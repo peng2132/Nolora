@@ -7,6 +7,7 @@
   "update.checkFailed": "檢查更新失敗，請稍後重試。",
   "update.available": "Nolora {version} 已發行。",
   "update.releaseNotes": "發行說明",
+  "update.noNotes": "這個版本未提供更新說明。",
   "update.downloading": "正在下載更新…",
   "update.installing": "正在儲存筆記並安裝更新…",
   "update.installFailed": "更新失敗。請重試，或前往 GitHub 發行頁下載安裝程式。",

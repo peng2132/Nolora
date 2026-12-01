@@ -1,11 +1,11 @@
 import { t } from './i18n';
-import { mac, modifier } from './desktop';
+import { mac, modifier, windowsNative } from './desktop';
 
 /** What the window can be asked to do from a shortcut or from the native menu (`menu-action`). */
 export const shellCommands = [
   'new-note', 'daily-note', 'open-vault', 'save', 'export-pdf', 'export-html', 'find', 'search', 'search-body',
   'toggle-sidebar', 'toggle-source', 'read-mode', 'outline', 'focus-mode', 'back', 'forward', 'settings',
-  'close-tab', 'reopen-tab', 'history',
+  'close-tab', 'reopen-tab', 'history', 'close-window',
 ] as const;
 type Digit = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
 /** `tab-9` is the last tab, as in browsers. */
@@ -31,6 +31,7 @@ export function shortcutCommand(event: KeyboardEvent): ShellCommand | null {
   const command = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
   if (!command || event.altKey) return null;
   const key = event.key.toLowerCase();
+  if (windowsNative && !event.shiftKey && key === 'q') return 'close-window';
   if (mac && !event.shiftKey) {
     if (key === '[') return 'back';
     if (key === ']') return 'forward';
@@ -53,6 +54,7 @@ export const shortcutGroups = (): { name: string; items: [label: string, keys: s
     [t('tab.openInNew'), mac ? t('shortcuts.clickSidebarMiddleClick') : t('shortcuts.ctrlClickSidebarMiddleClick')], [t('tab.close'), keys('W')],
     [t('tab.reopen'), keys('⇧', 'T')], [t('shortcuts.switchTab18OrLastTab'), keys('1') + ' … ' + keys('9')],
     [t('shortcuts.selectMultipleNotesInList'), t('shortcuts.clickClick', { value: (mac ? '⌘' : 'Ctrl') })],
+    ...(windowsNative ? [[t('native.quit'), keys('Q')] as [string, string]] : []),
   ] },
   { name: t('common.view'), items: [
     [t('native.toggleSource'), keys('E')], [t('editor.readMode'), keys('⇧', 'R')], [t('editor.outline'), keys('⇧', 'O')],

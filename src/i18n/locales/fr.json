@@ -7,6 +7,7 @@
   "update.checkFailed": "Échec de la recherche de mises à jour. Réessayez dans un instant.",
   "update.available": "Nolora {version} est disponible.",
   "update.releaseNotes": "Notes de version",
+  "update.noNotes": "Cette version ne comporte aucune note de mise à jour.",
   "update.downloading": "Téléchargement de la mise à jour…",
   "update.installing": "Enregistrement de la note et installation de la mise à jour…",
   "update.installFailed": "Échec de la mise à jour. Réessayez ou ouvrez la page de la version sur GitHub.",

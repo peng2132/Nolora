@@ -10,6 +10,8 @@ if (!directory || !/^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(tag ?? '')
 
 const version = tag.slice(1);
 const release = `https://github.com/${repository}/releases/download/${tag}`;
+const notes = readFileSync(new URL(`../docs/releases/${tag}.md`, import.meta.url), 'utf8').trim();
+if (!notes) throw new Error(`Release notes for ${tag} are empty.`);
 const publicKey = Buffer.from(process.env.NOLORA_UPDATER_PUBLIC_KEY ?? '', 'base64').toString('utf8').trimEnd().split(/\r?\n/)[1];
 if (!publicKey) throw new Error('Set NOLORA_UPDATER_PUBLIC_KEY to the contents of the Tauri .pub file.');
 
@@ -41,7 +43,7 @@ try {
     execFileSync('minisign', ['-Vm', path, '-x', signatureFile, '-P', publicKey, '-q'], { stdio: 'inherit' });
     platforms[platform] = { url: `${release}/${encodeURIComponent(filename)}`, signature };
   }
-  writeFileSync(join(directory, 'latest.json'), `${JSON.stringify({ version, platforms }, null, 2)}\n`);
+  writeFileSync(join(directory, 'latest.json'), `${JSON.stringify({ version, notes, platforms }, null, 2)}\n`);
 } finally {
   rmSync(scratch, { recursive: true, force: true });
 }

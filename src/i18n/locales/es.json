@@ -7,6 +7,7 @@
   "update.checkFailed": "No se pudieron buscar actualizaciones. Vuelve a intentarlo en un momento.",
   "update.available": "Nolora {version} está disponible.",
   "update.releaseNotes": "Notas de la versión",
+  "update.noNotes": "Esta versión no incluye notas.",
   "update.downloading": "Descargando la actualización…",
   "update.installing": "Guardando la nota e instalando la actualización…",
   "update.installFailed": "Error al actualizar. Inténtalo de nuevo o abre la versión en GitHub.",

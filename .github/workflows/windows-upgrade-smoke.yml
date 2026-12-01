@@ -1,0 +1,85 @@
+name: Windows in-app update smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      from_version:
+        description: Installed release version without v
+        required: true
+        type: string
+      to_version:
+        description: Expected public Latest version without v
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  upgrade:
+    name: In-app upgrade (${{ matrix.installer }})
+    runs-on: windows-2025
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [nsis, en-US, zh-CN]
+    env:
+      FROM_VERSION: ${{ inputs.from_version }}
+      TO_VERSION: ${{ inputs.to_version }}
+      INSTALLER: ${{ matrix.installer }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install the earlier public version on the disposable runner
+        shell: pwsh
+        run: |
+          if ($env:FROM_VERSION -notmatch '^\d+\.\d+\.\d+$' -or $env:TO_VERSION -notmatch '^\d+\.\d+\.\d+$' -or
+              [version]$env:FROM_VERSION -ge [version]$env:TO_VERSION) { throw 'Supply two increasing release versions.' }
+          $name = if ($env:INSTALLER -eq 'nsis') { "Nolora_${env:FROM_VERSION}_x64-setup.exe" } else {
+            "Nolora_${env:FROM_VERSION}_x64_${env:INSTALLER}.msi"
+          }
+          $base = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:FROM_VERSION"
+          $package = Join-Path $env:RUNNER_TEMP $name
+          $sums = Join-Path $env:RUNNER_TEMP SHA256SUMS.txt
+          Invoke-WebRequest "$base/$name" -OutFile $package
+          Invoke-WebRequest "$base/SHA256SUMS.txt" -OutFile $sums
+          $pattern = '^([0-9a-fA-F]{64})\s+\*?(?:\./)?' + [regex]::Escape($name) + '$'
+          $matchesForPackage = @(Select-String -LiteralPath $sums -Pattern $pattern)
+          if ($matchesForPackage.Count -ne 1 -or $matchesForPackage[0].Matches[0].Groups[1].Value -ne (Get-FileHash $package).Hash) {
+            throw "Checksum did not match $name"
+          }
+          $folder = Join-Path $env:RUNNER_TEMP NoloraUpdateInstall
+          if ($env:INSTALLER -eq 'nsis') {
+            $install = Start-Process $package -ArgumentList '/S', "/D=$folder" -PassThru -Wait
+          } else {
+            $install = Start-Process msiexec.exe -ArgumentList '/i', ('"{0}"' -f $package), '/qn', '/norestart',
+              ('INSTALLDIR="{0}"' -f $folder) -PassThru -Wait
+          }
+          if ($install.ExitCode -notin @(0, 3010)) { throw "Installer returned $($install.ExitCode)" }
+          $app = @(
+            (Join-Path $folder 'Nolora.exe'),
+            (Join-Path $env:ProgramFiles 'Nolora/Nolora.exe'),
+            (Join-Path $env:LOCALAPPDATA 'Nolora/Nolora.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (!$app -or (Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $env:FROM_VERSION) {
+            throw "The installed Nolora binary must be $env:FROM_VERSION."
+          }
+          "NOLORA_SMOKE_APP=$app" >> $env:GITHUB_ENV
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $policy -Force | Out-Null
+          New-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -Value '--remote-debugging-port=39148' -PropertyType String -Force | Out-Null
+      - name: Update from Nolora and reopen a synthetic note after automatic restart
+        run: node scripts/windows-updater-smoke.mjs
+      - name: Clear the temporary WebView2 policy
+        if: always()
+        shell: pwsh
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          if (Test-Path $policy) { Remove-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -ErrorAction SilentlyContinue }
