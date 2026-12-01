@@ -31,6 +31,10 @@
     "windows": {
       "nsis": {
         "languages": ["English", "SimpChinese"],
+        "customLanguageFiles": {
+          "English": "installer/nsis-en.nsh",
+          "SimpChinese": "installer/nsis-zh-CN.nsh"
+        },
         "displayLanguageSelector": true,
         "installerHooks": "installer/language-dialog.nsh",
         "installerIcon": "icons/icon.ico",
@@ -40,7 +44,7 @@
       "wix": {
         "upgradeCode": "90254d4a-0681-54f3-a64b-ad0f5f231c5f",
         "language": {
-          "en-US": {},
+          "en-US": { "localePath": "installer/en-US.wxl" },
           "zh-CN": { "localePath": "installer/zh-CN.wxl" }
         },
         "bannerPath": "installer/wix-banner.bmp",
@@ -50,9 +54,9 @@
     "macOS": {
       "dmg": {
         "background": "installer/macos-background.png",
-        "windowSize": { "width": 660, "height": 410 },
-        "appPosition": { "x": 175, "y": 223 },
-        "applicationFolderPosition": { "x": 485, "y": 223 }
+        "windowSize": { "width": 720, "height": 438 },
+        "appPosition": { "x": 184, "y": 218 },
+        "applicationFolderPosition": { "x": 536, "y": 218 }
       }
     }
   },
