@@ -24,7 +24,8 @@ const note = 'Smoke.md';
 const marker = 'Synthetic text entered before applying an update.';
 const notePath = join(path, note);
 const board = { version: 1, kind: 'board', nodes: [{ id: 'Plan', x: 0, y: 0, label: 'Plan', shape: 'process' }], edges: [] };
-await writeFile(notePath, '# Windows update smoke\n\n' + (probe ? '```nolora-block\n' + JSON.stringify(board) + '\n```\n' : ''));
+const checkBoard = INSTALLER === 'nsis' && (probe || !['0.1.2', '0.1.3', '0.1.4'].includes(TO_VERSION));
+await writeFile(notePath, '# Windows update smoke\n\n' + (checkBoard ? '```nolora-block\n' + JSON.stringify(board) + '\n```\n\n' : ''));
 await writeFile(join(appData, 'language.json'), JSON.stringify('en'));
 await writeFile(join(appData, 'libraries.json'), JSON.stringify({
   active: vaultId,
@@ -80,7 +81,7 @@ try {
   if (!legacyMsi) assert.equal(installed.target, expectedTarget);
   if (probe) {
     console.log('Installed Nolora ' + installed.version + ' selected its automatic updater target ' + expectedTarget + '.');
-    if (INSTALLER === 'nsis') await checkWhiteboard(previous.page);
+    if (checkBoard) await checkWhiteboard(previous.page);
     void previous.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('finish_close', {})).catch(() => {});
     await until('candidate to close', 15_000, () => old.exitCode !== null);
     assert.equal(await oldExit, 0);
@@ -155,6 +156,7 @@ async function exerciseUpgrade(legacyMsi) {
   }
   await updated.page.locator('.cm-content').getByText(marker, { exact: true }).waitFor();
   assert.ok((await readFile(notePath, 'utf8')).includes(marker));
+  if (checkBoard) await checkWhiteboard(updated.page);
   console.log('Nolora ' + FROM_VERSION + (legacyMsi ? ' migrated via its matching MSI to ' : ' updated in-app and restarted into ') +
     TO_VERSION + ' and reopened the edited note.');
   void updated.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('finish_close', {})).catch(() => {});
