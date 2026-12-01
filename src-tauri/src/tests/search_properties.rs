@@ -1,5 +1,5 @@
 use super::*;
-use crate::tests::pbt;
+use crate::tests::{pbt, set_modified};
 use proptest::prelude::*;
 use std::fs;
 
@@ -162,7 +162,7 @@ proptest! {
 
         let staged = if use_atomic_replace { root.join("staged") } else { file.clone() };
         fs::write(&staged, make_text("newword")).unwrap();
-        fs::File::open(&staged).unwrap().set_modified(modified).unwrap();
+        set_modified(&staged, modified).unwrap();
         if use_atomic_replace {
             fs::rename(staged, &file).unwrap();
         }
@@ -228,7 +228,7 @@ proptest! {
         prop_assert!(metadata().is_none());
         let staged = if atomic { vault.root_path.join("staged") } else { file.clone() };
         fs::write(&staged, &after).unwrap();
-        fs::File::open(&staged).unwrap().set_modified(modified).unwrap();
+        set_modified(&staged, modified).unwrap();
         if atomic { fs::rename(staged, &file).unwrap(); }
         for &(mode, old, new) in &pairs {
             prop_assert!(paths(mode, old).is_empty());

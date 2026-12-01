@@ -394,7 +394,18 @@ proptest! {
         prop_assert!(preferences.favorites.is_empty() && preferences.last_path.is_none());
         prop_assert!(!file.exists());
         let aside = run.path().join(format!("{record}.json.corrupt"));
-        prop_assert_eq!(fs::read(&aside).unwrap(), bytes);
+        prop_assert_eq!(&fs::read(&aside).unwrap(), &bytes);
+
+        let second = b"{damaged again";
+        fs::write(&file, second).unwrap();
+        let _: library::Preferences = files::read_json_or_default(&file).unwrap();
+        prop_assert!(!file.exists());
+        prop_assert_eq!(&fs::read(&aside).unwrap(), &bytes);
+        let kept: Vec<_> = fs::read_dir(run.path()).unwrap().map(|entry| entry.unwrap().path()).collect();
+        prop_assert_eq!(kept.len(), 2);
+        prop_assert!(kept.iter().all(|path| path.extension().is_some_and(|ext| ext == "corrupt")));
+        prop_assert!(kept.iter().any(|path| fs::read(path).unwrap() == second));
+
         let value = serde_json::json!({"favorites": ["恢复.md"], "recent": [],
             "lastPath": "恢复.md", "draftId": null});
         files::atomic_json(&file, &value).unwrap();

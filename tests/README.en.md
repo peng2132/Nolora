@@ -46,7 +46,10 @@ Set `FC_PATH` to the path printed by the failure. Filter by test ID, then pass t
 | Saving lost the BOM, CRLF line endings, the final newline state, or the original bytes of a legacy-encoded file | R01, R06 |
 | File collisions, a stale revision, or a system refusal to trash a file damaged the source or a same-name destination | R12 |
 | Restoring a backup overwrote an existing folder, or a damaged archive left a partial restore | R09 |
-| Corrupt settings or preferences prevented recovery, and repeated close requests reset an already confirmed state | R13, R14 |
+| Corrupt records prevented recovery or overwrote earlier quarantined copies, and repeated close requests reset an already confirmed state | R13, R14 |
+| Opening a draft read-only moved files that belonged to an interrupted save | R15 |
+| An unreadable note could let an incomplete automatic backup replace the last complete archive | R16 |
+| Windows treated an occupied write lock as an error when opening a library | `another_instance_cannot_acquire_the_same_write_lock` |
 | An unsupported system language fell back to Simplified Chinese or caused a later supported language to be ignored | L01, U10 |
 | A fresh desktop launch opened the example library instead of waiting for a folder, including after the file picker was canceled | U14 |
 | Rich-text context queries exceeded document bounds, composition replaced the wrong range, old actions were submitted twice, or candidate confirmation and Enter were combined incorrectly in undo history | N01, N02, N04 |

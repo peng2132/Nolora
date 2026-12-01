@@ -1351,6 +1351,7 @@ pub fn start_index(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tests::set_modified;
 
     mod properties {
         include!("tests/library_properties.rs");
@@ -1461,7 +1462,7 @@ mod tests {
                 Some(bytes) => fs::write(&file, bytes).unwrap(),
                 None => fs::create_dir(&file).unwrap(),
             }
-            fs::File::open(&file).unwrap().set_modified(old).unwrap();
+            set_modified(&file, old).unwrap();
             file
         };
         let name = |kind: &str| files::hidden_name(Uuid::new_v4(), kind);
@@ -1471,7 +1472,7 @@ mod tests {
         let unknown = leftover(&name("write"), Some("可能是唯一的一份".as_bytes()));
         let holding = leftover(&name("trash"), None);
         fs::write(holding.join("被移走.md"), "x").unwrap();
-        fs::File::open(&holding).unwrap().set_modified(old).unwrap();
+        set_modified(&holding, old).unwrap();
         let recent = path.join("子").join(name("img"));
         fs::write(&recent, "new").unwrap();
 

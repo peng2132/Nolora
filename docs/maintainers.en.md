@@ -4,7 +4,7 @@
 
 ## CI and the main branch
 
-The [regression workflow](../.github/workflows/regression.yml) runs on pull requests and updates to `main`. It can also run on demand. Ubuntu checks the frontend build, unit tests, and Chromium interactions. macOS and Linux run the full Rust suite. macOS also tests the native input bridge and app icon. Windows runs the Rust regressions for creating and saving notes, recovering drafts, handling outside edits, and preserving legacy-encoded originals. `Nolora CI` combines these results.
+The [regression workflow](../.github/workflows/regression.yml) runs on pull requests and updates to `main`. It can also run on demand. Ubuntu checks the frontend build, unit tests, and Chromium interactions. Windows, macOS, and Linux run every applicable Rust test, including file locks, note recovery, moves, attachments, and backup restores. macOS also tests the native input bridge and app icon. `Nolora CI` combines these results.
 
 1. Once the regression workflow and its tests reach `main`, verify that `Nolora CI` passes on a PR.
 2. In GitHub, open **Settings → Rules → Rulesets** and import the [main branch rules](../.github/rulesets/main.json). Confirm that they apply to `main` and that the required check comes from GitHub Actions, then enable them. Changes go through PRs with review threads resolved. The rules block force pushes and deletion of `main`. There is no minimum approval count at present. `CODEOWNERS` assigns reviewers.
