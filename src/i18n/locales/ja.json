@@ -7,6 +7,7 @@
   "update.checkFailed": "アップデートの確認に失敗しました。しばらくしてから再試行してください。",
   "update.available": "Nolora {version} が利用できます。",
   "update.releaseNotes": "リリースノート",
+  "update.noNotes": "このバージョンのリリースノートはありません。",
   "update.downloading": "アップデートをダウンロードしています…",
   "update.installing": "ノートを保存してアップデートをインストールしています…",
   "update.installFailed": "アップデートに失敗しました。再試行するか、GitHub のリリースを開いてください。",

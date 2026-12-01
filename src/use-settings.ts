@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { desktop, native } from './desktop';
+import { desktop, native, windowsNative } from './desktop';
 import { applyLocale, loadLocale, t, type Locale } from './i18n';
 import { useLocale } from './i18n/use-locale';
 import { prefersReducedMotion } from './motion';
@@ -62,9 +62,11 @@ export function useSettings() {
 
   useLayoutEffect(() => {
     const media = matchMedia('(prefers-color-scheme: dark)');
+    const contrast = windowsNative ? matchMedia('(forced-colors: active)') : null;
     function apply() {
       const root = document.documentElement;
       const next = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
+      if (contrast) void desktop.setWindowTheme(theme, contrast.matches ? null : next);
       if (root.dataset.theme === next) return;
       // A whole window turning from light to dark in one frame is a flash; cross-fade it instead.
       // The first paint sets the theme directly, and reduced motion keeps the instant switch.
@@ -77,11 +79,13 @@ export function useSettings() {
     }
     apply();
     localStorage.setItem('nolora.theme', theme);
-    void desktop.setWindowTheme(theme);
-    if (theme === 'system') {
-      media.addEventListener('change', apply);
-      return () => media.removeEventListener('change', apply);
-    }
+    if (!contrast) void desktop.setWindowTheme(theme);
+    if (theme === 'system') media.addEventListener('change', apply);
+    contrast?.addEventListener('change', apply);
+    return () => {
+      media.removeEventListener('change', apply);
+      contrast?.removeEventListener('change', apply);
+    };
   }, [theme]);
 
   useLayoutEffect(() => localStorage.removeItem('nolora.palette'), []);

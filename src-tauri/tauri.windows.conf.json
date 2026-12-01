@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "app": {
+    "windows": [
+      { "label": "main", "title": "Nolora", "width": 1350, "height": 880,
+        "minWidth": 700, "minHeight": 530, "decorations": true, "transparent": false,
+        "useHttpsScheme": false, "dragDropEnabled": false }
+    ]
+  }
+}

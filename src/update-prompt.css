@@ -1,0 +1,50 @@
+.update-card {
+  flex: none;
+  display: grid;
+  gap: 9px;
+  margin: 0 9px 7px;
+  padding: 9px;
+  border: var(--hairline) solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow-sm);
+  font-size: 12px;
+}
+.update-card-header {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+}
+.update-card-mark { flex: none; margin-block-start: 1px; color: var(--accent); }
+.update-card-title { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.update-card-header .text-button { padding: 2px 0 0; text-align: start; font-size: 12px; }
+.update-actions { display: flex; flex-wrap: wrap; gap: 5px; }
+.update-card .update-actions .button { min-height: 27px; padding: 3px 7px; font-size: 12px; white-space: normal; }
+.update-card .update-actions .primary { flex: 1 1 auto; }
+.update-card-float { position: fixed; inset: auto auto 32px 12px; width: min(232px, calc(100% - 24px)); z-index: 27; }
+.update-card-float .update-card { margin: 0; }
+.update-progress { display: grid; gap: 4px; }
+.update-progress p { margin: 0; color: var(--ink-muted); }
+.update-progress p[role="alert"] { color: var(--danger); }
+.update-progress progress { width: 100%; accent-color: var(--accent); }
+.update-notes-body {
+  max-height: min(46vh, 410px);
+  overflow: auto;
+  padding: 12px 14px;
+  border: var(--hairline) solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  font-size: 13.5px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.update-notes-body > :first-child { margin-block-start: 0; }
+.update-notes-body > :last-child { margin-block-end: 0; }
+.update-notes-body ul, .update-notes-body ol { padding-inline-start: 21px; }
+.update-notes-body li + li { margin-block-start: 5px; }
+.update-notes-body pre { overflow: auto; }
+.update-notes-empty { margin: 9px 0; color: var(--ink-muted); font-size: 13px; }
+.update-notes-dialog .update-progress { margin-block-start: 12px; font-size: 13px; }
+.update-notes-footer { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 8px; margin-block-start: 13px; }
+.update-notes-footer .text-button { margin-inline-end: auto; font-size: 12.5px; }

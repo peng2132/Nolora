@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { check, type Update } from '@tauri-apps/plugin-updater';
 import { desktop, type DesktopUpdateInfo } from './desktop';
 
@@ -14,6 +14,7 @@ export function useDesktopUpdate(installAfterSaving: (install: () => Promise<voi
   const [deferredVersion, setDeferredVersion] = useState<string>();
   const active = useRef(false);
   const pending = useRef(false);
+  const downloaded = useRef<Update | undefined>(undefined);
 
   useEffect(() => {
     active.current = true;
@@ -22,7 +23,10 @@ export function useDesktopUpdate(installAfterSaving: (install: () => Promise<voi
     }).catch(console.error);
     return () => { active.current = false; };
   }, []);
-  useEffect(() => () => { void update?.close().catch(console.error); }, [update]);
+  useEffect(() => () => {
+    if (downloaded.current === update) downloaded.current = undefined;
+    void update?.close().catch(console.error);
+  }, [update]);
 
   const checkNow = useCallback(async (manual: boolean) => {
     if (!info || pending.current) return;
@@ -54,45 +58,57 @@ export function useDesktopUpdate(installAfterSaving: (install: () => Promise<voi
     return () => { window.clearTimeout(start); window.clearInterval(interval); };
   }, [info, checkNow]);
 
-  async function install() {
+  const install = useCallback(async () => {
     if (!info || !update || info.manualInstall || pending.current) return;
     pending.current = true;
-    setProgress(undefined);
-    setStatus('downloading');
-    let total = 0;
-    let loaded = 0;
     try {
-      await update.download(event => {
-        if (event.event === 'Started') total = event.data.contentLength ?? 0;
-        if (event.event === 'Progress' && total > 0) {
-          loaded += event.data.chunkLength;
-          setProgress(Math.min(100, Math.floor(loaded * 100 / total)));
+      // If saving the note failed last time, the verified download can be used again.
+      if (downloaded.current !== update) {
+        setProgress(undefined);
+        setStatus('downloading');
+        let total = 0;
+        let loaded = 0;
+        await update.download(event => {
+          if (!active.current) return;
+          if (event.event === 'Started') total = event.data.contentLength ?? 0;
+          if (event.event === 'Progress' && total > 0) {
+            loaded += event.data.chunkLength;
+            setProgress(Math.min(100, Math.floor(loaded * 100 / total)));
+          }
+        }, { timeout: 5 * 60 * 1000 });
+        if (!active.current) {
+          await update.close().catch(() => {});
+          return;
         }
-      }, { timeout: 5 * 60 * 1000 });
+        downloaded.current = update;
+      }
       setStatus('installing');
       const installed = await installAfterSaving(async () => {
-        await update.install();
+        if (!active.current) return;
+        downloaded.current = undefined;
+        await update.install({ restartAfterInstall: true });
         // The Windows installer exits the app and takes care of relaunching it.
         if (info.restartAfterInstall) await desktop.finishClose(true);
       });
-      if (!installed) setStatus('installFailed');
+      if (!installed && active.current) setStatus('installFailed');
     } catch (error) {
       console.error(error);
-      setStatus('installFailed');
+      if (active.current) setStatus('installFailed');
     } finally {
       pending.current = false;
     }
-  }
+  }, [info, update, installAfterSaving]);
 
-  function openRelease() {
+  const openRelease = useCallback(() => {
     if (!update) return;
     void desktop.openExternal(`${releasesUrl}/tag/v${encodeURIComponent(update.version)}`).catch(console.error);
-  }
+  }, [update]);
 
-  return info ? {
+  return useMemo(() => info ? {
     version: info.version,
     availableVersion: update?.version,
     noticeVersion: update?.version === deferredVersion ? undefined : update?.version,
+    notes: update?.body,
     manualInstall: info.manualInstall,
     installing: status === 'downloading' || status === 'installing',
     status,
@@ -101,7 +117,7 @@ export function useDesktopUpdate(installAfterSaving: (install: () => Promise<voi
     install: () => void install(),
     defer: () => setDeferredVersion(update?.version),
     openRelease,
-  } : null;
+  } : null, [info, update, deferredVersion, status, progress, checkNow, install, openRelease]);
 }
 
 export type DesktopUpdate = NonNullable<ReturnType<typeof useDesktopUpdate>>;

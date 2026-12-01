@@ -7,6 +7,7 @@
   "update.checkFailed": "Update check failed. Try again in a moment.",
   "update.available": "Nolora {version} is available.",
   "update.releaseNotes": "Release notes",
+  "update.noNotes": "This release does not include notes.",
   "update.downloading": "Downloading update…",
   "update.installing": "Saving your note and installing the update…",
   "update.installFailed": "Update failed. Try again or open the release on GitHub.",

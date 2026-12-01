@@ -26,6 +26,7 @@ import { isFileLink } from './live-markdown';
 import { readHeadings, tagCounts, type CompletionCatalog } from './link-complete';
 import { desktop, mac, modifier, native } from './desktop';
 import { useDesktopUpdate } from './desktop-update';
+import { UpdateCard, UpdateDetails } from './update-prompt';
 import { deferredView } from './deferred-view';
 import { t } from './i18n';
 import { applyMarkdown, Editor, finishImageUpload, insertImageUploadPlaceholder, placeOf, restorePlace } from './editor';
@@ -995,6 +996,7 @@ export default function App() {
       case 'history': if (open && !sample) setHistoryOpen(true); break;
       case 'close-tab': if (!tabs.close() && open) closeNote(); break;
       case 'reopen-tab': tabs.reopen(path => !!noteAt(notesRef.current, path)); break;
+      case 'close-window': void desktop.requestWindowClose().catch(error => notify(problem(error).message)); break;
       default: if (action.startsWith('tab-')) {
         const index = Number(action.slice(4)) - 1;
         tabs.select(index === 8 ? tabs.tabs.length - 1 : index);
@@ -1090,9 +1092,15 @@ export default function App() {
       void events.current.check();
     }
     function onKeyboard(event: KeyboardEvent) {
-      if (event.defaultPrevented || editingBlock.current || event.isComposing || event.keyCode === 229) return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) return;
       const action = shortcutCommand(event);
       if (!action) return;
+      if (action === 'close-window') {
+        event.preventDefault();
+        if (!event.repeat) events.current.command(action);
+        return;
+      }
+      if (editingBlock.current) return;
       const dialog = event.target instanceof Element ? event.target.closest('.modal') : null;
       if (dialog?.classList.contains('search-dialog') && action === 'search') {
         event.preventDefault();
@@ -1281,7 +1289,12 @@ export default function App() {
     return run(install, 'save', error => { throw error; });
   });
   const updater = useDesktopUpdate(installAfterSaving);
-  const updateNotice = updater?.noticeVersion ? t('update.available', { version: updater.noticeVersion }) : undefined;
+  const [updateDetailsOpener, setUpdateDetailsOpener] = useState<HTMLButtonElement>();
+  const updateCard = useMemo(() => updater?.noticeVersion
+    ? <UpdateCard updater={updater} showDetails={setUpdateDetailsOpener} /> : null, [updater]);
+  useEffect(() => {
+    if (!updater?.availableVersion) setUpdateDetailsOpener(undefined);
+  }, [updater?.availableVersion]);
   const getEditorView = useEvent(() => buffer.active.current?.view ?? null);
   const canInsertUpload = useEvent((view: EditorView, id: string, path: string) => {
     const current = buffer.active.current;
@@ -1328,7 +1341,7 @@ export default function App() {
         graphOpen={!!graph} onGraph={onGraph}
         onSearch={onSearch} onOpenVault={onOpenVault} onFolder={onNewFolder}
         onRevealVault={onRevealVault} onFolderAction={onFolderAction}
-        onSettings={onSettings} updateNotice={updateNotice} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
+        onSettings={onSettings} updateCard={updateCard} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
         drawerState={compact ? drawerPresence.state : undefined}
         navigationVisible={navigationVisible} listOpen={listOpen} onToggle={onToggleSidebar} onNewNote={onNewNote} />}
       <NoteList notes={shown} scope={scope} activePath={doc?.path} favorites={preferences.favorites} actions={noteActions}
@@ -1340,8 +1353,7 @@ export default function App() {
         onToggleSidebar={onToggleSidebar} />
       <main className="work-area" aria-label={t(needsLibrary ? 'library.open' : 'common.note')} hidden={!!graph} inert={drawerOpen}>
         {needsLibrary ? <header className="workspace-toolbar library-setup-toolbar" data-tauri-drag-region="deep">
-          <IconButton label={t('settings.title')} aria-description={updateNotice} data-update-available={!!updateNotice || undefined}
-            onClick={onSettings}><Settings2 size={16} /></IconButton>
+          <IconButton label={t('settings.title')} onClick={onSettings}><Settings2 size={16} /></IconButton>
         </header> : <header className="workspace-toolbar" data-tauri-drag-region="deep">
           <div className="breadcrumbs">
             <IconButton className="back-to-list" label={t('app.backNoteList')} onClick={() => { setMobileNote(false); setFocusMode(false); }}><ArrowLeft size={18} /></IconButton>
@@ -1544,6 +1556,7 @@ export default function App() {
         inert={drawerOpen} onCenter={center => setGraph({ center })} onExit={() => setGraph(null)}
         onOpen={path => void openNote(path)} />}
     </div>
+    {(needsLibrary || !navigationVisible) && updateCard && <div className="update-card-float">{updateCard}</div>}
     {toastPresence.mounted && <div className="toast" data-state={toastPresence.state} role="status"
       onMouseEnter={() => holdToast(true)} onMouseLeave={() => holdToast(false)}>
       <span>{message || toastText}</span>
@@ -1612,7 +1625,9 @@ export default function App() {
       view={() => buffer.active.current?.view ?? null} writable={!!doc.writable && !locked} save={() => buffer.flush()} notify={notify} />}
     {(settingsOpen || settingsMounted) && <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} settings={settings}
       vault={vault} session={session} onOpenVault={onOpenVault} onOpenRestored={onOpenRestored}
-      onRevealVault={onRevealVault} notify={notify} flush={flushNote} updater={updater}
+      onRevealVault={onRevealVault} notify={notify} flush={flushNote} updater={updater} showUpdateDetails={setUpdateDetailsOpener}
       templates={templates.map(item => item.path)} />}
+    {updateDetailsOpener && updater?.availableVersion && <UpdateDetails updater={updater} opener={updateDetailsOpener}
+      close={() => setUpdateDetailsOpener(undefined)} />}
   </TooltipProvider>;
 }

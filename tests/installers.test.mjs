@@ -25,6 +25,7 @@ test('both Windows installer languages supply their own wizard text', () => {
     { nsisName: 'English', nsisMacro: 'ENGLISH', wixName: 'en-US', chinese: false },
     { nsisName: 'SimpChinese', nsisMacro: 'SIMPCHINESE', wixName: 'zh-CN', chinese: true },
   ];
+  assert.equal(nsis.displayLanguageSelector, true);
   assert.deepEqual(nsis.languages, locales.map(({ nsisName }) => nsisName));
 
   const messageKeys = locales.map(({ nsisName, nsisMacro, wixName, chinese }) => {

@@ -12,6 +12,7 @@ before(async () => {
   directory = await mkdtemp(join(tmpdir(), 'nolora-browser-'));
   server = await createServer({
     cacheDir: join(directory, 'vite'),
+    optimizeDeps: { include: ['@tauri-apps/api/window'] },
     server: { host: '127.0.0.1', port: 0, strictPort: false, hmr: false, watch: null },
   });
   await server.listen();
@@ -63,6 +64,7 @@ function installHost(spec) {
   window.fixture = {
     calls, unexpected, input,
     get previewReads() { return previewReads; },
+    allowSave() { spec.updateSaveError = false; },
     emit(event, payload) {
       for (const [id, handler] of events) {
         if (handler === event) callbacks.get(id)?.({ event, id, payload });
@@ -76,24 +78,29 @@ function installHost(spec) {
   };
   const hold = (command, key) => new Promise(resolve => pending.push({ command, key, resolve }));
   window.isTauri = true;
+  if (spec.platform) Object.defineProperty(navigator, 'platform', { configurable: true, value: spec.platform });
   if (spec.mac) {
     Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' });
     window.webkit = { messageHandlers: { noloraInput: { postMessage: value => input.push(value) } } };
   }
   window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: (_event, id) => events.delete(id) };
   window.__TAURI_INTERNALS__ = {
+    metadata: { currentWindow: { label: 'main' } },
     transformCallback(handler) { callbacks.set(++callbackId, handler); return callbackId; },
     async invoke(command, args = {}) {
       calls.push({ command, args });
       switch (command) {
         case 'plugin:event|listen': events.set(args.handler, args.event); return args.handler;
         case 'plugin:event|unlisten': return;
+        case 'plugin:window|close': window.fixture.emit('request-close'); return;
+        case 'ack_close': return;
         case 'app_locale': return locale;
         case 'set_locale': locale = args.locale; return;
         case 'update_info': return spec.updater ?? null;
         case 'plugin:updater|check':
-          return spec.updater ? { rid: 81, currentVersion: spec.updater.version, version: '0.1.2', rawJson: {} } : null;
-        case 'plugin:updater|download': return 82;
+          return spec.updater ? { rid: 81, currentVersion: spec.updater.version, version: '0.1.2',
+            body: spec.updateNotes, rawJson: {} } : null;
+        case 'plugin:updater|download': return spec.holdUpdateDownload ? hold(command, 'update') : 82;
         case 'plugin:updater|install': case 'plugin:resources|close': case 'finish_close': case 'open_external': return;
         case 'load_secret': return null;
         case 'store_secret': case 'set_window_theme': case 'refresh_library': case 'checkpoint_draft': case 'confirm_save': return;

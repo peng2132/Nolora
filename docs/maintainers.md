@@ -45,7 +45,7 @@ npm run desktop -- signer generate --write-keys /path/to/private/nolora-updater.
 每次发版都按下面的规则走，谁来准备都一样。遇到这里没写到的情况，先停下来问维护者。
 
 1. **有人要求才发版。** 维护者在当前任务里明确提出后才开始。合并发布准备 PR、启动正式发布、推送标签、部署官网，每一步都要先得到同意。上一次发版的同意不能沿用到下一次。
-2. **一个发布准备 PR。** 功能和修复的 PR 先合并。发布准备 PR 只改三处：版本号、发行说明、官网下载链接旁显示的版本号。`node scripts/check-release-version.mjs vMAJOR.MINOR.PATCH` 会检查这三处，必须通过。
+2. **一个发布准备 PR。** 功能和修复的 PR 先合并。发布准备 PR 更新版本号、发行说明、官网版本标记和安装包直链。合并前运行 `node scripts/check-release-version.mjs vMAJOR.MINOR.PATCH`。
 3. **版本号先商量。** 版本号高于当前 Latest。开 PR 前先和维护者确认。
 4. **发行说明写给用户看。** [`docs/releases/`](releases/) 里每个版本一个文件，先写 `## 更新内容`，再写 `## What's new`。两段讲的是同一批改动，每一条都说清楚用户会看到什么变化。升级需要手动操作时要写明。不写 PR 列表、贡献者名单、变更对比链接，也不写用户看不到的改动。下载说明由工作流补在后面，发行页上没有自动生成的内容。 [v0.1.1 的发行说明](releases/v0.1.1.md)
 5. **只通过工作流发布。** 先在 `main` 运行 `Desktop release` 并审阅产物。发布时须提供产物 ID，工作流会核实该产物来自同一个提交的成功验收。工作流之外保持 Release、附件和更新清单原样。
@@ -56,7 +56,7 @@ npm run desktop -- signer generate --write-keys /path/to/private/nolora-updater.
 
 ## 生成和验收发行版
 
-1. 在发布准备 PR 中选一个高于当前 Latest 的版本，同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json`。新增 `docs/releases/v0.1.2.md` 写发行说明，并更新 `web/index.html` 和 `web/src/locales/` 各文件里下载链接旁的版本号。在仓库根目录用 Rust 1.95 运行 `node scripts/check-release-version.mjs v0.1.2`，将示例标签替换成待发布版本。等 `Nolora CI` 通过后合并。
+1. 在发布准备 PR 中选一个高于当前 Latest 的版本，同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json`。新增 `docs/releases/v0.1.2.md` 写发行说明。更新 `web/index.html` 的安装包直链，以及该文件和 `web/src/locales/` 中的下载版本标记。在仓库根目录用 Rust 1.95 运行 `node scripts/check-release-version.mjs v0.1.2`，将示例标签替换成待发布版本。等 `Nolora CI` 通过后合并。
 2. 在 `main` 上勾选 `verify_only` 运行 `Desktop release`。工作流会跑回归、构建下表的产物、验证更新签名，并生成 `latest.json` 和 `SHA256SUMS.txt`。审阅 `verified-release-assets` 后，从运行摘要记下产物 ID。产物保留 14 天。
 3. 发布时，在同一个提交上取消勾选 `verify_only`，将已审阅的产物 ID 填入 `verified_artifact_id`。工作流会在需要时创建标签。也可为该提交推送带附注的 `vMAJOR.MINOR.PATCH` 标签，附注写为 `verified-artifact: ID`。两种方式都会核实产物来源和校验和，再发布这套文件。附件齐全后，GitHub Release 才公开并成为 Latest，发行页显示 `docs/releases/` 的发行说明及下载说明。已有 Release 或不高于当前稳定版的版本会被拒绝。 [发布工作流](../.github/workflows/release.yml)
 4. 核对 GitHub 的发行说明和附件，并确认 Latest 的 `latest.json` 指向对应标签。将要校验的文件与 `SHA256SUMS.txt` 下载到同一目录，用 `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` 核对。首次安装及跨版本升级都使用临时笔记库，检查打开、新建、编辑、保存和重启后读取。
@@ -64,11 +64,11 @@ npm run desktop -- signer generate --write-keys /path/to/private/nolora-updater.
 | 平台 | 下载安装 | 应用内更新 |
 | --- | --- | --- |
 | macOS（Apple 芯片） | 含已公证应用的签名 DMG | `Nolora.app.tar.gz` |
-| Windows（x64） | 可选语言的 EXE、英文 MSI、简体中文 MSI | 对应已安装的 EXE 或同语言 MSI；若无法确认 MSI 语言，客户端会提供发行页链接 |
+| Windows（x64） | 根据 Windows 显示语言默认简体中文或英文的 EXE、英文 MSI、简体中文 MSI | 对应已安装的 EXE 或同语言 MSI；若无法确认 MSI 语言，客户端会提供发行页链接 |
 | Linux（x64） | DEB、AppImage | 对应已安装的包格式；DEB 可能会请求系统授权 |
 
-支持应用内更新的客户端启动后及运行期间每隔 6 小时检查一次。发现新版时，设置图标会显示小圆点。进入**设置 → 软件更新**可以手动检查、查看发行说明并选择安装时机。更新功能加入前的版本需要手动安装一次新版。
+支持应用内更新的客户端启动后及运行期间每隔 6 小时检查一次。发现新版时，左下角出现提醒，用户可以点开查看更新内容。点击安装会下载签名安装包、保存当前笔记、安装更新并重启。**设置 → 软件更新**也可以手动检查。更新功能加入前的版本需要手动安装一次新版。
 
-试装时确认后台检查完成后编辑器仍保有焦点，设置图标显示小圆点。选择「稍后」后继续编辑，再确认安装并检查重启后能打开原笔记。Windows 分别试装 EXE 和两个语言的 MSI，Linux 分别试装 DEB 和 AppImage。各版本保持 WiX 的 `upgradeCode` 一致，让原有 MSI 可以原地升级。
+试装时确认左下角出现更新提醒后编辑器仍保有焦点。打开更新内容，选择「稍后」并继续编辑，再应用更新并确认重启后能打开原笔记。Windows 分别试装 EXE 和两个语言的 MSI，Linux 分别试装 DEB 和 AppImage。[Windows 应用内升级工作流](../.github/workflows/windows-upgrade-smoke.yml) 会安装此前公开的 Windows 安装包，再测试通过应用升级到公开的 Latest。各版本保持 WiX 的 `upgradeCode` 一致，让原有 MSI 可以原地升级。
 
 若上传中断留下草稿，维护者检查附件后再处理草稿。正式发布后保留原标签和产物，修正通过下一个更高的补丁版本发布。单独的 `Package macOS` 仅在 Actions 中保留签名打包产物，稳定版本通过 `Desktop release` 发布。

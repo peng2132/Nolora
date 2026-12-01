@@ -1,6 +1,7 @@
 import { formatNumber, t } from './i18n';
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getCurrentWindow } from '@tauri-apps/api/window';
 import { readText, writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type {
   BackupResult, Batch, Catalog, CatalogPatch, Commit, DirectoryCursor, DirectoryPage, Draft, ExportTarget, Note, NoteDocument, Preferences, Problem,
@@ -13,6 +14,7 @@ import type { Locale } from './i18n';
 
 export const native = isTauri();
 export const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+export const windowsNative = native && navigator.platform.startsWith('Win');
 export const modifier = mac ? '⌘' : 'Ctrl';
 
 export function enableMacTitlebarDrag() {
@@ -374,9 +376,10 @@ export const desktop = {
   },
   reveal: (id: string, path: string) => request<void>('reveal_doc', id, { path }),
   revealFolder: (id: string, path: string) => request<void>('reveal_folder', id, { path }),
-  setWindowTheme: (theme: 'light' | 'dark' | 'system') => native
-    ? invoke<void>('set_window_theme', { theme: theme === 'system' ? null : theme }).catch(() => {})
+  setWindowTheme: (theme: 'light' | 'dark' | 'system', captionTheme?: 'light' | 'dark' | null) => native
+    ? invoke<void>('set_window_theme', { theme: theme === 'system' ? null : theme, captionTheme }).catch(() => {})
     : Promise.resolve(),
+  requestWindowClose: () => getCurrentWindow().close(),
   onLibrary: (callback: (id: string) => void) => native
     ? listen<string>('library-changed', event => callback(event.payload)) : Promise.resolve(() => {}),
   onNote: (callback: (update: { sessionId: string; generation: number; index: number; note: Note }) => void) => native

@@ -56,7 +56,7 @@ Set `FC_PATH` to the path printed by the failure. Filter by test ID, then pass t
 | Changing the clock or pressing keys very close together caused input confirmation to be matched to the wrong action | N03 |
 | On first typing a Markdown heading at any level, its hash signs, space, following text, or indentation reached the editor out of order | N05 |
 | Typing inside the active fenced code block repeatedly read large sections of the note | U12 |
-| The update indicator preserves editor focus. Updates wait for consent and a successful save. Software update settings provide the correct release downloads | U16–U19 |
+| The update card preserves editor focus and opens localized notes on request. Failed downloads and saves remain retryable. Successful saves precede installation for all supported Windows packages | U16–U22 |
 | The macOS app icon showed a light border inside the system mask | I01 |
 | The Windows app icon kept a transparent margin and looked smaller than other apps | I02 |
 
