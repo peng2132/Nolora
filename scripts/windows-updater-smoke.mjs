@@ -62,7 +62,12 @@ async function openWebView() {
 }
 
 async function info(page) {
-  return page.evaluate(() => window.__TAURI_INTERNALS__.invoke('update_info'));
+  const results = await page.evaluate(() =>
+    Promise.all(Array.from({ length: 4 }, () => window.__TAURI_INTERNALS__.invoke('update_info'))));
+  for (const result of results.slice(1)) {
+    assert.deepEqual(result, results[0], 'Overlapping update checks must identify the same installed package.');
+  }
+  return results[0];
 }
 
 const spawnApp = () => spawn(NOLORA_SMOKE_APP, [], { stdio: 'ignore', env: {

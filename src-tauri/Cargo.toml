@@ -52,7 +52,7 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["NSEven
 objc2-foundation = { version = "0.3", default-features = false, features = ["NSArray", "NSLocale", "NSProcessInfo", "NSString"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_ApplicationInstallationAndServicing", "Win32_System_Com"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Dwm", "Win32_Storage_FileSystem", "Win32_System_ApplicationInstallationAndServicing"] }
 
 [dev-dependencies]
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
