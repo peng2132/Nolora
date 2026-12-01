@@ -7,6 +7,7 @@ export XDG_CACHE_HOME="$qa/cache"
 export XDG_CONFIG_HOME="$qa/config"
 export WEBKIT_DISABLE_DMABUF_RENDERER=1
 export APPIMAGE_EXTRACT_AND_RUN=1
+export TAURI_WEBVIEW_AUTOMATION=true
 
 download_package() {
     local version="$1" name="Nolora_$1_amd64.$TEST_INSTALLER"
@@ -28,46 +29,6 @@ install_package() {
     fi
 }
 
-wait_for() {
-    local description="$1"
-    shift
-    for attempt in $(seq 1 100); do
-        if "$@"; then return; fi
-        sleep 0.2
-    done
-    printf 'Timed out waiting for %s\n' "$description" >&2
-    cat "$qa/application.log" >&2
-    exit 1
-}
-
-app_pid=
-window=
-cleanup() {
-    if [ -n "$app_pid" ] && kill -0 "$app_pid" 2>/dev/null; then kill "$app_pid"; fi
-}
-trap cleanup EXIT
-
-launch_app() {
-    local app="$1"
-    "$app" > "$qa/application.log" 2>&1 &
-    app_pid=$!
-    window=$(wait_for 'Nolora window' xdotool search --onlyvisible --name '^Nolora$' | head -n 1)
-    xdotool windowactivate --sync "$window"
-    # Let the WebView restore the library and finish its initial render.
-    sleep 2
-}
-
-app_exited() {
-    ! kill -0 "$app_pid" 2>/dev/null
-}
-
-close_app() {
-    xdotool key alt+F4
-    wait_for 'normal app exit' app_exited
-    wait "$app_pid"
-    app_pid=
-}
-
 seed_library() {
     library="$1"
     mkdir -p "$library" "$XDG_DATA_HOME/app.nolora.desktop"
@@ -78,26 +39,20 @@ seed_library() {
         '{active: $id, locations: [{id: $id, identity: $identity, path: $path}]}' > "$XDG_DATA_HOME/app.nolora.desktop/libraries.json"
 }
 
-create_note() {
-    xdotool key ctrl+n
-    wait_for 'Markdown file creation' test -f "$library/未命名.md"
-    sleep 0.8
+WebKitWebDriver --host=127.0.0.1 --port=39148 > "$qa/webdriver.log" 2>&1 &
+driver_pid=$!
+trap 'kill "$driver_pid" 2>/dev/null || true' EXIT
+
+exercise_note() {
+    if ! node scripts/linux-desktop-smoke.mjs "$1" "$library" "$2" "$3"; then
+        cat "$qa/webdriver.log" >&2
+        return 1
+    fi
 }
 
-edit_note() {
-    local marker="$1"
-    xdotool key ctrl+End
-    xdotool type --clearmodifiers --delay 35 "$marker"
-    wait_for 'an autosaved edit' grep -Fq "$marker" "$library/未命名.md"
-}
-
-openbox > "$qa/desktop.log" 2>&1 &
 old=$(install_package "$(download_package 0.1.2)")
 seed_library "$qa/upgrade-library"
-launch_app "$old"
-create_note
-edit_note 'Synthetic Linux upgrade note'
-close_app
+exercise_note "$old" '' 'Synthetic Linux upgrade note'
 printf 'Installed and exercised v0.1.2 %s.\n' "$TEST_INSTALLER"
 
 if [ "$TEST_SOURCE" = published ] || [ "$TEST_SOURCE" = linux-fixture ]; then
@@ -107,18 +62,10 @@ else
     test -n "$candidate"
 fi
 app=$(install_package "$candidate")
-launch_app "$app"
-grep -Fq 'Synthetic Linux upgrade note' "$library/未命名.md"
-edit_note 'Preserved and edited after upgrade'
-close_app
-launch_app "$app"
-edit_note 'Reopened after restart'
-close_app
+exercise_note "$app" 'Synthetic Linux upgrade note' 'Preserved and edited after upgrade'
+exercise_note "$app" 'Preserved and edited after upgrade' 'Reopened after restart'
 printf 'Upgraded %s, reopened the original library, and autosaved edits after restart.\n' "$TEST_INSTALLER"
 
 seed_library "$qa/fresh-library"
-launch_app "$app"
-create_note
-edit_note 'Synthetic Linux fresh installation'
-close_app
+exercise_note "$app" '' 'Synthetic Linux fresh installation'
 printf 'Created and saved from an empty library using %s.\n' "$TEST_INSTALLER"
