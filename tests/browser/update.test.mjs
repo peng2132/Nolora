@@ -185,6 +185,25 @@ test('U22 · a rejected package download does not reach the installer and stays 
   });
 });
 
+test('U23 · the update reminder leaves the whole editor visible in a narrow Windows window', async () => {
+  await withPage({ updater, updateNotes, platform: 'Win32' }, async page => {
+    await page.setViewportSize({ width: 700, height: 488 });
+    await page.locator('.note-list').getByText('Startup', { exact: true }).click();
+    const editor = page.locator('.work-area');
+    const card = page.locator('.update-card:visible');
+    await card.waitFor({ timeout: 10_000 });
+    const [editorBounds, cardBounds] = await Promise.all([editor.boundingBox(), card.boundingBox()]);
+    assert.ok(cardBounds.y >= editorBounds.y + editorBounds.height);
+    assert.ok(cardBounds.y + cardBounds.height <= 488);
+
+    await card.getByRole('button', { name: 'Release notes', exact: true }).click();
+    await page.getByRole('dialog', { name: 'Release notes', exact: true }).getByText('Faster note opening.').waitFor();
+    await page.keyboard.press('Escape');
+    await card.getByRole('button', { name: 'Later', exact: true }).click();
+    assert.equal((await editor.boundingBox()).height, 488);
+  });
+});
+
 test('U19 · software update settings link local builds to release downloads', async () => {
   await withPage({}, async page => {
     const settings = await openUpdates(page);

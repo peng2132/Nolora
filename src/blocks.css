@@ -268,6 +268,13 @@
 .canvas-dock { --icon-size: 17px; }
 .canvas-dock .icon-button:hover:not(:disabled):not([aria-pressed="true"]):not([aria-expanded="true"]) { background: var(--hover); color: var(--ink); }
 .canvas-dock .icon-button:is([aria-pressed="true"], [aria-expanded="true"]) { background: var(--accent-tint); color: var(--accent-strong); }
+@media (forced-colors: active) {
+  .canvas-dock .icon-button:is([aria-pressed="true"], [aria-expanded="true"]) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .block-save-state > svg { color: currentColor; }
+}
 .canvas-dock .icon-button:is([aria-pressed="true"], [aria-expanded="true"]):hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent-tint), var(--ink) 7%);
   color: var(--accent-strong);

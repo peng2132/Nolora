@@ -1292,6 +1292,7 @@ export default function App() {
   const [updateDetailsOpener, setUpdateDetailsOpener] = useState<HTMLButtonElement>();
   const updateCard = useMemo(() => updater?.noticeVersion
     ? <UpdateCard updater={updater} showDetails={setUpdateDetailsOpener} /> : null, [updater]);
+  const dockUpdate = !!updateCard && !focusMode && (compact || !navigationVisible);
   useEffect(() => {
     if (!updater?.availableVersion) setUpdateDetailsOpener(undefined);
   }, [updater?.availableVersion]);
@@ -1331,7 +1332,7 @@ export default function App() {
     <div className={'app-shell' + (native && mac ? ' mac-native' : '') + (focusMode ? ' focus-mode' : '') +
       (hideSidebar ? ' sidebar-hidden' : '') + (noteListVisible && !compact ? ' with-list' : '') +
       (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '') +
-      (needsLibrary ? ' library-setup' : '')} style={panes.style}>
+      (needsLibrary ? ' library-setup' : '') + (dockUpdate ? ' with-update-dock' : '')} style={panes.style}>
       {panes.separator}
       {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
         tabIndex={-1} aria-label={t('app.closeNavigation')} onClick={() => setSidebar(false)} />}
@@ -1341,7 +1342,7 @@ export default function App() {
         graphOpen={!!graph} onGraph={onGraph}
         onSearch={onSearch} onOpenVault={onOpenVault} onFolder={onNewFolder}
         onRevealVault={onRevealVault} onFolderAction={onFolderAction}
-        onSettings={onSettings} updateCard={updateCard} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
+        onSettings={onSettings} updateCard={dockUpdate ? null : updateCard} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
         drawerState={compact ? drawerPresence.state : undefined}
         navigationVisible={navigationVisible} listOpen={listOpen} onToggle={onToggleSidebar} onNewNote={onNewNote} />}
       <NoteList notes={shown} scope={scope} activePath={doc?.path} favorites={preferences.favorites} actions={noteActions}
@@ -1555,8 +1556,8 @@ export default function App() {
         indexing={catalog.indexing} history={relationHistory} center={graph.center} activePath={doc?.path}
         inert={drawerOpen} onCenter={center => setGraph({ center })} onExit={() => setGraph(null)}
         onOpen={path => void openNote(path)} />}
+      {dockUpdate && <div className="update-card-dock" inert={drawerOpen}>{updateCard}</div>}
     </div>
-    {(needsLibrary || !navigationVisible) && updateCard && <div className="update-card-float">{updateCard}</div>}
     {toastPresence.mounted && <div className="toast" data-state={toastPresence.state} role="status"
       onMouseEnter={() => holdToast(true)} onMouseLeave={() => holdToast(false)}>
       <span>{message || toastText}</span>

@@ -985,6 +985,15 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 .search-footer kbd { display: grid; place-items: center; width: 16px; height: 16px; }
 .search-total { margin-left: auto; text-align: end; }
 
+@media (forced-colors: active) {
+  .sidebar-nav-item[aria-current="page"], .folder-row.selected, .tag-row[aria-current],
+  .note-row.active, .note-row[aria-selected="true"], .settings-nav button[aria-pressed="true"],
+  .search-tabs button[aria-pressed="true"], .search-result.current {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
 @media (max-width: 1080px) {
   .app-shell, .app-shell.with-list {
     --sidebar-track: 0px;
