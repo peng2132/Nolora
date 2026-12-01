@@ -61,4 +61,10 @@ if ($Mode -eq 'Old') {
 
 Write-Host "Testing $Mode using $app ($((Get-Item -LiteralPath $app).VersionInfo.ProductVersion))"
 node ./scripts/windows-save-smoke.mjs $Mode $app $stateDir
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+$result = $LASTEXITCODE
+if ($result -ne 0) {
+    Get-Process Nolora, msedgewebview2 -ErrorAction SilentlyContinue |
+        Select-Object ProcessName, Id, SessionId, MainWindowTitle | Format-Table
+    Get-ChildItem "${env:ProgramFiles(x86)}/Microsoft/EdgeWebView/Application" | Select-Object -ExpandProperty Name
+    exit $result
+}

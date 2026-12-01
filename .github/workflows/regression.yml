@@ -42,6 +42,13 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Enable loopback observation for Nolora on the disposable runner
+        shell: pwsh
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $policy -Force | Out-Null
+          New-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -Value '--remote-debugging-port=39147' -PropertyType String -Force | Out-Null
+          whoami.exe /groups | Select-String 'S-1-16-'
       - name: Acquire v0.1.2 and reproduce its save failure
         shell: pwsh
         run: |
@@ -68,3 +75,9 @@ jobs:
         shell: pwsh
         run: |
           ./scripts/windows-save-smoke.ps1 -Mode Fixed
+      - name: Clear the per-app debugging policy
+        if: always()
+        shell: pwsh
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          if (Test-Path $policy) { Remove-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -ErrorAction SilentlyContinue }

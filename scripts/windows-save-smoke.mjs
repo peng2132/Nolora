@@ -74,7 +74,8 @@ async function withApp(action) {
       return targets.some(target => target.type === 'page');
     });
     browser = await chromium.connectOverCDP(endpoint);
-    const [page] = browser.contexts().flatMap(context => context.pages());
+    const page = browser.contexts().flatMap(context => context.pages()).find(item => /tauri\.localhost/.test(item.url()))
+      ?? browser.contexts().flatMap(context => context.pages())[0];
     assert.ok(page, 'No desktop WebView2 page');
     page.setDefaultTimeout(15_000);
     await page.waitForFunction(() => Boolean(window.__TAURI_INTERNALS__?.invoke));
