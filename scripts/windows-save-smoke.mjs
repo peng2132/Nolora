@@ -111,6 +111,20 @@ if (mode === 'Old') {
   await withApp(async page => {
     await page.locator('.library-welcome button[aria-describedby]').waitFor();
     console.log('Installed v0.1.2 opened its first-launch folder prompt.');
+    if (process.env.TEST_SOURCE === 'published') {
+      const update = await page.evaluate(async () => {
+        const invoke = window.__TAURI_INTERNALS__.invoke;
+        const info = await invoke('update_info');
+        if (!info) throw new Error('Installed app did not expose its updater.');
+        const result = await invoke('plugin:updater|check', { target: info.target ?? undefined, timeout: 15000 });
+        if (!result) throw new Error('The v0.1.2 app could not find a newer public version.');
+        await invoke('plugin:resources|close', { rid: result.rid });
+        return { installed: info.version, offered: result.version, target: info.target, manualInstall: info.manualInstall };
+      });
+      assert.equal(update.installed, '0.1.2');
+      assert.equal(update.offered, process.env.TEST_VERSION);
+      console.log('The installed v0.1.2 updater discovered the public v' + update.offered + '.');
+    }
   });
   const fixture = await seedLibrary(join(state, 'upgrade-library'));
   await writeFile(recoveryPath, JSON.stringify(fixture));
