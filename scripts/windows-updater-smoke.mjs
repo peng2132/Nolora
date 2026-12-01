@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
 import { chromium } from 'playwright';
 
-const { APPDATA, RUNNER_TEMP, NOLORA_SMOKE_APP, FROM_VERSION, TO_VERSION, INSTALLER } = process.env;
+const { APPDATA, RUNNER_TEMP, NOLORA_SMOKE_APP, FROM_VERSION, TO_VERSION, INSTALLER, NOLORA_NEXT_MSI } = process.env;
+const probe = process.argv[2] === '--check-install';
 assert.ok(process.env.GITHUB_ACTIONS === 'true' && process.platform === 'win32' && APPDATA && RUNNER_TEMP && NOLORA_SMOKE_APP &&
-  FROM_VERSION && TO_VERSION && INSTALLER, 'Run with the Windows in-app update smoke workflow.');
+  FROM_VERSION && (TO_VERSION || probe) && INSTALLER, 'Run on a disposable Windows release runner.');
 
 const endpoint = 'http://127.0.0.1:39148';
 const appData = join(APPDATA, 'app.nolora.desktop');
@@ -21,7 +23,8 @@ const path = await realpath(folder);
 const note = 'Smoke.md';
 const marker = 'Synthetic text entered before applying an update.';
 const notePath = join(path, note);
-await writeFile(notePath, '# Windows update smoke\n\n');
+const board = { version: 1, kind: 'board', nodes: [{ id: 'Plan', x: 0, y: 0, label: 'Plan', shape: 'process' }], edges: [] };
+await writeFile(notePath, '# Windows update smoke\n\n' + (probe ? '```nolora-block\n' + JSON.stringify(board) + '\n```\n' : ''));
 await writeFile(join(appData, 'language.json'), JSON.stringify('en'));
 await writeFile(join(appData, 'libraries.json'), JSON.stringify({
   active: vaultId,
@@ -50,8 +53,8 @@ async function openWebView() {
     return (await response.json()).some(target => target.type === 'page' && /tauri\.localhost/.test(target.url));
   });
   const browser = await chromium.connectOverCDP(endpoint, { timeout: 10_000 });
-  const page = browser.contexts().flatMap(context => context.pages()).find(page => /tauri\.localhost/.test(page.url()));
-  assert.ok(page, 'No Nolora page in WebView2');
+  const page = await until('the attached Nolora page', 30_000, () =>
+    browser.contexts().flatMap(context => context.pages()).find(page => /tauri\.localhost/.test(page.url())));
   page.setDefaultTimeout(12_000);
   await page.waitForFunction(() => typeof window.__TAURI_INTERNALS__?.invoke === 'function');
   return { browser, page };
@@ -61,38 +64,98 @@ async function info(page) {
   return page.evaluate(() => window.__TAURI_INTERNALS__.invoke('update_info'));
 }
 
-const old = spawn(NOLORA_SMOKE_APP, [], { stdio: 'ignore' });
+const spawnApp = () => spawn(NOLORA_SMOKE_APP, [], { stdio: 'ignore', env: {
+  ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=39148',
+} });
+const expectedTarget = INSTALLER === 'nsis' ? null : 'windows-x86_64-msi-' + INSTALLER;
+const old = spawnApp();
 const oldExit = new Promise((resolve, reject) => { old.once('exit', resolve); old.once('error', reject); });
-let previous, updated;
+let previous, updated, manuallyStarted;
 try {
   previous = await openWebView();
   const installed = await info(previous.page);
   assert.equal(installed?.version, FROM_VERSION);
-  assert.equal(installed.manualInstall, false, 'Installed package must support an in-app update');
-  assert.equal(installed.target, INSTALLER === 'nsis' ? null : 'windows-x86_64-msi-' + INSTALLER);
+  const legacyMsi = !probe && INSTALLER !== 'nsis' && ['0.1.3', '0.1.4'].includes(FROM_VERSION);
+  assert.equal(installed.manualInstall, legacyMsi, JSON.stringify(installed));
+  if (!legacyMsi) assert.equal(installed.target, expectedTarget);
+  if (probe) {
+    console.log('Installed Nolora ' + installed.version + ' selected its automatic updater target ' + expectedTarget + '.');
+    if (INSTALLER === 'nsis') await checkWhiteboard(previous.page);
+    void previous.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('finish_close', {})).catch(() => {});
+    await until('candidate to close', 15_000, () => old.exitCode !== null);
+    assert.equal(await oldExit, 0);
+  } else {
+    await exerciseUpgrade(legacyMsi);
+  }
+} finally {
+  if (old.exitCode === null && !old.killed) old.kill();
+  if (manuallyStarted && manuallyStarted.exitCode === null) manuallyStarted.kill();
+  await previous?.browser.close().catch(() => {});
+  await updated?.browser.close().catch(() => {});
+}
+
+async function checkWhiteboard(page) {
+  const directory = join(RUNNER_TEMP, 'nolora-windows-visuals');
+  await mkdir(directory, { recursive: true });
+  const open = page.locator('.note-block-edit');
+  await open.waitFor();
+  await page.screenshot({ path: join(directory, 'editor.png') });
+  await open.click();
+  const arrow = page.getByRole('button', { name: 'Select', exact: true });
+  await page.getByRole('button', { name: 'Pan canvas', exact: true }).click();
+  await page.locator('.block-canvas[data-tool="hand"]').waitFor();
+  await arrow.click();
+  await page.keyboard.down('Space');
+  await page.locator('.block-canvas[data-tool="hand"]').waitFor();
+  await arrow.click();
+  await page.keyboard.down('Space');
+  await page.locator('.block-canvas[data-tool="select"] .react-flow__node[data-id="Plan"]').click();
+  await page.keyboard.up('Space');
+  await page.locator('.react-flow__node.selected[data-id="Plan"]').waitFor();
+  await page.screenshot({ path: join(directory, 'board.png') });
+  await page.emulateMedia({ forcedColors: 'active' });
+  await page.screenshot({ path: join(directory, 'board-high-contrast.png') });
+  console.log('Selected a board item with the arrow after panning in the packaged Windows WebView2.');
+}
+
+async function exerciseUpgrade(legacyMsi) {
   await previous.page.locator('.cm-content').click();
   await previous.page.keyboard.press('Control+End');
   await previous.page.keyboard.insertText(marker);
 
-  await previous.page.locator('.sidebar-settings').click();
+  await previous.page.keyboard.press('Control+Comma');
   const settings = previous.page.getByRole('dialog', { name: 'Settings', exact: true });
   await settings.getByRole('button', { name: 'Software update', exact: true }).click();
   const found = settings.getByText('Nolora ' + TO_VERSION + ' is available.', { exact: true });
   await found.waitFor({ timeout: 30_000 });
-  await settings.getByRole('button', { name: 'Install and restart', exact: true }).click();
+  if (legacyMsi) {
+    await settings.getByRole('button', { name: 'View release on GitHub', exact: true }).waitFor();
+    await settings.getByText('Download the MSI in the same language as your current installation.', { exact: true }).waitFor();
+    await until('the edit to reach disk before manual setup', 20_000, async () => (await readFile(notePath, 'utf8')).includes(marker));
+    void previous.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('finish_close', {})).catch(() => {});
+  } else {
+    await settings.getByRole('button', { name: 'Install and restart', exact: true }).click();
+  }
   await until('the old app to exit for its installer', 180_000, () => old.exitCode !== null);
   assert.equal(await oldExit, 0);
   await previous.browser.close().catch(() => {});
   previous = null;
 
+  if (legacyMsi) {
+    assert.ok(NOLORA_NEXT_MSI, 'Missing the matching, checksum-verified release MSI');
+    await promisify(execFile)('msiexec.exe', ['/i', NOLORA_NEXT_MSI, '/qn', '/norestart'], { timeout: 120_000 });
+    manuallyStarted = spawnApp();
+  }
   updated = await openWebView();
-  assert.equal((await info(updated.page))?.version, TO_VERSION);
+  const next = await info(updated.page);
+  assert.equal(next?.version, TO_VERSION);
+  if (!legacyMsi || !['0.1.3', '0.1.4'].includes(TO_VERSION)) {
+    assert.equal(next.manualInstall, false);
+    assert.equal(next.target, expectedTarget);
+  }
   await updated.page.locator('.cm-content').getByText(marker, { exact: true }).waitFor();
   assert.ok((await readFile(notePath, 'utf8')).includes(marker));
-  console.log('Nolora ' + FROM_VERSION + ' updated in place to ' + TO_VERSION + ' and reopened the edited note.');
+  console.log('Nolora ' + FROM_VERSION + (legacyMsi ? ' migrated via its matching MSI to ' : ' updated in-app and restarted into ') +
+    TO_VERSION + ' and reopened the edited note.');
   void updated.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('finish_close', {})).catch(() => {});
-} finally {
-  if (old.exitCode === null && !old.killed) old.kill();
-  await previous?.browser.close().catch(() => {});
-  await updated?.browser.close().catch(() => {});
 }
