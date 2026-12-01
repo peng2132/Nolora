@@ -56,11 +56,13 @@ try {
 
     Add-Type @'
 using System.Runtime.InteropServices;
-public static class NoloraWindowsUiLanguage {
+public static class NoloraWindowsUi {
     [DllImport("kernel32.dll")] public static extern ushort GetUserDefaultUILanguage();
+    [DllImport("user32.dll")] public static extern System.IntPtr GetMenu(System.IntPtr window);
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] public static extern int GetWindowStyle(System.IntPtr window, int index);
 }
 '@
-    $userUiLanguage = [NoloraWindowsUiLanguage]::GetUserDefaultUILanguage()
+    $userUiLanguage = [NoloraWindowsUi]::GetUserDefaultUILanguage()
     $expected = if (($userUiLanguage -band 0x03ff) -eq 4) { '2052' } else { '1033' }
     $previous = if ($expected -eq '2052') { '1033' } else { '2052' }
     $null = New-Item -Path $languageKey -Force
@@ -74,6 +76,30 @@ public static class NoloraWindowsUiLanguage {
     }
     if ((Get-Item -LiteralPath $app).VersionInfo.ProductVersion -ne $Version) {
         throw "Silent setup did not install Nolora $Version"
+    }
+
+    $windowProcess = Start-Process -FilePath $app -PassThru
+    try {
+        $deadline = [DateTime]::UtcNow.AddSeconds(30)
+        do {
+            $windowProcess.Refresh()
+            if ($windowProcess.HasExited) { throw 'Nolora exited before opening its window' }
+            $window = $windowProcess.MainWindowHandle
+            if ($window -ne [IntPtr]::Zero) { break }
+            Start-Sleep -Milliseconds 150
+        } while ([DateTime]::UtcNow -lt $deadline)
+        if ($window -eq [IntPtr]::Zero) { throw 'Nolora did not open its native window' }
+        # WS_OVERLAPPEDWINDOW includes the caption, sizing frame, system menu and min/max buttons.
+        if (([NoloraWindowsUi]::GetWindowStyle($window, -16) -band 0x00CF0000) -ne 0x00CF0000 -or
+            [NoloraWindowsUi]::GetMenu($window) -ne [IntPtr]::Zero) {
+            throw 'The Windows frame must retain native window controls without an application menu row'
+        }
+        Write-Host 'The installed Windows app opened with a native resizable frame and no separate menu row.'
+    } finally {
+        if (!$windowProcess.HasExited) {
+            $null = $windowProcess.CloseMainWindow()
+            if (!$windowProcess.WaitForExit(10000)) { $windowProcess.Kill(); $windowProcess.WaitForExit() }
+        }
     }
 
     # A valid recorded choice on the existing installation simulates an earlier manual selection.

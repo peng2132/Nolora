@@ -181,7 +181,7 @@ jobs:
           node scripts/configure-updater.mjs "$RUNNER_TEMP/nolora-updater.json"
           npm run desktop -- build --ci --target "${{ matrix.target }}" --bundles "${{ matrix.bundles }}" \
             --config "$RUNNER_TEMP/nolora-updater.json" -- --locked
-      - name: Verify Windows installer languages and update mode
+      - name: Verify Windows installer languages, update mode and window frame
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
