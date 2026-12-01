@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
+import { languages, loadLocale } from '../web/src/locales/index.js';
 
 const tag = process.argv[2] ?? '';
 if (!/^v(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$/.test(tag)) {
@@ -15,6 +16,8 @@ const cargo = JSON.parse(execFileSync('cargo', [
   'metadata', '--manifest-path', 'src-tauri/Cargo.toml', '--format-version', '1',
   '--no-deps', '--locked',
 ], { encoding: 'utf8' }));
+const cargoRoot = readFileSync('src-tauri/Cargo.lock', 'utf8').split(/^\[\[package\]\]$/m)
+  .find(block => /^name = "nolora"$/m.test(block) && !/^source = /m.test(block));
 
 const versions = {
   'package.json': readJson('package.json').version,
@@ -22,6 +25,7 @@ const versions = {
   'package-lock.json root package': npmLock.packages?.['']?.version,
   'src-tauri/tauri.conf.json': readJson('src-tauri/tauri.conf.json').version,
   'src-tauri/Cargo.toml': cargo.packages.find((pkg) => pkg.name === 'nolora')?.version,
+  'src-tauri/Cargo.lock root package': cargoRoot?.match(/^version = "([^"]+)"$/m)?.[1],
 };
 for (const [path, actual] of Object.entries(versions)) {
   if (actual !== version) problems.push(`${path} has version ${actual ?? '(missing)'}. Expected ${version}.`);
@@ -49,15 +53,23 @@ if (!existsSync(notesPath)) {
 }
 
 // The website names the current version next to its download links.
-const sitePages = ['web/index.html', ...readdirSync('web/src/locales').map((name) => `web/src/locales/${name}`)];
-let siteLabels = 0;
-for (const path of sitePages) {
-  for (const [, shown] of readFileSync(path, 'utf8').matchAll(/(v\d+\.\d+\.\d+) · <a href="https:\/\/github\.com\/[^"]+\/releases"/g)) {
-    siteLabels++;
-    if (shown !== tag) problems.push(`${path} shows ${shown} beside the download links. Expected ${tag}.`);
+function checkSiteLabel(path, label) {
+  const shown = typeof label === 'string'
+    ? label.match(/^\s*(v\d+\.\d+\.\d+) · <a href="https:\/\/github\.com\/[^"]+\/releases"/)?.[1]
+    : undefined;
+  if (shown !== tag) problems.push(`${path} shows ${shown ?? '(missing)'} beside the download links. Expected ${tag}.`);
+}
+const site = readFileSync('web/index.html', 'utf8');
+const chineseLabel = site.match(/<p\b[^>]*\bdata-i18n="dl\.fine"[^>]*>([\s\S]*?)<\/p>/)?.[1];
+for (const { code } of languages) {
+  const label = (await loadLocale(code)).page?.['dl.fine'];
+  if (code === 'zh-CN') {
+    checkSiteLabel('web/index.html', chineseLabel);
+    if (label !== undefined) checkSiteLabel('web/src/locales/zh-CN.js', label);
+  } else {
+    checkSiteLabel(`web/src/locales/${code}.js`, label);
   }
 }
-if (!siteLabels) problems.push('The website no longer shows a version beside its download links. Update this check to where the version now appears.');
 
 if (problems.length) {
   console.error(problems.join('\n'));

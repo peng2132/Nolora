@@ -6,9 +6,10 @@ use crate::{
 use cap_fs_ext::DirExt;
 use cap_std::fs::Dir;
 use percent_encoding::percent_decode_str;
-use serde::Serialize;
+use pulldown_cmark::{Event, Parser, Tag};
+use serde::{Deserialize, Serialize};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
     io::{BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
@@ -19,6 +20,7 @@ use unicode_normalization::UnicodeNormalization;
 /// ZIP without the ZIP64 extension: sizes and offsets are 32-bit, the entry count 16-bit.
 const ZIP_BYTE_LIMIT: u64 = u32::MAX as u64;
 const ZIP_ENTRY_LIMIT: usize = u16::MAX as usize;
+const ZIP_DIRECTORY_LIMIT: u64 = 1 << 26;
 const SKIPPED_SAMPLE: usize = 20;
 const IMAGE_EXTENSIONS: [&str; 6] = ["png", "jpg", "jpeg", "gif", "webp", "avif"];
 
@@ -74,6 +76,7 @@ struct Scan {
     dirs: Vec<(String, i64)>,
     skipped: u32,
     skipped_paths: Vec<String>,
+    unreadable: Vec<String>,
     first_read_error: Option<Error>,
 }
 
@@ -86,6 +89,7 @@ impl Scan {
     }
 
     fn unreadable(&mut self, path: String, error: impl Into<Error>) {
+        self.unreadable.push(path.clone());
         self.skip(path);
         self.first_read_error.get_or_insert_with(|| error.into());
     }
@@ -272,9 +276,17 @@ fn mark_image_links(text: &str, names: &HashSet<String>, found: &mut HashSet<Str
             found,
         );
     }
+    // CommonMark decodes entities and punctuation escapes in destinations. Keep the raw
+    // scan as well, for recoverable fragments and asset paths in embedded block data.
+    for event in Parser::new(text) {
+        if let Event::Start(Tag::Image { dest_url, .. } | Tag::Link { dest_url, .. }) = event {
+            let target = percent_decode_str(&dest_url).decode_utf8_lossy();
+            mark_references(&image_key(&target), names, found);
+        }
+    }
 }
 
-fn protect_drafts(mut orphans: Vec<String>, docs: &documents::Documents) -> Result<Vec<String>> {
+fn protect_drafts(mut orphans: Vec<String>, docs: &documents::Documents, repair: bool) -> Result<Vec<String>> {
     if orphans.is_empty() {
         return Ok(orphans);
     }
@@ -283,9 +295,9 @@ fn protect_drafts(mut orphans: Vec<String>, docs: &documents::Documents) -> Resu
         .map(|path| image_key(files::basename(path)))
         .collect();
     let mut found = HashSet::new();
-    docs.visit_drafts(|draft| mark_image_links(&draft.text, &names, &mut found))?;
+    docs.visit_drafts(repair, |draft| mark_image_links(&draft.text, &names, &mut found))?;
     // A draft record that could not be parsed still protects whatever its raw text mentions.
-    for text in docs.quarantined() {
+    for text in docs.quarantined()? {
         mark_image_links(&text, &names, &mut found);
     }
     orphans.retain(|path| !found.contains(&image_key(files::basename(path))));
@@ -300,8 +312,20 @@ fn find_orphan_assets(root: &Dir, scan: &Scan) -> Assets {
         .map(|item| (item, image_key(&item.name)))
         .collect();
     let names: HashSet<String> = images.iter().map(|(_, key)| key.clone()).collect();
+    let (found, unreadable) = disk_image_references(root, scan, &names);
+    Assets {
+        orphans: images
+            .into_iter()
+            .filter(|(_, key)| !found.contains(key))
+            .map(|(item, _)| item.rel.clone())
+            .collect(),
+        unreadable,
+    }
+}
+
+fn disk_image_references(root: &Dir, scan: &Scan, names: &HashSet<String>) -> (HashSet<String>, Vec<String>) {
     let mut found = HashSet::new();
-    let mut unreadable = Vec::new();
+    let mut unreadable = scan.unreadable.clone();
     if !names.is_empty() {
         let mut dirs = DirCache::new(root);
         for item in scan.files.iter().filter(|item| files::markdown_name(&item.name)) {
@@ -313,20 +337,13 @@ fn find_orphan_assets(root: &Dir, scan: &Scan) -> Assets {
                 unreadable.push(item.rel.clone());
                 continue;
             };
-            mark_image_links(&text, &names, &mut found);
+            mark_image_links(&text, names, &mut found);
             if found.len() == names.len() {
                 break;
             }
         }
     }
-    Assets {
-        orphans: images
-            .into_iter()
-            .filter(|(_, key)| !found.contains(key))
-            .map(|(item, _)| item.rel.clone())
-            .collect(),
-        unreadable,
-    }
+    (found, unreadable)
 }
 
 pub fn collect_stats(vault: &Vault) -> Result<VaultStats> {
@@ -342,7 +359,7 @@ pub fn collect_stats(vault: &Vault) -> Result<VaultStats> {
         .filter(|item| is_image_name(&item.name))
         .count() as u32;
     let disk_candidates = find_orphan_assets(&vault.root, &scan).orphans;
-    let orphan_images = protect_drafts(disk_candidates, &vault.documents.lock().unwrap())?.len() as u32;
+    let orphan_images = protect_drafts(disk_candidates, &vault.documents.lock().unwrap(), vault.writable())?.len() as u32;
     let path = vault.root_path.to_string_lossy().into_owned();
     let assets_dir = PathBuf::from(&vault.root_path)
         .join("assets")
@@ -366,21 +383,56 @@ fn disk_orphans(vault: &Vault) -> Result<Vec<String>> {
     vault.require_live()?;
     let scan = scan_vault(&vault.root)?;
     let assets = find_orphan_assets(&vault.root, &scan);
-    if let Some(first) = assets.unreadable.first() {
-        return Err(Error::new("unreadable", "error.unreadableDuringCleanup")
-            .with_param("count", assets.unreadable.len())
-            .with_param("name", first.as_str()));
-    }
+    require_complete_scan(&assets.unreadable)?;
     Ok(assets.orphans)
 }
 
+fn require_complete_scan(unreadable: &[String]) -> Result<()> {
+    if let Some(first) = unreadable.first() {
+        return Err(Error::new("unreadable", "error.unreadableDuringCleanup")
+            .with_param("count", unreadable.len())
+            .with_param("name", first.as_str()));
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, PartialEq, Eq, Serialize)]
+pub(crate) struct ImageRevision {
+    identity: String,
+    digest: String,
+}
+
+fn image_revision(dir: &Dir, name: &str) -> Result<ImageRevision> {
+    let file = files::open_file(dir, name)?;
+    let identity = files::file_identity(&file)?;
+    let digest = files::hash_reader(file)?;
+    Ok(ImageRevision { identity, digest })
+}
+
 pub fn list_orphan_images(vault: &Vault) -> Result<Vec<String>> {
+    vault.orphan_review.lock().unwrap().clear();
     let candidates = disk_orphans(vault)?;
-    protect_drafts(candidates, &vault.documents.lock().unwrap())
+    let docs = vault.documents.lock().unwrap();
+    vault.require_live()?;
+    let mut reviewed = HashMap::new();
+    let mut dirs = DirCache::new(&vault.root);
+    let mut paths = Vec::new();
+    for path in protect_drafts(candidates, &docs, vault.writable())? {
+        let dir = dirs.get(files::parent_path(&path))?;
+        let revision = image_revision(dir, files::basename(&path))?;
+        reviewed.insert(path.clone(), revision);
+        paths.push(path);
+    }
+    *vault.orphan_review.lock().unwrap() = reviewed;
+    Ok(paths)
 }
 
 /// Moves to the trash the images in `only` that are still unreferenced right now.
 pub fn clean_orphan_images(vault: &Vault, only: &[String]) -> Result<u32> {
+    clean_orphan_images_with(vault, only, files::to_trash)
+}
+
+fn clean_orphan_images_with(vault: &Vault, only: &[String], dispose: impl Fn(&Path) -> Result<()>) -> Result<u32> {
     // Neither a draft checkpoint nor a save may add a reference between the check and the move.
     // Reading every note takes a while, so it is done without the lock first; the result
     // stands only if no checkpoint or save happened meanwhile, and is redone under the lock
@@ -392,17 +444,42 @@ pub fn clean_orphan_images(vault: &Vault, only: &[String]) -> Result<u32> {
     if docs.writes() != seen {
         candidates = disk_orphans(vault)?;
     }
+    let reviewed = std::mem::take(&mut *vault.orphan_review.lock().unwrap());
     let allowed: HashSet<&str> = only.iter().map(String::as_str).collect();
+    let changed = || Error::new("cleanup_changed", "error.changedWhileMoving");
     let mut removed: u32 = 0;
-    for orphan in protect_drafts(candidates, &docs)? {
+    for orphan in protect_drafts(candidates, &docs, true)? {
         if !allowed.contains(orphan.as_str()) {
             continue;
         }
-        let absolute = files::checked_absolute(&vault.root_path, &orphan)?;
-        files::to_trash(&absolute).map_err(|_| {
-            Error::new("trash", "error.partialImageCleanup").with_param("count", removed)
-        })?;
-        removed = removed.saturating_add(1);
+        let Some(revision) = reviewed.get(&orphan) else { continue };
+        let name = files::basename(&orphan);
+        let parent = files::dir_at(&vault.root, files::parent_path(&orphan))?;
+        if !image_revision(&parent, name).is_ok_and(|now| now == *revision) {
+            continue;
+        }
+        let result = documents::trash_file_with(&vault.root, &vault.root_path, &orphan, &revision.digest, |staging, absolute| {
+            // The staged file is the one the user reviewed. Re-scan after staging so a
+            // reference added externally during a long cleanup can still prevent disposal.
+            if image_revision(staging, name)? != *revision {
+                return Err(changed());
+            }
+            let scan = scan_vault(&vault.root)?;
+            let names = HashSet::from([image_key(name)]);
+            let (found, unreadable) = disk_image_references(&vault.root, &scan, &names);
+            require_complete_scan(&unreadable)?;
+            if !found.is_empty() {
+                return Err(changed());
+            }
+            dispose(absolute).map_err(|_| {
+                Error::new("trash", "error.partialImageCleanup").with_param("count", removed)
+            })
+        });
+        match result {
+            Ok(()) => removed = removed.saturating_add(1),
+            Err(error) if error.code == "cleanup_changed" => (),
+            Err(error) => return Err(error),
+        }
     }
     Ok(removed)
 }
@@ -505,7 +582,7 @@ impl<W: Write + Seek> ZipWriter<W> {
 
     /// Stores one entry without compression. The data is streamed; the checksum and
     /// size are filled into the header afterwards, so large files are never held in memory.
-    fn add(&mut self, archive_path: &str, mut data: impl Read, stamp: (u16, u16)) -> Result<()> {
+    fn add(&mut self, archive_path: &str, mut data: impl Read, stamp: (u16, u16)) -> Result<String> {
         let too_large = || Error::new("size", "error.backupTooLarge");
         if self.records.len() >= ZIP_ENTRY_LIMIT {
             return Err(Error::new("size", "error.backupTooManyFiles"));
@@ -528,6 +605,7 @@ impl<W: Write + Seek> ZipWriter<W> {
         self.out.write_all(&header)?;
 
         let mut crc = 0xFFFF_FFFFu32;
+        let mut digest = blake3::Hasher::new();
         let mut size: u64 = 0;
         let mut buffer = vec![0u8; 128 * 1024];
         loop {
@@ -540,6 +618,7 @@ impl<W: Write + Seek> ZipWriter<W> {
                 return Err(too_large());
             }
             crc = crc32_update(crc, &buffer[..read]);
+            digest.update(&buffer[..read]);
             self.out.write_all(&buffer[..read])?;
         }
         let crc = !crc;
@@ -559,14 +638,20 @@ impl<W: Write + Seek> ZipWriter<W> {
             offset,
             stamp,
         });
-        Ok(())
+        Ok(digest.finalize().to_hex().to_string())
     }
 
     /// Writes the central directory and returns the archive size and the output.
     fn finish(mut self) -> Result<(u64, W)> {
         let too_large = || Error::new("size", "error.backupTooLarge");
         let cd_offset = u32::try_from(self.written).map_err(|_| too_large())?;
-        let mut cd_size: u64 = 0;
+        let cd_size = self.records.iter().map(|record| 46 + record.name.len() as u64).sum::<u64>();
+        if cd_size > ZIP_DIRECTORY_LIMIT {
+            return Err(Error::new("size", "error.backupIndexTooLarge"));
+        }
+        if self.written + cd_size + 22 > ZIP_BYTE_LIMIT {
+            return Err(too_large());
+        }
         for record in &self.records {
             let mut entry = Vec::with_capacity(46 + record.name.len());
             entry.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
@@ -586,9 +671,8 @@ impl<W: Write + Seek> ZipWriter<W> {
             entry.extend_from_slice(&record.offset.to_le_bytes());
             entry.extend_from_slice(&record.name);
             self.out.write_all(&entry)?;
-            cd_size += entry.len() as u64;
         }
-        let cd_size = u32::try_from(cd_size).map_err(|_| Error::new("size", "error.backupIndexTooLarge"))?;
+        let cd_size = cd_size as u32;
         let count = u16::try_from(self.records.len())
             .map_err(|_| Error::new("size", "error.backupTooManyFiles"))?;
         let mut eocd = Vec::with_capacity(22);
@@ -610,14 +694,15 @@ pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
     write_zip(vault, dest, false)
 }
 
-fn write_zip(vault: &Vault, dest: &Path, require_readable_files: bool) -> Result<BackupResult> {
+fn write_zip(vault: &Vault, dest: &Path, automatic: bool) -> Result<BackupResult> {
+    let _documents = vault.documents.lock().unwrap();
     vault.require_live()?;
     let parent = dest
         .parent()
         .ok_or_else(|| Error::new("path", "error.invalidBackupDestination"))?;
     fs::create_dir_all(parent)?;
     let mut scan = scan_vault(&vault.root)?;
-    if let Some(error) = scan.first_read_error.take().filter(|_| require_readable_files) {
+    if let Some(error) = scan.first_read_error.take().filter(|_| automatic) {
         return Err(error);
     }
 
@@ -664,23 +749,27 @@ fn write_zip(vault: &Vault, dest: &Path, require_readable_files: bool) -> Result
     let mut zip = ZipWriter::new(BufWriter::with_capacity(256 * 1024, temp.as_file_mut()));
     let mut dirs = DirCache::new(&vault.root);
     let mut missing = Vec::new();
+    let mut archived = HashMap::new();
 
     for item in &scan.files {
-        // A file removed or replaced by a link since the scan is reported, not fatal.
-        let opened = dirs
-            .get(&item.parent)
-            .and_then(|dir| files::open_file(dir, &item.name).map_err(Into::into));
+        // Automatic backups must be complete before they can replace a known-good archive.
+        let opened = dirs.get(&item.parent).and_then(|dir| {
+            let version = crate::library::file_version(dir, &item.name)?;
+            let file = files::open_file(dir, &item.name)?;
+            let identity = files::file_identity(&file)?;
+            Ok((version, file, identity))
+        });
         match opened {
-            Ok(file) => zip.add(&item.rel, file, dos_datetime(local_civil(item.modified)))?,
-            Err(error) if require_readable_files && !unremarkable(&item.name) => return Err(error),
+            Ok((version, file, identity)) => {
+                let digest = zip.add(&item.rel, file, dos_datetime(local_civil(item.modified)))?;
+                archived.insert(item.rel.as_str(), (version, ImageRevision { identity, digest }));
+            }
+            Err(error) if automatic && !unremarkable(&item.name) => return Err(error),
             Err(_) => missing.push(item.rel.clone()),
         }
     }
     for (path, modified) in empty {
         zip.add(&format!("{path}/"), std::io::empty(), dos_datetime(local_civil(*modified)))?;
-    }
-    for path in missing {
-        scan.skip(path);
     }
 
     let prefs = vault.preferences.lock().unwrap().clone();
@@ -698,8 +787,16 @@ fn write_zip(vault: &Vault, dest: &Path, require_readable_files: bool) -> Result
     let files = zip.records.iter().filter(|record| !record.name.ends_with(b"/")).count() as u32;
     let (total_bytes, writer) = zip.finish()?;
     drop(writer);
+    verify_backup_snapshot(vault, &scan, destination.as_deref(), &archived)?;
+    for path in missing {
+        scan.skip(path);
+    }
     temp.as_file().sync_all()?;
-    temp.persist(dest).map_err(|error| error.error)?;
+    if automatic {
+        temp.persist_noclobber(dest).map_err(|error| error.error)?;
+    } else {
+        temp.persist(dest).map_err(|error| error.error)?;
+    }
     files::sync_dir(&files::root_handle(parent)?)?;
 
     Ok(BackupResult {
@@ -711,23 +808,49 @@ fn write_zip(vault: &Vault, dest: &Path, require_readable_files: bool) -> Result
     })
 }
 
-/// The part of an automatic backup's name between the library's prefix and suffix:
-/// `YYYYMMDD-HHMMSS`, with `-N` appended when two were written in the same second.
-fn automatic_stamp(middle: &str) -> bool {
-    let digits = |part: &str, length: usize| {
-        part.len() == length && part.bytes().all(|byte| byte.is_ascii_digit())
-    };
-    let mut parts = middle.split('-');
-    parts.next().is_some_and(|date| digits(date, 8))
-        && parts.next().is_some_and(|time| digits(time, 6))
-        && parts.next().is_none_or(|serial| serial.parse::<u32>().is_ok())
-        && parts.next().is_none()
+fn verify_backup_snapshot(
+    vault: &Vault,
+    original: &Scan,
+    destination: Option<&Path>,
+    archived: &HashMap<&str, (crate::library::FileVersion, ImageRevision)>,
+) -> Result<()> {
+    let changed = || Error::conflict("error.filePathChanged");
+    let mut latest = scan_vault(&vault.root)?;
+    latest.files.retain(|item| destination != Some(vault.root_path.join(&item.rel).as_path()));
+    latest.files.sort_by(|a, b| a.rel.cmp(&b.rel));
+    if !original.files.iter().map(|item| &item.rel).eq(latest.files.iter().map(|item| &item.rel))
+        || !original.dirs.iter().map(|item| &item.0).eq(latest.dirs.iter().map(|item| &item.0))
+    {
+        return Err(changed());
+    }
+    let mut dirs = DirCache::new(&vault.root);
+    for item in latest.files {
+        let dir = dirs.get(&item.parent)?;
+        if let Some((version, included)) = archived.get(item.rel.as_str()) {
+            if crate::library::file_version(dir, &item.name).ok().as_ref() != Some(version)
+                || image_revision(dir, &item.name).ok().as_ref() != Some(included)
+                || crate::library::file_version(dir, &item.name).ok().as_ref() != Some(version)
+            {
+                return Err(changed());
+            }
+        } else if files::open_file(dir, &item.name).is_ok() {
+            return Err(changed());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Deserialize, Serialize)]
+struct AutomaticBackup {
+    path: PathBuf,
+    revision: ImageRevision,
 }
 
 /// Writes a backup into `dir` without asking, then deletes this library's older automatic
-/// backups there beyond the newest `keep`. Only names of exactly the form written here, with
-/// this library's id, are ever deleted; a backup the user saved by hand is not.
+/// backups there beyond the newest `keep`. Only unchanged archives recorded when this
+/// library wrote them are eligible. Older builds did not record their backup ownership.
 pub fn backup_to(vault: &Vault, dir: &Path, date: &str, keep: u32) -> Result<BackupResult> {
+    let _backup = vault.backup_rotation.lock().unwrap();
     vault.require_live()?;
     if !dir.is_absolute() {
         return Err(Error::new("path", "error.invalidBackupFolder"));
@@ -756,28 +879,63 @@ pub fn backup_to(vault: &Vault, dir: &Path, date: &str, keep: u32) -> Result<Bac
     }
     // A read failure must keep the last complete automatic backup available.
     let result = write_zip(vault, &dest, true)?;
-
-    let mut older = Vec::new();
-    for entry in fs::read_dir(&dir)?.flatten() {
-        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-            continue;
-        };
-        let ours = name
-            .strip_prefix(&prefix)
-            .and_then(|rest| rest.strip_suffix(&suffix))
-            .is_some_and(automatic_stamp);
-        let Ok(meta) = entry.metadata() else { continue };
-        if ours && meta.is_file() && entry.path() != dest {
-            older.push((meta.modified().unwrap_or(UNIX_EPOCH), name));
-        }
-    }
-    older.sort();
-    older.reverse();
-    // The one just written counts as the newest.
-    for (_, name) in older.into_iter().skip(keep.saturating_sub(1) as usize) {
-        let _ = fs::remove_file(dir.join(name));
+    let _documents = vault.documents.lock().unwrap();
+    if vault.require_writer().is_ok() {
+        rotate_backups(vault, &dir, dest, keep)?;
     }
     Ok(result)
+}
+
+fn rotate_backups(vault: &Vault, path: &Path, dest: PathBuf, keep: u32) -> Result<()> {
+    let manifest = vault.backup_records_path();
+    let mut owned: Vec<AutomaticBackup> = files::read_json_or_default(&manifest)?;
+    let dir = files::root_handle(path)?;
+    let name = dest.file_name().and_then(|name| name.to_str())
+        .ok_or_else(|| Error::new("path", "error.invalidBackupDestination"))?;
+    let revision = image_revision(&dir, name)?;
+    owned.retain(|backup| backup.path != dest);
+    owned.push(AutomaticBackup { path: dest, revision });
+    // Record the new archive before removing any old one.
+    files::atomic_json(&manifest, &owned)?;
+
+    let mut kept = 0u32;
+    let mut remaining = Vec::new();
+    for backup in owned.into_iter().rev() {
+        if backup.path.parent() != Some(path) {
+            remaining.push(backup);
+            continue;
+        }
+        let Some(name) = backup.path.file_name().and_then(|name| name.to_str()) else { continue };
+        let identity = files::open_file(&dir, name).and_then(|file| files::file_identity(&file));
+        if !identity.is_ok_and(|current| current == backup.revision.identity) {
+            continue;
+        }
+        if kept < keep.max(1) {
+            kept += 1;
+            remaining.push(backup);
+            continue;
+        }
+        let staged = files::hidden_name(uuid::Uuid::new_v4(), "rotation");
+        if !image_revision(&dir, name).is_ok_and(|current| current == backup.revision) {
+            continue;
+        }
+        if files::relocate(&dir, path, name, &dir, path, &staged).is_err() {
+            remaining.push(backup);
+            continue;
+        }
+        if image_revision(&dir, &staged).is_ok_and(|current| current == backup.revision) {
+            if dir.remove_file(&staged).is_ok() {
+                continue;
+            }
+        }
+        if files::relocate(&dir, path, &staged, &dir, path, name).is_err() {
+            return Err(Error::conflict("error.fileKeptAt")
+                .with_param("path", path.join(staged).to_string_lossy().into_owned()));
+        }
+        remaining.push(backup);
+    }
+    remaining.reverse();
+    files::atomic_json(&manifest, &remaining)
 }
 
 #[derive(Debug, Serialize)]
@@ -815,8 +973,7 @@ fn read_archive(file: &mut fs::File) -> Result<Vec<Archived>> {
         .map(|at| &tail[at..at + 22])
         .ok_or_else(unreadable_archive)?;
     let (count, size, start) = (word(end, 10), u64::from(long(end, 12)), u64::from(long(end, 16)));
-    // Values of all ones mean ZIP64, which this app never writes.
-    if count == u16::MAX || start == u64::from(u32::MAX) || start + size > length || size > 1 << 26 {
+    if start == u64::from(u32::MAX) || start + size > length || size > ZIP_DIRECTORY_LIMIT {
         return Err(unreadable_archive());
     }
     let mut directory = vec![0; size as usize];
@@ -865,6 +1022,11 @@ fn read_archive(file: &mut fs::File) -> Result<Vec<Archived>> {
             crc: long(header, 16),
             stamp: (word(header, 12), word(header, 14)),
         });
+    }
+    // The exact maximum ZIP32 count is valid when this consumes the complete directory.
+    // Reject a ZIP64 sentinel count for a larger directory rather than restoring a prefix.
+    if at != directory.len() {
+        return Err(unreadable_archive());
     }
     Ok(entries)
 }
@@ -1245,5 +1407,131 @@ mod tests {
         // Truly binary `.md` content still blocks cleanup rather than guessing.
         fs::write(root_path.join("坏.md"), [0xffu8, 0xfe, 0x00]).unwrap();
         assert_eq!(list_orphan_images(&vault).unwrap_err().code, "unreadable");
+    }
+}
+
+#[cfg(test)]
+mod persistence_invariants {
+    use super::*;
+
+    #[test]
+    fn references_with_markdown_entities_and_escapes_protect_local_images() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        fs::create_dir(vault.root_path.join("assets")).unwrap();
+        for name in ["a&b.png", "c(d).png", "unused.png"] {
+            fs::write(vault.root_path.join("assets").join(name), b"fixture").unwrap();
+        }
+        fs::write(vault.root_path.join("note.md"), r"![](assets/a&amp;b.png) ![](assets/c\(d\).png)").unwrap();
+        assert_eq!(list_orphan_images(&vault).unwrap(), ["assets/unused.png"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_note_directory_blocks_cleanup() {
+        use std::os::unix::fs::PermissionsExt;
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        fs::create_dir(vault.root_path.join("assets")).unwrap();
+        fs::write(vault.root_path.join("assets/keep.png"), b"fixture").unwrap();
+        let denied = vault.root_path.join("locked");
+        fs::create_dir(&denied).unwrap();
+        fs::write(denied.join("hidden.md"), b"![](../assets/keep.png)").unwrap();
+        assert!(list_orphan_images(&vault).unwrap().is_empty());
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+        let access = fs::read(denied.join("hidden.md"));
+        let result = list_orphan_images(&vault);
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o700)).unwrap();
+        if let Err(error) = access {
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert_eq!(result.unwrap_err().code, "unreadable");
+        } else {
+            // A privileged CI process can still see the reference.
+            assert!(result.unwrap().is_empty());
+        }
+        assert!(vault.root_path.join("assets/keep.png").is_file());
+    }
+
+    #[test]
+    fn cleanup_keeps_a_replaced_image_and_rechecks_new_external_links() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        let assets = vault.root_path.join("assets");
+        fs::create_dir(&assets).unwrap();
+        for name in ["a.png", "b.png", "replaced.png"] {
+            fs::write(assets.join(name), b"fixture").unwrap();
+        }
+        let candidates = list_orphan_images(&vault).unwrap();
+        assert_eq!(candidates.len(), 3);
+        fs::rename(assets.join("replaced.png"), assets.join("before.png")).unwrap();
+        fs::write(assets.join("replaced.png"), b"fixture").unwrap();
+        let count = clean_orphan_images_with(&vault, &candidates, |staged| {
+            assert_eq!(staged.file_name().unwrap(), "a.png");
+            // Another editor creates a reference while the first image is disposed.
+            fs::write(vault.root_path.join("late.md"), b"![](assets/b.png)")?;
+            fs::remove_file(staged)?;
+            Ok(())
+        }).unwrap();
+        assert_eq!(count, 1);
+        assert!(!assets.join("a.png").exists());
+        assert!(assets.join("b.png").exists());
+        assert!(assets.join("replaced.png").exists());
+    }
+
+    #[test]
+    fn maximum_zip32_entry_count_round_trips() {
+        let run = match std::env::var_os("SSD_DEV_TMP_DIR") {
+            Some(dir) => tempfile::tempdir_in(dir),
+            None => tempfile::tempdir(),
+        }.unwrap();
+        let archive = run.path().join("max.zip");
+        let mut zip = ZipWriter::new(BufWriter::new(fs::File::create(&archive).unwrap()));
+        for i in 1..ZIP_ENTRY_LIMIT {
+            zip.add(&format!("{i}.md"), std::io::empty(), (0, 0)).unwrap();
+        }
+        zip.add(".nolora-meta/preferences.json", &b"{}"[..], (0, 0)).unwrap();
+        assert_eq!(zip.add("extra.md", std::io::empty(), (0, 0)).unwrap_err().code, "size");
+        zip.finish().unwrap();
+        let records = read_archive(&mut fs::File::open(archive).unwrap()).unwrap();
+        assert_eq!(records.len(), ZIP_ENTRY_LIMIT - 1);
+        assert_eq!(records.last().unwrap().path, "65534.md");
+    }
+
+    #[test]
+    fn backup_refuses_archived_bytes_that_disagree_with_the_library() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        for name in ["a.md", "b.md"] {
+            fs::write(vault.root_path.join(name), b"0").unwrap();
+        }
+        let original = scan_vault(&vault.root).unwrap();
+        let mut archived = HashMap::new();
+        let captured = |name| (
+            crate::library::file_version(&vault.root, name).unwrap(),
+            image_revision(&vault.root, name).unwrap(),
+        );
+        archived.insert("a.md", captured("a.md"));
+        fs::write(vault.root_path.join("a.md"), b"1").unwrap();
+        fs::write(vault.root_path.join("b.md"), b"1").unwrap();
+        archived.insert("b.md", captured("b.md"));
+        assert_eq!(verify_backup_snapshot(&vault, &original, None, &archived).unwrap_err().code, "conflict");
+        archived.insert("a.md", captured("a.md"));
+        verify_backup_snapshot(&vault, &original, None, &archived).unwrap();
+    }
+
+    #[test]
+    fn rotation_keeps_a_manual_archive_with_an_automatic_name() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        fs::write(vault.root_path.join("note.md"), b"note").unwrap();
+        let folder = run.path().join("backups");
+        fs::create_dir(&folder).unwrap();
+        let suffix = &vault.id.simple().to_string()[..8];
+        let named_like_automatic = folder.join(format!("vault-backup-20191231-100000-{suffix}.zip"));
+        write_zip_backup(&vault, &named_like_automatic).unwrap();
+        let rotated = backup_to(&vault, &folder, "20261202", 1).unwrap();
+        let _ = backup_to(&vault, &folder, "20261202", 1).unwrap();
+        assert!(named_like_automatic.exists());
+        assert!(!Path::new(&rotated.path).exists());
     }
 }

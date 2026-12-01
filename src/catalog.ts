@@ -165,7 +165,7 @@ export function useScopedNotes(notes: Note[], scope: Scope, favorites: string[],
       } else {
         shown.splice(at, 1);
         let to = 0;
-        while (to < shown.length && shown[to].modified > delta.note.modified) to++;
+        while (to < shown.length && catalogOrder(shown[to], delta.note) < 0) to++;
         shown.splice(to, 0, delta.note);
       }
       follow(last.shown, shown, delta.old, delta.note);
@@ -195,13 +195,13 @@ export function useSortedNotes(notes: Note[], sort: 'date' | 'name', keepOrder: 
       let low = 0, high = sorted.length;
       while (low < high) {
         const middle = (low + high) >> 1;
-        if (sorted[middle].modified > delta.note.modified) low = middle + 1;
+        if (catalogOrder(sorted[middle], delta.note) < 0) low = middle + 1;
         else high = middle;
       }
       sorted.splice(low, 0, delta.note);
     }
   } else {
-    sorted = sort === 'name' ? [...notes].sort(compare) : [...notes].sort((a, b) => b.modified - a.modified);
+    sorted = [...notes].sort(sort === 'name' ? compare : catalogOrder);
   }
   cache.current = { notes, sort, keepOrder, sorted };
   return sorted;
@@ -214,7 +214,7 @@ export function backlinksTo(notes: Note[], path: string): Note[] {
   const unique = notes.filter(note => noteName(note.path).normalize('NFC') === title).length === 1;
   return notes.filter(note => note.path !== path && note.links.some(link => {
     try {
-      const raw = decodeURIComponent(link.target.split('#')[0]);
+      const raw = decodeURIComponent(link.target.split(/[?#]/, 1)[0]);
       if (!raw || /^(https?:|mailto:)/i.test(raw)) return false;
       const parts = folderName(note.path).split('/').filter(Boolean);
       for (const part of raw.split('/')) {

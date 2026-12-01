@@ -43,7 +43,8 @@
     "lucide-static": "^0.577.0",
     "marked": "^17.0.0",
     "react": "^19.2.0",
-    "react-dom": "^19.2.0"
+    "react-dom": "^19.2.0",
+    "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@formatjs/icu-messageformat-parser": "^2.11.4",

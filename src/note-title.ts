@@ -19,7 +19,7 @@ export function titleLine(state: EditorState): TitleLine | null {
 }
 
 function readTitle(doc: Text): TitleLine | null {
-  const start = /^---[ \t]*$/.test(doc.line(1).text) ? frontmatterEnd(doc.sliceString(0, 8192)) : 0;
+  const start = /^---[ \t]*$/.test(doc.line(1).text) ? frontmatterEnd(doc) : 0;
   if (start > doc.length) return null;
   const line = doc.lineAt(start);
   const mark = titleMark.exec(line.text);

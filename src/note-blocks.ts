@@ -86,17 +86,23 @@ export function createBlock(kind: GraphKind | DataView): NoteBlock {
 }
 
 export function blockSource(block: NoteBlock) {
-  if (block.kind !== 'data') return fence + blockLanguage + '\n' + JSON.stringify(block, null, 2) + '\n' + fence;
+  const wrap = (json: string) => fence + blockLanguage + '\n' + json + '\n' + fence;
+  const stored = block.kind === 'data' ? stripFormulas(block) : block;
+  const compactIfNeeded = (json: string) => {
+    const source = wrap(json);
+    return source.length <= maxBlockSource ? source : wrap(JSON.stringify(stored));
+  };
+  if (stored.kind !== 'data') return compactIfNeeded(JSON.stringify(stored, null, 2));
   // Tables keep one record per line: compact for big tables, and a change shows up as a one-line diff.
-  const { records, ...rest } = stripFormulas(block);
+  const { records, ...rest } = stored;
   const head = JSON.stringify({ ...rest, records: [] }, null, 2);
-  if (!records.length) return fence + blockLanguage + '\n' + head + '\n' + fence;
+  if (!records.length) return compactIfNeeded(head);
   const rows = records.map(record => '    ' + JSON.stringify(record)).join(',\n');
   // `records` is the last key, so its empty list closes the head. Splice by position: String.replace would read
   // "$&" or "$$" inside a cell as replacement patterns and corrupt the table.
   const empty = '"records": []';
   const at = head.lastIndexOf(empty);
-  return fence + blockLanguage + '\n' + head.slice(0, at) + '"records": [\n' + rows + '\n  ]' + head.slice(at + empty.length) + '\n' + fence;
+  return compactIfNeeded(head.slice(0, at) + '"records": [\n' + rows + '\n  ]' + head.slice(at + empty.length));
 }
 
 function object(value: unknown): value is Record<string, unknown> {
@@ -116,8 +122,11 @@ export function graphEdgeId(edge: GraphEdge) {
   return edge.id ?? JSON.stringify([edge.source, edge.target]);
 }
 
+// Keep coordinates and lengths in the domain where differences and squared distances are finite.
+const geometryExtent = Math.sqrt(Number.MAX_VALUE) / 64;
+const geometryNumber = (value: unknown): value is number => typeof value === 'number' && Math.abs(value) <= geometryExtent;
 function point(value: unknown): value is Point {
-  return object(value) && Number.isFinite(value.x) && Number.isFinite(value.y);
+  return object(value) && geometryNumber(value.x) && geometryNumber(value.y);
 }
 
 function color(value: unknown) {
@@ -186,7 +195,7 @@ export function readBlock(json: string): NoteBlock | null {
   if (!key(value.kind, graphNames) || !Array.isArray(nodes) || !identifiers(nodes) || !Array.isArray(edges)) return null;
   if (!nodes.every(node => typeof node.label === 'string' && typeof node.shape === 'string'
     && (isGraphShape(node.shape) || key(node.shape, otherShapes))
-    && Number.isFinite(node.x) && Number.isFinite(node.y)
+    && point(node)
     && (node.size === undefined || ((isGraphShape(node.shape) || node.shape === 'note' || node.shape === 'text') && validSize(node.size)))
     && (node.shape !== 'ink' || validInk(node.ink))
     && (node.image === undefined || typeof node.image === 'string')
@@ -201,9 +210,11 @@ export function readBlock(json: string): NoteBlock | null {
 }
 
 export function readBlockSource(text: string) {
-  const prefix = fence + blockLanguage + '\n';
-  if (!text.startsWith(prefix) || !text.endsWith('\n' + fence)) return null;
-  return readBlock(text.slice(prefix.length, -(fence.length + 1)));
+  const open = /^ {0,3}(`{3,}|~{3,})[ \t]*nolora-block[ \t]*\r?\n/.exec(text);
+  if (!open) return null;
+  const close = /\r?\n {0,3}(`{3,}|~{3,})[ \t]*(?:\r?\n)?$/.exec(text);
+  if (!close || close[1][0] !== open[1][0] || close[1].length < open[1].length) return null;
+  return readBlock(text.slice(open[0].length, close.index));
 }
 
 export const graphNodeWidth = 146;
@@ -212,8 +223,7 @@ export const stickyNoteSize: Size = { width: 168, height: 168 };
 export const stickyNoteColor = '#f8e9b4';
 
 function validSize(value: unknown): value is Size & Record<string, unknown> {
-  return object(value) && typeof value.width === 'number' && Number.isFinite(value.width) && value.width > 0
-    && typeof value.height === 'number' && Number.isFinite(value.height) && value.height > 0;
+  return object(value) && geometryNumber(value.width) && value.width > 0 && geometryNumber(value.height) && value.height > 0;
 }
 
 function validInk(value: unknown): value is Ink {

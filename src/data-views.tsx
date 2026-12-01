@@ -7,7 +7,7 @@ import { CellView, composing, FieldIcon, Rating, Tag } from './data-cells';
 import { OptionPicker, optionCount, pickAt } from './data-editors';
 import { editImages, ImageList, setValues, type Notify, type Update, type ViewUpdate } from './data-grid';
 import {
-  cellText, groupRecords, isEmpty, manyOptions, option, optionsOf, parseCell, ratingMax, ratingOf, statusOptions, uid, validDate,
+  cellText, groupRecords, isEmpty, manyOptions, option, optionsOf, parseCell, passesFilters, prefillValues, ratingMax, ratingOf, statusOptions, uid, validDate,
   type CellValue, type DataBlock, type DataField, type DataRecord, type DataViewConfig, type SelectOption,
 } from './data-model';
 import { today } from './data-formula';
@@ -56,8 +56,8 @@ const Card = memo(function Card({ fields, hidden, record, load, cover, onOpen, s
   </article>;
 });
 
-export function DataKanban({ block, view, rows, update, updateView, images, onExpand }: {
-  block: DataBlock; view: DataViewConfig; rows: DataRecord[]; update: Update; updateView: ViewUpdate; images: BlockImages; onExpand(id: string): void;
+export function DataKanban({ block, view, rows, update, updateView, images, onExpand, notify }: {
+  block: DataBlock; view: DataViewConfig; rows: DataRecord[]; update: Update; updateView: ViewUpdate; images: BlockImages; onExpand(id: string): void; notify: Notify;
 }) {
   const stack = block.fields.find(field => field.id === view.stack && field.type === 'select');
   const cover = block.fields.find(field => field.id === view.cover && field.type === 'image');
@@ -101,9 +101,10 @@ export function DataKanban({ block, view, rows, update, updateView, images, onEx
   }
 
   function add(groupKey: string) {
-    const record: DataRecord = { id: uid(), values: groupKey ? { [stack!.id]: groupKey } : {} };
+    const record: DataRecord = { id: uid(), values: prefillValues(block, view, { [stack!.id]: groupKey || null }) };
     update(current => ({ ...current, records: [...current.records, record] }));
     onExpand(record.id);
+    if (!passesFilters(block, view, record)) notify(t('data.newRecordHiddenByCurrentFiltersClear'));
   }
 
   return <div className="data-kanban">
@@ -368,8 +369,8 @@ const weekdays = Array.from({ length: 7 }, (_, day) => new Date(2026, 0, 5 + day
 const isoOf = (date: Date) => date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0') + '-' + String(date.getDate()).padStart(2, '0');
 
 /** Month calendar keyed on a date field: drag records between days, add on a day, and park undated ones on the side. */
-export function DataCalendar({ block, view, rows, day, update, updateView, onExpand }: {
-  block: DataBlock; view: DataViewConfig; rows: DataRecord[]; update: Update; updateView: ViewUpdate; onExpand(id: string): void;
+export function DataCalendar({ block, view, rows, day, update, updateView, onExpand, notify }: {
+  block: DataBlock; view: DataViewConfig; rows: DataRecord[]; update: Update; updateView: ViewUpdate; onExpand(id: string): void; notify: Notify;
   /** The local date, from a parent that re-renders when it changes, so the marker moves on at midnight. */
   day?: string;
 }) {
@@ -429,9 +430,10 @@ export function DataCalendar({ block, view, rows, day, update, updateView, onExp
     setOver(null);
   }
   function add(date: string) {
-    const record: DataRecord = { id: uid(), values: { [dateField!.id]: date } };
+    const record: DataRecord = { id: uid(), values: prefillValues(block, view, { [dateField!.id]: date }) };
     update(current => ({ ...current, records: [...current.records, record] }));
     onExpand(record.id);
+    if (!passesFilters(block, view, record)) notify(t('data.newRecordHiddenByCurrentFiltersClear'));
   }
   const chip = (record: DataRecord) => <button key={record.id} type="button" draggable className={'calendar-chip' + (dragging === record.id ? ' dragging' : '')}
     data-color={color(record)} onClick={() => onExpand(record.id)}

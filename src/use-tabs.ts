@@ -14,9 +14,9 @@ const limit = 40;
  * pinned or the note is opened as a new tab; the editor itself still holds one note at a time.
  */
 export function useTabs(vault: Vault | null, activePath: string | undefined, notes: Note[], indexing: boolean, actions: {
-  open: (path: string) => void;
+  open: (path: string, afterOpen?: () => void) => void;
   /** Closes the open note, for when its tab was the last. */
-  close: () => void;
+  close: (afterClose?: () => void) => void;
 }) {
   const key = vault && vault.sessionId !== exampleSession ? 'nolora.tabs.' + vault.vaultId : null;
   const [tabs, setTabs] = useStored<Tab[]>(key, noTabs, isTabs);
@@ -28,10 +28,10 @@ export function useTabs(vault: Vault | null, activePath: string | undefined, not
   const tabsRef = useRef(tabs);
   tabsRef.current = tabs;
 
-  useEffect(() => { closed.current = []; last.current = undefined; }, [key]);
+  useEffect(() => { closed.current = []; last.current = undefined; nextIsNew.current = false; }, [key]);
   // Tabs of notes that were deleted, or moved away outside Nolora, close once the library is read.
   useEffect(() => {
-    if (indexing || !notes.length) return;
+    if (indexing) return;
     const present = new Set(notes.map(note => note.path));
     setTabs(previous => previous.every(tab => present.has(tab.path) || tab.path === activePath) ? previous
       : previous.filter(tab => present.has(tab.path) || tab.path === activePath));
@@ -56,8 +56,9 @@ export function useTabs(vault: Vault | null, activePath: string | undefined, not
   const controls = useMemo(() => ({
     /** Opens a note in a tab of its own (or the tab it already has). */
     openInNew(path: string) {
-      if (!tabsRef.current.some(tab => tab.path === path)) nextIsNew.current = true;
-      latest.current.open(path);
+      latest.current.open(path, () => {
+        if (!tabsRef.current.some(tab => tab.path === path)) nextIsNew.current = true;
+      });
     },
     select(index: number) {
       const tab = tabsRef.current[index];
@@ -69,14 +70,15 @@ export function useTabs(vault: Vault | null, activePath: string | undefined, not
       const at = index ?? list.findIndex(tab => tab.path === last.current);
       const tab = list[at];
       if (!tab) return false;
-      closed.current = [...closed.current.filter(path => path !== tab.path), tab.path].slice(-20);
-      const rest = list.filter((_, position) => position !== at);
-      setTabs(rest);
+      const remove = () => {
+        closed.current = [...closed.current.filter(path => path !== tab.path), tab.path].slice(-20);
+        setTabs(previous => previous.filter(item => item.path !== tab.path));
+      };
       if (tab.path === last.current) {
-        const neighbour = rest[at] ?? rest[at - 1];
-        if (neighbour) latest.current.open(neighbour.path);
-        else latest.current.close();
-      }
+        const neighbour = list[at + 1] ?? list[at - 1];
+        if (neighbour) latest.current.open(neighbour.path, remove);
+        else latest.current.close(remove);
+      } else remove();
       return true;
     },
     /** Opens the tab closed last again, skipping notes that are gone. */

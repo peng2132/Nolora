@@ -3,7 +3,7 @@ use crate::{
     documents::{self, Commit, Document, DraftInfo, Snapshot},
     files::{self, Error, Result},
     history,
-    library::{self, Catalog, DirectoryPage, Location, Preferences, Settings, Vault, VaultInfo},
+    library::{self, Catalog, DirectoryCursor, DirectoryPage, Location, Preferences, Settings, Vault, VaultInfo},
     locale::{self, Locale},
     markdown::{self, Link},
     relations::Relations,
@@ -65,10 +65,15 @@ struct Host {
     switching: Mutex<()>,
     closing: AtomicBool,
     // Destinations the user picked in a save dialog, each good for writing that one path.
-    exports: Mutex<HashMap<Uuid, PathBuf>>,
+    exports: Mutex<HashMap<Uuid, ExportGrant>>,
     // Folders a backup was restored into this run; only these can be opened without a dialog.
     restored: Mutex<HashSet<PathBuf>>,
     close_guard: CloseGuard,
+}
+
+struct ExportGrant {
+    path: PathBuf,
+    written: bool,
 }
 
 impl Host {
@@ -89,7 +94,7 @@ impl Host {
         expected: Option<&Location>,
     ) -> Result<Workspace> {
         let _switch = self.switching.lock().unwrap();
-        if expected.is_some_and(|location| location.identity != identity) {
+        if expected.is_some_and(|location| !location.matches(&path, &identity)) {
             return Err(Error::new(
                 "authorization",
                 "error.libraryLocationChanged",
@@ -100,13 +105,7 @@ impl Host {
         let existing = settings
             .locations
             .iter()
-            .position(|location| location.identity == identity)
-            .or_else(|| {
-                settings
-                    .locations
-                    .iter()
-                    .position(|location| location.path == path)
-            });
+            .position(|location| location.matches(&path, &identity));
         let id = existing.map_or_else(Uuid::new_v4, |index| settings.locations[index].id);
         // The guard on `active` never outlives its statement here: reading a note and retiring
         // a session both take time, and the window's synchronous commands wait on this lock.
@@ -130,7 +129,8 @@ impl Host {
             &self.data,
             &self.cache,
         )?;
-        if expected.is_none() {
+        // Upgrade old Windows registrations from a path identity to the opened file ID.
+        if expected.is_none() || expected.is_some_and(|location| location.identity != identity) {
             let location = Location { id, identity, path };
             if let Some(index) = existing {
                 settings.locations[index] = location;
@@ -145,7 +145,14 @@ impl Host {
             old.retire();
         }
         vault.note_location();
-        let result = workspace(&vault);
+        let recovery_notice = if vault.writable() {
+            let _documents = vault.documents.lock().unwrap();
+            vault.finish_relocation().err()
+        } else {
+            None
+        };
+        let mut result = workspace(&vault);
+        result.notice = recovery_notice.or(result.notice);
         let app = app.clone();
         library::start_index(&vault, receiver, move |event| {
             let _ = match event {
@@ -325,7 +332,7 @@ async fn list_dir(
     state: State<'_, Arc<Host>>,
     session_id: Uuid,
     path: String,
-    after: usize,
+    after: Option<DirectoryCursor>,
 ) -> Result<DirectoryPage> {
     let vault = state.vault(session_id)?;
     task(move || vault.list_dir(&path, after)).await
@@ -460,7 +467,7 @@ async fn list_drafts(state: State<'_, Arc<Host>>, session_id: Uuid) -> Result<Ve
     let vault = state.vault(session_id)?;
     task(move || {
         let docs = vault.documents.lock().unwrap();
-        docs.drafts()
+        docs.list_drafts(vault.writable())
     })
     .await
 }
@@ -546,33 +553,30 @@ async fn change_folder(
         let docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
         files::validate_path(&path)?;
-        docs.require_no_draft_in_folder(&path)?;
-        let mut generation = None;
-        if let Some(to) = &to {
+        docs.require_no_draft_in_folder(&vault.root, &path)?;
+        let (generation, notice) = if let Some(to) = &to {
             if let Some(order) = &move_order {
                 if !order.contains(to) {
                     return Err(Error::new("path", "error.folderOrderScope"));
                 }
                 validate_folder_order(files::parent_path(to), order)?;
-                generation = Some(vault.move_folder(&path, to)?);
-            } else {
-                documents::rename_folder(&vault.root, &vault.root_path, &path, to)?;
             }
-            vault.history.relocate_folder(&path, to);
+            vault.prepare_relocation(&path, to, None, move_order.clone())?;
+            let result = if move_order.is_some() {
+                vault.move_folder(&path, to).map(Some)
+            } else {
+                documents::rename_folder(&vault.root, &vault.root_path, &path, to).map(|()| None)
+            };
+            let notice = vault.finish_relocation().err();
+            (result?, notice)
         } else {
             if move_order.is_some() {
                 return Err(Error::new("path", "error.folderMoveTarget"));
             }
             documents::trash_folder(&vault.root, &vault.root_path, &path)?;
-        }
-        let notice = vault
-            .set_preferences(|preferences| {
-                preferences.relocate_folder(&path, to.as_deref());
-                if let (Some(to), Some(order)) = (&to, move_order) {
-                    preferences.order_folders(files::parent_path(to), order);
-                }
-            })
-            .err();
+            let notice = vault.set_preferences(|preferences| preferences.relocate_folder(&path, None)).err();
+            (None, notice)
+        };
         vault.refresh();
         Ok(FolderChange { notice, generation })
     })
@@ -591,39 +595,20 @@ async fn rename_doc(
     task(move || {
         let docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
-        docs.require_no_draft(&path)?;
+        docs.require_no_draft(&vault.root, &path)?;
         let mut document = documents::read_disk(&vault.root, &path, true)?;
         if document.base_revision.as_deref() != Some(revision.as_str()) {
             return Err(Error::conflict("error.reopenToRename"));
         }
-        documents::rename(&vault.root, &vault.root_path, &path, &to, &revision)?;
-        vault.history.relocate(&path, &to);
+        vault.prepare_relocation(&path, &to, Some(document.draft_id), None)?;
+        let moved = documents::rename(&vault.root, &vault.root_path, &path, &to, &revision);
+        document.move_notice = vault.finish_relocation().err();
+        moved?;
         document.path = to.clone();
-        follow_path(&vault, &path, to, document.draft_id);
         vault.refresh_notes([path, document.path.clone()]);
         Ok(document)
     })
     .await
-}
-
-// Keeps favourites, recents and the reopened note pointing at a note whose path changed.
-fn follow_path(vault: &Vault, from: &str, to: String, draft: Uuid) {
-    let _ = vault.set_preferences(|preferences| {
-        for favorite in &mut preferences.favorites {
-            if favorite == from {
-                *favorite = to.clone();
-            }
-        }
-        for recent in &mut preferences.recent {
-            if recent == from {
-                *recent = to.clone();
-            }
-        }
-        if preferences.last_path.as_deref() == Some(from) {
-            preferences.last_path = Some(to);
-            preferences.draft_id = Some(draft);
-        }
-    });
 }
 
 #[tauri::command]
@@ -638,15 +623,16 @@ async fn move_doc(
     task(move || {
         let docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
-        docs.require_no_draft(&path)?;
+        docs.require_no_draft(&vault.root, &path)?;
         let mut document = documents::read_disk(&vault.root, &path, true)?;
         if document.base_revision.as_deref() != Some(revision.as_str()) {
             return Err(Error::conflict("error.reopenToMove"));
         }
-        documents::relocate(&vault.root, &vault.root_path, &path, &to, &revision)?;
-        vault.history.relocate(&path, &to);
+        vault.prepare_relocation(&path, &to, Some(document.draft_id), None)?;
+        let moved = documents::relocate(&vault.root, &vault.root_path, &path, &to, &revision);
+        document.move_notice = vault.finish_relocation().err();
+        moved?;
         document.path = to.clone();
-        follow_path(&vault, &path, to, document.draft_id);
         vault.refresh_notes([path, document.path.clone()]);
         Ok(document)
     })
@@ -664,7 +650,7 @@ async fn trash_doc(
     task(move || {
         let docs = vault.documents.lock().unwrap();
         vault.require_writer()?;
-        docs.require_no_draft(&path)?;
+        docs.require_no_draft(&vault.root, &path)?;
         documents::trash(&vault.root, &vault.root_path, &path, &revision)?;
         let _ = vault.set_preferences(|preferences| {
             preferences.favorites.retain(|favorite| favorite != &path);
@@ -819,7 +805,6 @@ fn import_image_bytes(
     bytes: &[u8],
     hint_name: Option<&str>,
 ) -> Result<String> {
-    vault.require_writer()?;
     files::validate_note(note_path)?;
     if bytes.is_empty() {
         return Err(Error::new("format", "error.emptyImage"));
@@ -827,63 +812,25 @@ fn import_image_bytes(
     if bytes.len() as u64 > IMAGE_LIMIT {
         return Err(Error::new("size", "error.imageTooLarge"));
     }
-    let mime = markdown::image_format(bytes)
+    let mime = markdown::validated_raster(bytes).filter(|mime| *mime != "image/bmp")
         .ok_or_else(|| Error::new("format", "error.imageFormats"))?;
     let ext = markdown::image_extension(mime);
     let digest = files::hash(bytes);
     let stem = sanitize_asset_stem(hint_name);
-    let has_ts_prefix = stem.len() >= 14 && stem.as_bytes()[..14].iter().all(|b| b.is_ascii_digit());
+    let has_ts_prefix = stem.len() >= 14 && stem.as_bytes()[..14].iter().all(u8::is_ascii_digit);
+    let base = if stem.is_empty() { "img" } else { &stem };
     let candidate = if has_ts_prefix {
-        format!("{stem}.{ext}")
+        format!("{base}.{ext}")
     } else if stem.is_empty() {
-        format!("img-{}.{ext}", &digest[..12])
+        format!("{base}-{}.{ext}", &digest[..12])
     } else {
-        format!("{stem}-{}.{ext}", &digest[..10])
+        format!("{base}-{}.{ext}", &digest[..10])
     };
-    files::validate_path(&format!("assets/{candidate}"))?;
-
-    vault.root.create_dir_all("assets")?;
-    let assets_dir = files::dir_at(&vault.root, "assets")?;
-    let filename = if has_ts_prefix
-        && matches!(
-            files::normal_metadata(&assets_dir, &candidate),
-            Ok(meta) if meta.len() != bytes.len() as u64
-                || assets_dir.read(&candidate).map(|old| old != bytes).unwrap_or(true)
-        ) {
-        let fallback = format!("{stem}-{}.{ext}", &digest[..8]);
-        files::validate_path(&format!("assets/{fallback}"))?;
-        fallback
-    } else {
-        candidate
-    };
-    if files::normal_metadata(&assets_dir, &filename).is_err() {
-        let staged = files::hidden_name(Uuid::new_v4(), "img");
-        let mut options = cap_std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        let mut temp = assets_dir.open_with(&staged, &options)?;
-        temp.write_all(bytes)?;
-        files::sync_file(&temp)?;
-        drop(temp);
-        let replace_result = files::replace(
-            &assets_dir,
-            &vault.root_path.join("assets"),
-            &staged,
-            &filename,
-            false,
-            "",
-        );
-        match replace_result {
-            Ok(()) => files::sync_dir(&assets_dir)?,
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                let _ = assets_dir.remove_file(&staged);
-            }
-            Err(err) => {
-                let _ = assets_dir.remove_file(&staged);
-                return Err(err.into());
-            }
-        }
-    }
-    Ok(relative_asset_link(note_path, &format!("assets/{filename}")))
+    store_asset(vault, note_path, bytes, &digest, [
+        candidate,
+        format!("{base}-{}.{ext}", &digest[..8]),
+        format!("{base}-{}.{ext}", &digest[..24]),
+    ])
 }
 
 // UTC date, used only when the window did not send its local date.
@@ -941,55 +888,6 @@ async fn resolve_asset(
         // Raw bytes: a base64 JSON string costs a third more and several copies on both sides.
         let (bytes, _) = image_bytes(&vault, &relative)?;
         Ok(tauri::ipc::Response::new(bytes))
-    })
-    .await
-}
-
-#[tauri::command]
-async fn pick_block_image(
-    app: AppHandle,
-    state: State<'_, Arc<Host>>,
-    session_id: Uuid,
-    path: String,
-) -> Result<Option<String>> {
-    let vault = state.vault(session_id)?;
-    task(move || {
-        files::validate_note(&path)?;
-        let Some(file) = app
-            .dialog()
-            .file()
-            .set_title(dialog_text(&app, "native.chooseImage"))
-            .set_directory(&vault.root_path)
-            .add_filter(dialog_text(&app, "common.image"), &["png", "jpg", "jpeg", "gif", "webp", "avif"])
-            .blocking_pick_file()
-        else {
-            return Ok(None);
-        };
-        vault.require_live()?;
-        let selected = file
-            .into_path()
-            .map_err(|_| Error::new("path", "error.unreadableImagePath"))?;
-        let selected = fs::canonicalize(selected)?;
-        if let Ok(inside) = selected.strip_prefix(&vault.root_path) {
-            let parts = inside
-                .components()
-                .map(|part| part.as_os_str().to_str())
-                .collect::<Option<Vec<_>>>()
-                .ok_or_else(|| Error::new("path", "error.unreadableImageName"))?;
-            let asset_path = parts.join("/");
-            files::validate_path(&asset_path)?;
-            image_bytes(&vault, &asset_path)?;
-            return Ok(Some(relative_asset_link(&path, &asset_path)));
-        }
-        let metadata = fs::metadata(&selected)?;
-        if metadata.len() > IMAGE_LIMIT {
-            return Err(Error::new("size", "error.imageTooLarge"));
-        }
-        let bytes = fs::read(&selected)?;
-        let hint = selected.file_name().and_then(|n| n.to_str());
-        let link = import_image_bytes(&vault, &path, &bytes, hint)?;
-        vault.refresh();
-        Ok(Some(link))
     })
     .await
 }
@@ -1187,6 +1085,62 @@ async fn http_upload(
 
 const RESPONSE_LIMIT: usize = 1024 * 1024;
 
+fn svg_image(bytes: &[u8]) -> bool {
+    use quick_xml::{events::Event, name::ResolveResult, NsReader, XmlVersion};
+
+    let Ok(text) = std::str::from_utf8(bytes) else { return false };
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    if !text.trim_start_matches([' ', '\n', '\r', '\t']).starts_with('<') {
+        return false;
+    }
+    let xml_char = |ch| matches!(ch, '\t' | '\r' | '\n' | '\u{20}'..='\u{d7ff}' |
+        '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}');
+    if !text.chars().all(xml_char) {
+        return false;
+    }
+    let mut reader = NsReader::from_str(text);
+    reader.config_mut().check_comments = true;
+    let mut depth = 0usize;
+    let mut root = false;
+    let mut prolog = false;
+    let mut doctype = false;
+    loop {
+        let Ok((namespace, event)) = reader.read_resolved_event() else { return false };
+        match event {
+            Event::Start(ref element) | Event::Empty(ref element) => {
+                if matches!(namespace, ResolveResult::Unknown(_)) || element.attributes().any(|attribute| {
+                    !attribute.is_ok_and(|attribute| attribute.normalized_value(XmlVersion::Implicit1_0).is_ok())
+                }) {
+                    return false;
+                }
+                if depth == 0 {
+                    if root || element.local_name().as_ref() != "svg"
+                        || !matches!(namespace, ResolveResult::Bound(ref name) if name.as_ref() == "http://www.w3.org/2000/svg")
+                    {
+                        return false;
+                    }
+                    root = true;
+                }
+                depth += usize::from(matches!(event, Event::Start(_)));
+            }
+            Event::End(_) if depth > 0 => depth -= 1,
+            Event::Text(_) | Event::CData(_) if depth > 0 => (),
+            Event::Text(ref text) if text.bytes().all(|byte| byte.is_ascii_whitespace()) => prolog = true,
+            Event::GeneralRef(ref value) if depth > 0 &&
+                (matches!(value.as_ref(), "amp" | "lt" | "gt" | "apos" | "quot") ||
+                    value.resolve_char_ref().is_ok_and(|value| value.is_some_and(xml_char))) => (),
+            Event::Decl(_) if !root && !prolog => prolog = true,
+            Event::DocType(_) if !root && !doctype => {
+                prolog = true;
+                doctype = true;
+            }
+            Event::Comment(_) | Event::PI(_) => prolog = true,
+            Event::Eof => return root && depth == 0,
+            _ => return false,
+        }
+    }
+}
+
 /// Downloads a remote image for export. Only image content is handed back to the window.
 #[tauri::command]
 async fn fetch_remote_image(url: String) -> Result<tauri::ipc::Response> {
@@ -1205,16 +1159,13 @@ async fn fetch_remote_image(url: String) -> Result<tauri::ipc::Response> {
         return Err(Error::new("network", "error.imageDownloadStatus")
             .with_param("status", response.status().as_u16()));
     }
-    let declared_image = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|kind| kind.trim_start().to_ascii_lowercase().starts_with("image/"));
     let bytes = read_capped(response, IMAGE_LIMIT as usize).await?;
-    if !declared_image && markdown::image_format(&bytes).is_none() {
-        return Err(Error::new("format", "error.responseNotImage"));
-    }
-    Ok(tauri::ipc::Response::new(bytes))
+    task(move || {
+        if markdown::validated_raster(&bytes).is_none() && !svg_image(&bytes) {
+            return Err(Error::new("format", "error.responseNotImage"));
+        }
+        Ok(tauri::ipc::Response::new(bytes))
+    }).await
 }
 
 #[tauri::command]
@@ -1367,28 +1318,31 @@ fn import_file_bytes(
     bytes: &[u8],
     hint_name: Option<&str>,
 ) -> Result<String> {
-    vault.require_writer()?;
     files::validate_note(note_path)?;
     if bytes.is_empty() {
         return Err(Error::new("format", "error.emptyFile"));
     }
     let digest = files::hash(bytes);
     let (stem, extension) = attachment_name(hint_name);
-    vault.root.create_dir_all("assets")?;
-    let assets_dir = files::dir_at(&vault.root, "assets")?;
-    // The file keeps its own name when that is free or already holds these bytes. Otherwise
-    // part of the content hash is added, so a different file is never replaced or reused.
-    for filename in [
+    store_asset(vault, note_path, bytes, &digest, [
         format!("{stem}{extension}"),
         format!("{stem}-{}{extension}", &digest[..8]),
         format!("{stem}-{}{extension}", &digest[..24]),
-    ] {
+    ])
+}
+
+fn store_asset(vault: &Vault, note_path: &str, bytes: &[u8], digest: &str, names: [String; 3]) -> Result<String> {
+    let _documents = vault.documents.lock().unwrap();
+    vault.require_writer()?;
+    vault.root.create_dir_all("assets")?;
+    let assets_dir = files::dir_at(&vault.root, "assets")?;
+    for filename in names {
         files::validate_path(&format!("assets/{filename}"))?;
         match assets_dir.symlink_metadata(&filename) {
             Ok(meta) => {
                 let same = meta.is_file()
                     && meta.len() == bytes.len() as u64
-                    && files::revision(&assets_dir, &filename)?.as_deref() == Some(&digest);
+                    && files::revision(&assets_dir, &filename)?.as_deref() == Some(digest);
                 if !same {
                     continue;
                 }
@@ -1716,7 +1670,7 @@ async fn pick_export_target(
         if exports.len() >= 64 {
             exports.clear();
         }
-        exports.insert(token, dest.clone());
+        exports.insert(token, ExportGrant { path: dest.clone(), written: false });
         Ok(Some(ExportTarget {
             token,
             path: dest.to_string_lossy().into_owned(),
@@ -1725,11 +1679,41 @@ async fn pick_export_target(
     .await
 }
 
-fn export_path(host: &Host, token: &str) -> Result<PathBuf> {
-    Uuid::parse_str(token)
-        .ok()
-        .and_then(|token| host.exports.lock().unwrap().get(&token).cloned())
-        .ok_or_else(|| Error::new("path", "error.exportTargetExpired"))
+fn expired_export() -> Error {
+    Error::new("path", "error.exportTargetExpired")
+}
+
+fn write_granted_export(
+    exports: &Mutex<HashMap<Uuid, ExportGrant>>,
+    token: Uuid,
+    bytes: &[u8],
+) -> Result<PathBuf> {
+    let dest = exports.lock().unwrap().get(&token)
+        .filter(|grant| !grant.written)
+        .map(|grant| grant.path.clone())
+        .ok_or_else(expired_export)?;
+    let parent = dest.parent().ok_or_else(|| Error::new("path", "error.invalidSavePath"))?;
+    fs::create_dir_all(parent)?;
+    let dir = files::root_handle(parent)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
+    temp.write_all(bytes)?;
+    // Temporary files are private by default; an export is meant to be shared.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        temp.as_file().set_permissions(fs::Permissions::from_mode(0o644))?;
+    }
+    temp.as_file().sync_all()?;
+    {
+        // Commit the file and consume the write grant under the same lock. A preparation
+        // failure can be retried, even when a second caller was already preparing its bytes.
+        let mut exports = exports.lock().unwrap();
+        let grant = exports.get_mut(&token).filter(|grant| !grant.written).ok_or_else(expired_export)?;
+        temp.persist(&grant.path).map_err(|error| error.error)?;
+        grant.written = true;
+    }
+    files::sync_dir(&dir)?;
+    Ok(dest)
 }
 
 /// Writes an export to the destination picked earlier. The window cannot name a path itself.
@@ -1738,38 +1722,25 @@ async fn write_export_file(
     state: State<'_, Arc<Host>>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<String> {
-    let dest = export_path(state.inner(), &header_text(&request, "x-export-token")?)?;
+    let token = Uuid::parse_str(&header_text(&request, "x-export-token")?)
+        .map_err(|_| expired_export())?;
     let bytes = match raw_body(&request, EXPORT_LIMIT) {
         Err(error) if error.code == "size" => {
             return Err(Error::new("size", "error.exportTooLarge"))
         }
         other => other?,
     };
-    task(move || {
-        let parent = dest
-            .parent()
-            .ok_or_else(|| Error::new("path", "error.invalidSavePath"))?;
-        fs::create_dir_all(parent)?;
-        let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-        temp.write_all(&bytes)?;
-        // Temporary files are private by default; an export is meant to be shared.
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            temp.as_file()
-                .set_permissions(fs::Permissions::from_mode(0o644))?;
-        }
-        temp.as_file().sync_all()?;
-        temp.persist(&dest).map_err(|error| error.error)?;
-        files::sync_dir(&files::root_handle(parent)?)?;
-        Ok(dest.to_string_lossy().into_owned())
-    })
-    .await
+    let host = state.inner().clone();
+    task(move || Ok(write_granted_export(&host.exports, token, &bytes)?.to_string_lossy().into_owned())).await
 }
 
 #[tauri::command]
 async fn reveal_export(app: AppHandle, state: State<'_, Arc<Host>>, token: String) -> Result<()> {
-    let dest = export_path(state.inner(), &token)?;
+    let token = Uuid::parse_str(&token).map_err(|_| expired_export())?;
+    let dest = state.exports.lock().unwrap().get(&token)
+        .filter(|grant| grant.written)
+        .map(|grant| grant.path.clone())
+        .ok_or_else(expired_export)?;
     task(move || {
         fs::metadata(&dest)?;
         app.opener()
@@ -1991,17 +1962,53 @@ fn app_locale(state: State<'_, Mutex<Locale>>) -> &'static str {
     state.lock().unwrap().id()
 }
 
+fn commit_locale(
+    current: &mut Locale,
+    locale: Locale,
+    install: impl FnOnce() -> Result<()>,
+    restore: impl FnOnce() -> Result<()>,
+    persist: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    if let Err(error) = install().and_then(|()| persist()) {
+        return Err(match restore() {
+            Ok(()) => error,
+            Err(rollback) => error.with_cause(rollback),
+        });
+    }
+    *current = locale;
+    Ok(())
+}
+
 #[tauri::command]
 fn set_locale(app: AppHandle, host: State<'_, Arc<Host>>, locale: Locale) -> Result<()> {
     let state = app.state::<Mutex<Locale>>();
-    let changed = *state.lock().unwrap() != locale;
+    let mut current = state.lock().unwrap();
+    let changed = *current != locale;
     let menu_error = |error: tauri::Error| Error::new("window", "error.menuUpdate").with_param("detail", error.to_string());
     let menu = changed.then(|| app_menu(&app, locale)).transpose().map_err(menu_error)?;
-    // A WebView preference update can still be pending when the user quits.
-    files::atomic_json(&host.data.join(locale::PREFERENCE_FILE), &locale)?;
-    if let Some(menu) = menu {
-        app.set_menu(menu).map_err(menu_error)?;
-        *state.lock().unwrap() = locale;
+    let previous_menu = app.menu();
+    let path = host.data.join(locale::PREFERENCE_FILE);
+    let (temp, dir) = files::prepare_json(&path, &locale)?;
+    commit_locale(
+        &mut current,
+        locale,
+        || menu.map_or(Ok(()), |menu| app.set_menu(menu).map(|_| ()).map_err(menu_error)),
+        || {
+            if changed {
+                let restored = match previous_menu {
+                    Some(menu) => app.set_menu(menu),
+                    None => app.remove_menu(),
+                };
+                restored.map_err(menu_error)?;
+            }
+            Ok(())
+        },
+        || Ok(temp.persist(path).map_err(|error| error.error).map(|_| ())?),
+    )?;
+    // The durable file is already visible after rename. On a later power loss the next
+    // process reads whichever preference survived and uses it for both UI and menu.
+    if let Err(error) = files::sync_dir(&dir) {
+        eprintln!("language preference directory sync failed: {error:?}");
     }
     Ok(())
 }
@@ -2236,7 +2243,6 @@ pub fn run() {
             render_preview,
             resolve_asset,
             asset_version,
-            pick_block_image,
             pick_local_image,
             save_image_asset,
             save_file_asset,
@@ -2282,7 +2288,82 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::CloseGuard;
+    use super::*;
+
+    #[test]
+    fn remote_svg_validation_checks_the_document_and_its_root() {
+        assert!(svg_image(br#"<?xml version="1.0"?><!-- note --><svg xmlns="http://www.w3.org/2000/svg"><g></g></svg>"#));
+        assert!(svg_image(br#"<!DOCTYPE svg SYSTEM "svg.dtd"><svg xmlns="http://www.w3.org/2000/svg"/>"#));
+        assert!(svg_image(br#"<s:svg xmlns:s="http://www.w3.org/2000/svg"><s:text>&amp;&#65;</s:text></s:svg>"#));
+        for invalid in [
+            b"not actually an image".as_slice(),
+            b"<svg-but-not-an-image/>",
+            b"<svg/>",
+            br#"<svg xmlns="urn:other"/>"#,
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><g></svg>"#,
+            br#"<svg xmlns="http://www.w3.org/2000/svg"/><svg/>"#,
+            br#"<svg xmlns="http://www.w3.org/2000/svg">&undefined;</svg>"#,
+            br#"<svg xmlns="http://www.w3.org/2000/svg"><g wrong="&undefined;"/></svg>"#,
+            br#"<svg xmlns="http://www.w3.org/2000/svg">"#,
+        ] {
+            assert!(!svg_image(invalid));
+        }
+    }
+
+    #[test]
+    fn an_export_grant_survives_a_preparation_error_and_only_one_writer_can_commit_it() {
+        let run = tempfile::tempdir().unwrap();
+        let parent = run.path().join("destination");
+        fs::write(&parent, "occupied").unwrap();
+        let dest = parent.join("note.html");
+        let token = Uuid::new_v4();
+        let grants = Mutex::new(HashMap::from([(token, ExportGrant { path: dest.clone(), written: false })]));
+        assert!(write_granted_export(&grants, token, b"unused").is_err());
+        fs::remove_file(&parent).unwrap();
+        let outcomes = std::thread::scope(|scope| {
+            let a = scope.spawn(|| write_granted_export(&grants, token, b"first"));
+            let b = scope.spawn(|| write_granted_export(&grants, token, b"second"));
+            [a.join().unwrap(), b.join().unwrap()]
+        });
+        let written = if outcomes[0].is_ok() { b"first".as_slice() } else { b"second".as_slice() };
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.is_ok()).count(), 1);
+        assert_eq!(outcomes.iter().find_map(|outcome| outcome.as_ref().err()).unwrap().message_key,
+            "error.exportTargetExpired");
+        assert_eq!(fs::read(dest).unwrap(), written);
+    }
+
+    #[test]
+    fn a_menu_or_preference_error_preserves_the_previous_locale() {
+        use std::cell::Cell;
+        for fail_menu in [true, false] {
+            let mut current = Locale::En;
+            let menu = Cell::new(current);
+            let preferred = Cell::new(current);
+            let attempted_save = Cell::new(false);
+            let event_error = || Error::new("test", "error.menuUpdate");
+            let result = commit_locale(
+                &mut current, Locale::Ja,
+                || {
+                    menu.set(Locale::Ja);
+                    if fail_menu { Err(event_error()) } else { Ok(()) }
+                },
+                || {
+                    menu.set(Locale::En);
+                    Ok(())
+                },
+                || {
+                    attempted_save.set(true);
+                    Err(event_error())
+                },
+            );
+            assert!(result.is_err());
+            assert_eq!(attempted_save.get(), !fail_menu);
+            assert_eq!((current, menu.get(), preferred.get()), (Locale::En, Locale::En, Locale::En));
+            commit_locale(&mut current, Locale::Ja, || { menu.set(Locale::Ja); Ok(()) },
+                || unreachable!(), || { preferred.set(Locale::Ja); Ok(()) }).unwrap();
+            assert_eq!((current, menu.get(), preferred.get()), (Locale::Ja, Locale::Ja, Locale::Ja));
+        }
+    }
 
     proptest::proptest! {
         #![proptest_config(crate::tests::pbt::config(48))]
@@ -2326,5 +2407,52 @@ mod tests {
         assert!(guard.is_silent(false));
         assert!(!guard.is_silent(true));
         guard.end_watch();
+    }
+}
+
+#[cfg(test)]
+mod persistence_invariants {
+    use super::*;
+
+    #[test]
+    fn image_import_does_not_link_to_existing_different_data() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        let image = include_bytes!("../icons/32x32.png");
+        let another = include_bytes!("../icons/128x128.png");
+        let digest = files::hash(image);
+        let assets = vault.root_path.join("assets");
+        fs::create_dir(&assets).unwrap();
+        fs::write(assets.join(format!("img-{}.png", &digest[..12])), another).unwrap();
+        fs::create_dir(assets.join(format!("img-{}.png", &digest[..8]))).unwrap();
+        let link = import_image_bytes(&vault, "note.md", image, None).unwrap();
+        assert_eq!(fs::read(vault.root_path.join(link)).unwrap(), image);
+        assert_eq!(fs::read(assets.join(format!("img-{}.png", &digest[..12]))).unwrap(), another);
+        assert!(assets.join(format!("img-{}.png", &digest[..8])).is_dir());
+        vault.retire();
+        assert_eq!(import_image_bytes(&vault, "note.md", image, None).unwrap_err().code, "session");
+    }
+
+    #[test]
+    fn image_import_rejects_an_incomplete_raster() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        let header = b"\x89PNG\r\n\x1a\n";
+        assert_eq!(import_image_bytes(&vault, "note.md", header, None).unwrap_err().code, "format");
+        assert!(!vault.root_path.join("assets").exists());
+    }
+
+    #[test]
+    fn raster_validation_accepts_supported_formats() {
+        let pixels = [32, 64, 96].repeat(16 * 8);
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_raw(16, 8, pixels.clone()).unwrap());
+        for format in [image::ImageFormat::Png, image::ImageFormat::Jpeg, image::ImageFormat::Gif,
+            image::ImageFormat::WebP, image::ImageFormat::Bmp] {
+            let mut encoded = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut encoded, format).unwrap();
+            assert_eq!(markdown::validated_raster(encoded.get_ref()), Some(format.to_mime_type()));
+        }
+        let avif = oxideav_avif::encode_rgb8(16, 8, &pixels, &Default::default()).unwrap();
+        assert_eq!(markdown::validated_raster(&avif), Some("image/avif"));
     }
 }

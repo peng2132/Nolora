@@ -7,6 +7,7 @@ import type { MarkdownConfig } from '@lezer/markdown';
 import { blockCard, observeAssets } from './block-card';
 import { createCodeToolbarControls, getCodeTheme, renderCodeCard, subscribeCodeTheme } from './code-highlight';
 import { mac, modifier } from './desktop';
+import { frontmatterEnd } from './front-matter-tags';
 import { cachedFormula, paintFormulaPreview, scanMathRanges } from './math-render';
 import { blockLanguage, readBlockSource, type NoteBlock } from './note-blocks';
 
@@ -54,9 +55,7 @@ export function isFileLink(target: string) {
   return extension === 'md' || extension === 'markdown' ? '' : extension;
 }
 
-export function frontmatterEnd(source: string) {
-  return source.slice(0, 8192).match(/^---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n(?:[ \t]*\n)*|$)/)?.[0].length ?? 0;
-}
+export { frontmatterEnd };
 
 function insideCode(state: EditorState, pos: number) {
   for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(pos, 1); node; node = node.parent) {
@@ -103,6 +102,16 @@ function pairs(doc: Text, open: number, close: number) {
   return !blank || (first.text.trim() === '$$' && last.text.trim() === '$$' && !doc.sliceString(open + 2, close).trim());
 }
 
+const mathLiteral = new Set(['FencedCode', 'CodeBlock', 'InlineCode', 'URL']);
+function crossesCode(state: EditorState, from: number, to: number) {
+  let blocked = false;
+  syntaxTree(state).iterate({ from, to, enter(node) {
+    if (blocked) return false;
+    if (mathLiteral.has(node.name) && from < node.to && node.from < to) blocked = true;
+  } });
+  return blocked;
+}
+
 // `inline` marks `$$…$$` that shares its lines with other text: it renders in the flow of the text
 // instead of as a block that would hide the words around it.
 type DisplaySpan = Span & { inline: boolean };
@@ -136,8 +145,7 @@ function unchangedTextLine(transaction: Transaction) {
   const lineBreak = from === to && insert.length === 1 && insert.lines === 2 && transaction.isUserEvent('input');
   if (!lineBreak && (insert.lines !== 1 || (!transaction.isUserEvent('input.type') && !transaction.isUserEvent('delete'))
     || !ordinaryText.test(insert.toString()) || !ordinaryText.test(startState.sliceDoc(from, to)))) return null;
-  // The metadata scan has a fixed limit. Let it re-evaluate any edit within that window.
-  if (before.from < 8192 && /^---[ \t]*$/.test(startState.doc.line(1).text)) return null;
+  if (before.from < frontmatterEnd(startState.doc)) return null;
   const oldBlock = simpleTextBlock(startState, before, from), newBlock = simpleTextBlock(state, after, from);
   if (!oldBlock || !newBlock || oldBlock.type !== newBlock.type || oldBlock.from !== newBlock.from) return null;
   let endBias = 1;
@@ -172,12 +180,12 @@ function scanDisplayMath(state: EditorState): DisplaySpan[] {
   const positions = delimiters(state.doc);
   if (!positions.length) return blocks;
   const { doc } = state;
-  let next = /^---[ \t]*$/.test(doc.line(1).text) ? frontmatterEnd(state.sliceDoc(0, 8192)) : 0;
+  let next = /^---[ \t]*$/.test(doc.line(1).text) ? frontmatterEnd(state.doc) : 0;
   let open = -1;
   for (const pos of positions) {
     if (pos < next || insideCode(state, pos)) continue;
     next = pos + 2;
-    if (open < 0 || !pairs(doc, open, pos)) open = pos;
+    if (open < 0 || !pairs(doc, open, pos) || crossesCode(state, open, next)) open = pos;
     else {
       const inline = !!doc.sliceString(doc.lineAt(open).from, open).trim() || !!doc.sliceString(next, doc.lineAt(next).to).trim();
       blocks.push({ from: open, to: next, inline });
@@ -809,7 +817,7 @@ function createDecorations(
   }
 
   // Worked out even when scrolled far below it: the delete guard needs to know it is hidden.
-  const metadata = /^---[ \t]*$/.test(state.doc.line(1).text) ? frontmatterEnd(state.sliceDoc(0, 8192)) : 0;
+  const metadata = /^---[ \t]*$/.test(state.doc.line(1).text) ? frontmatterEnd(state.doc) : 0;
   let frontmatter = 0;
   if (metadata) {
     mathSkip.push({ from: 0, to: metadata });

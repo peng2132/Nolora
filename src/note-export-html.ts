@@ -3,6 +3,7 @@ import DOMPurify from 'dompurify';
 import { Marked, type Token, type Tokens } from 'marked';
 import { codeLangLabel, normalizeCodeLang } from './code-highlight';
 import { blockLanguage, blockName, readBlock, type DataBlock, type GraphBlock } from './note-blocks';
+import { headingIds, headingSlug } from './outline';
 
 /* ==================== Cancellation and bounded concurrency ==================== */
 
@@ -96,9 +97,6 @@ function blobDataUrl(blob: Blob, mime: string): Promise<string> {
 const plainMathMl = (markup: string) => markup
   .replace(/<annotation\b[^>]*>[\s\S]*?<\/annotation>/g, '')
   .replace(/<\/?semantics>/g, '');
-
-const headingId = (text: string) =>
-  text.toLowerCase().normalize('NFC').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
 
 const stylesheet = `
 :root{color-scheme:light dark;--bg:#fcfcfa;--ink:#1f2621;--muted:#636f67;--accent:#2b7353;--line:#dce2dd;--soft:#f2f4f1;--quote:#f5f8f5;--head:#eff3f0;
@@ -268,12 +266,11 @@ export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: 
     return note;
   };
 
-  const used = new Set<string>();
-  root.querySelectorAll('h1,h2,h3,h4,h5,h6').forEach((heading, index) => {
-    const slug = headingId(heading.textContent ?? '') || 'heading';
-    const id = used.has(slug) ? `${slug}-${index}` : slug;
-    used.add(id);
-    heading.id = id;
+  const headings = [...root.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+  const ids = headingIds(headings.map(heading => heading.textContent ?? ''));
+  const used = new Set(ids);
+  headings.forEach((heading, index) => {
+    heading.id = ids[index];
   });
   root.querySelectorAll('a[href]').forEach(link => {
     const href = link.getAttribute('href') ?? '';
@@ -285,7 +282,7 @@ export async function renderHtmlExport(input: HtmlExportInput): Promise<{ blob: 
     if (href.startsWith('#')) {
       try { anchor = decodeURIComponent(href.slice(1)); } catch { /* not a heading link */ }
     }
-    const id = used.has(anchor) ? anchor : headingId(anchor);
+    const id = used.has(anchor) ? anchor : headingSlug(anchor);
     // Links to other notes and files have nothing to point at once the page leaves the library.
     if (id && used.has(id)) link.setAttribute('href', '#' + encodeURIComponent(id));
     else link.removeAttribute('href');

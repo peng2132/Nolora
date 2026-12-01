@@ -1,7 +1,7 @@
 import { t } from './i18n';
-import { grownSize, nodeCenter, type Rect } from './graph-geometry';
+import { edgeGeometry, grownSize, nodeCenter, nodeRect, resolveEnd, type Rect } from './graph-geometry';
 import {
-  graphEdgeId, nodeSize, type GraphBlock, type GraphEdge, type GraphNode, type MindLayout, type Point, type Port, type Size,
+  graphEdgeId, nodeSize, readBlock, type GraphBlock, type GraphEdge, type GraphNode, type MindLayout, type MindTopic, type Point, type Port, type Size,
 } from './note-blocks';
 
 export type Side = 'left' | 'right';
@@ -291,12 +291,8 @@ export function topicVisualReorder(
 
 export function setFoldDepth(block: GraphBlock, maxDepth: number | null): GraphBlock {
   const tree = topicTree(block);
-  const depthOf = new Map<string, number>();
-  const walk = (id: string, depth: number) => {
-    depthOf.set(id, depth);
-    for (const child of tree.children.get(id) ?? []) walk(child, depth + 1);
-  };
-  for (const root of tree.roots) walk(root, 0);
+  const depthOf = new Map(tree.roots.map(id => [id, 0]));
+  for (const [id, depth] of depthOf) for (const child of tree.children.get(id) ?? []) depthOf.set(child, depth + 1);
   let changed = false;
   const nodes = block.nodes.map(node => {
     if (!tree.topics.has(node.id) || !(tree.children.get(node.id)?.length)) return node;
@@ -464,18 +460,11 @@ function projectGraph(block: GraphBlock): Projection {
   const sizeCache = new Map<string, Size>();
   const branchColors = branchTones(tree);
   const edgeMeta = new Map<string, { sourcePort: Port; targetPort: Port; route: 'curve' | 'elbow' | 'straight'; color: string; hidden?: boolean }>();
-
-  function descendants(id: string): number {
-    const memo = totals.get(id);
-    if (memo !== undefined) return memo;
-    const count = (tree.children.get(id) ?? []).reduce((total, next) => total + 1 + descendants(next), 0);
-    totals.set(id, count);
-    return count;
-  }
-
-  function todoProgress(id: string): { done: number; total: number } {
-    const memo = progressMap.get(id);
-    if (memo) return memo;
+  const topics = [...tree.roots];
+  for (const id of topics) for (const child of tree.children.get(id) ?? []) topics.push(child);
+  for (let i = topics.length - 1; i >= 0; i--) {
+    const id = topics[i];
+    let count = 0;
     let done = 0;
     let total = 0;
     for (const childId of tree.children.get(id) ?? []) {
@@ -484,17 +473,17 @@ function projectGraph(block: GraphBlock): Projection {
         total += 1;
         if (child.topic.todo === 'done') done += 1;
       }
-      const sub = todoProgress(childId);
+      const sub = progressMap.get(childId)!;
       done += sub.done;
       total += sub.total;
+      count += 1 + totals.get(childId)!;
     }
-    const result = { done, total };
-    progressMap.set(id, result);
-    return result;
+    progressMap.set(id, { done, total });
+    totals.set(id, count);
   }
 
   const sizes = new Map([...tree.topics].map(([id, node]) => [
-    id, topicDimensions(node, !tree.incoming.has(id), todoProgress(id).total > 0),
+    id, topicDimensions(node, !tree.incoming.has(id), progressMap.get(id)!.total > 0),
   ]));
 
   function effectiveLayout(id: string, depth: number, inherited: MindLayout, dirSide: Side): MindLayout {
@@ -523,10 +512,9 @@ function projectGraph(block: GraphBlock): Projection {
     return { rightKids, leftKids: leftKids.reverse() };
   }
 
-  function subSize(id: string, depth: number, inherited: MindLayout, dirSide: Side): Size {
-    const key = `${id}:${depth}:${inherited}:${dirSide}`;
-    const memo = sizeCache.get(key);
-    if (memo) return memo;
+  const sizeKey = (id: string, depth: number, inherited: MindLayout, side: Side) => `${id}:${depth}:${inherited}:${side}`;
+  const measured = (id: string, depth: number, inherited: MindLayout, side: Side) => sizeCache.get(sizeKey(id, depth, inherited, side))!;
+  function measure(id: string, depth: number, inherited: MindLayout, dirSide: Side): Size {
     const node = tree.topics.get(id)!;
     const own = sizes.get(id)!;
     const kids = node.topic?.collapsed ? [] : (tree.children.get(id) ?? []);
@@ -541,18 +529,18 @@ function projectGraph(block: GraphBlock): Projection {
     if (!kids.length) {
       result = { width: own.width + bPadX, height: own.height + bPadY };
     } else if (eff === 'down') {
-      const childSizes = kids.map(k => subSize(k, depth + 1, 'down', dirSide));
+      const childSizes = kids.map(k => measured(k, depth + 1, 'down', dirSide));
       const kidsW = childSizes.reduce((s, c) => s + c.width, 0) + Math.max(0, kids.length - 1) * 26;
-      const kidsH = Math.max(...childSizes.map(c => c.height));
+      const kidsH = childSizes.reduce((h, c) => Math.max(h, c.height), 0);
       const gapY = depth === 0 ? 56 : 44;
       result = {
         width: Math.max(own.width, kidsW) + bPadX,
         height: own.height + gapY + kidsH + sumY + bPadY,
       };
     } else if (eff === 'tree') {
-      const childSizes = kids.map(k => subSize(k, depth + 1, 'tree', 'right'));
+      const childSizes = kids.map(k => measured(k, depth + 1, 'tree', 'right'));
       const indent = 38;
-      const kidsW = Math.max(...childSizes.map(c => c.width));
+      const kidsW = childSizes.reduce((w, c) => Math.max(w, c.width), 0);
       const kidsH = childSizes.reduce((s, c) => s + c.height, 0) + Math.max(0, kids.length - 1) * 14;
       result = {
         width: Math.max(own.width, indent + kidsW) + sumW + bPadX,
@@ -560,12 +548,12 @@ function projectGraph(block: GraphBlock): Projection {
       };
     } else if (eff === 'both') {
       const { rightKids, leftKids } = partitionBoth(kids);
-      const rSizes = rightKids.map(k => subSize(k, depth + 1, 'both', 'right'));
-      const lSizes = leftKids.map(k => subSize(k, depth + 1, 'both', 'left'));
+      const rSizes = rightKids.map(k => measured(k, depth + 1, 'both', 'right'));
+      const lSizes = leftKids.map(k => measured(k, depth + 1, 'both', 'left'));
       const rGap = branchGap(rightKids.length);
       const lGap = branchGap(leftKids.length);
-      const rW = rSizes.length ? rGap + Math.max(...rSizes.map(c => c.width)) : 0;
-      const lW = lSizes.length ? lGap + Math.max(...lSizes.map(c => c.width)) : 0;
+      const rW = rSizes.length ? rGap + rSizes.reduce((w, c) => Math.max(w, c.width), 0) : 0;
+      const lW = lSizes.length ? lGap + lSizes.reduce((w, c) => Math.max(w, c.width), 0) : 0;
       const rH = rSizes.reduce((s, c) => s + c.height, 0) + Math.max(0, rSizes.length - 1) * verticalGap;
       const lH = lSizes.reduce((s, c) => s + c.height, 0) + Math.max(0, lSizes.length - 1) * verticalGap;
       result = {
@@ -574,19 +562,50 @@ function projectGraph(block: GraphBlock): Projection {
       };
     } else {
       const side: Side = eff === 'left' ? 'left' : 'right';
-      const childSizes = kids.map(k => subSize(k, depth + 1, side, side));
+      const childSizes = kids.map(k => measured(k, depth + 1, side, side));
       const gap = depth === 0 ? branchGap(kids.length) : horizontalGap;
-      const kidsW = Math.max(...childSizes.map(c => c.width));
+      const kidsW = childSizes.reduce((w, c) => Math.max(w, c.width), 0);
       const kidsH = childSizes.reduce((s, c) => s + c.height, 0) + Math.max(0, kids.length - 1) * verticalGap;
       result = {
         width: own.width + gap + kidsW + sumW + bPadX,
         height: Math.max(own.height, kidsH) + bPadY + sumY,
       };
     }
-    sizeCache.set(key, result);
     return result;
   }
 
+  function subSize(id: string, depth: number, inherited: MindLayout, side: Side) {
+    type Job = { id: string; depth: number; inherited: MindLayout; side: Side; childrenReady?: boolean };
+    const pending: Job[] = [{ id, depth, inherited, side }];
+    while (pending.length) {
+      const job = pending.pop()!;
+      const key = sizeKey(job.id, job.depth, job.inherited, job.side);
+      if (sizeCache.has(key)) continue;
+      const children = tree.topics.get(job.id)?.topic?.collapsed ? [] : tree.children.get(job.id) ?? [];
+      if (job.childrenReady || !children.length) {
+        sizeCache.set(key, measure(job.id, job.depth, job.inherited, job.side));
+        continue;
+      }
+      pending.push({ ...job, childrenReady: true });
+      const layout = effectiveLayout(job.id, job.depth, job.inherited, job.side);
+      const schedule = (ids: string[], inherited: MindLayout, side: Side) => {
+        for (const id of ids) pending.push({ id, depth: job.depth + 1, inherited, side });
+      };
+      if (layout === 'both') {
+        const { rightKids, leftKids } = partitionBoth(children);
+        schedule(rightKids, 'both', 'right');
+        schedule(leftKids, 'both', 'left');
+      } else if (layout === 'down') schedule(children, 'down', job.side);
+      else if (layout === 'tree') schedule(children, 'tree', 'right');
+      else {
+        const dir = layout === 'left' ? 'left' : 'right';
+        schedule(children, dir, dir);
+      }
+    }
+    return measured(id, depth, inherited, side);
+  }
+
+  const placements: Array<LayoutNode & { topicView: TopicView }> = [];
   function placeNode(
     id: string, x: number, y: number, side: TopicView['side'], depth: number, color: string,
     inherited: MindLayout, fromPort?: Port, toPort?: Port, route: 'curve' | 'elbow' | 'straight' = 'curve',
@@ -596,20 +615,25 @@ function projectGraph(block: GraphBlock): Projection {
     const children = tree.children.get(id) ?? [];
     const dirSide: Side = side === 'left' ? 'left' : 'right';
     const childLayout = effectiveLayout(id, depth, inherited, dirSide);
-    const prog = todoProgress(id);
-    const node: LayoutNode = {
+    const prog = progressMap.get(id)!;
+    const node = {
       ...original, x, y, size: sizes.get(id), shape: 'process', rotation: undefined,
       topicView: {
-        depth, side, color, children: children.length, descendants: descendants(id),
+        depth, side, color, children: children.length, descendants: totals.get(id)!,
         layout: childLayout, ...(prog.total > 0 ? { progress: prog } : undefined),
       },
-    };
+    } satisfies LayoutNode;
     projected.set(id, node);
     const parentEdge = tree.incoming.get(id);
     if (parentEdge && fromPort && toPort) {
       edgeMeta.set(graphEdgeId(parentEdge), { sourcePort: fromPort, targetPort: toPort, route, color, hidden: hiddenEdge });
     }
-    if (original.topic?.collapsed || !children.length) return;
+    if (children.length && !original.topic?.collapsed) placements.push(node);
+  }
+
+  function placeChildren(node: LayoutNode & { topicView: TopicView }) {
+    const { depth, color, layout: childLayout } = node.topicView;
+    const children = tree.children.get(node.id)!;
     if (childLayout === 'both') {
       const { rightKids, leftKids } = partitionBoth(children);
       const branchColor = depth ? color : undefined;
@@ -727,6 +751,7 @@ function projectGraph(block: GraphBlock): Projection {
     const layout = topicLayout(root);
     placeNode(id, root.x, root.y, layout === 'left' ? 'left' : 'right', 0, tones[0], layout);
   }
+  for (const node of placements) placeChildren(node);
 
   const nodes = block.nodes.flatMap(node => {
     const entry = projected.get(node.id);
@@ -772,6 +797,55 @@ function projectGraph(block: GraphBlock): Projection {
   return { nodes, edges };
 }
 
+export function graphBounds(block: GraphBlock) {
+  const { nodes, edges } = layoutGraph(block);
+  const lookup = new Map(nodes.map(node => [node.id, node]));
+  let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+  function include({ x, y }: Point) {
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
+  }
+  for (const node of nodes) {
+    const rect = nodeRect(node);
+    include(rect);
+    include({ x: rect.x + rect.width, y: rect.y + rect.height });
+  }
+  for (const edge of edges) {
+    const from = resolveEnd(edge.source, edge.sourcePort ?? 'right', lookup);
+    const to = resolveEnd(edge.target, edge.targetPort ?? 'left', lookup);
+    if (!from || !to) continue;
+    const geometry = edgeGeometry(edge, from, to, block.kind);
+    include(from);
+    include(to);
+    include(geometry.center);
+    for (const point of geometry.polyline) include(point);
+    if (edge.bend) include(edge.bend);
+  }
+  const { boundaries, summaries, spines } = layoutDecorations(block, nodes);
+  for (const boundary of boundaries) {
+    include(boundary.rect);
+    include({ x: boundary.rect.x + boundary.rect.width, y: boundary.rect.y + boundary.rect.height });
+  }
+  for (const spine of spines) {
+    include({ x: spine.x1 - 16, y: spine.y1 - 8 });
+    include({ x: spine.x2, y: spine.y2 + 8 });
+    for (const rib of spine.ribs) {
+      include({ x: rib.x1, y: rib.y1 });
+      include({ x: rib.x2, y: rib.y2 });
+    }
+  }
+  for (const summary of summaries) {
+    include({ x: summary.x1, y: summary.y1 });
+    include({ x: summary.x2, y: summary.y2 });
+    include({ x: summary.tipX, y: summary.tipY });
+    include(summary.labelRect);
+    include({ x: summary.labelRect.x + summary.labelRect.width, y: summary.labelRect.y + summary.labelRect.height });
+  }
+  return Number.isFinite(left) ? { x: left, y: top, width: Math.max(1, right - left), height: Math.max(1, bottom - top) } : null;
+}
+
 export function layoutDecorations(block: GraphBlock, projected: LayoutNode[]): {
   boundaries: LayoutBoundary[];
   summaries: LayoutSummary[];
@@ -785,15 +859,15 @@ export function layoutDecorations(block: GraphBlock, projected: LayoutNode[]): {
 
   const visibleSubtree = (rootId: string) => {
     const result: LayoutNode[] = [];
-    const walk = (id: string) => {
+    const pending = [rootId];
+    for (const id of pending) {
       const node = byId.get(id);
-      if (!node) return;
+      if (!node) continue;
       result.push(node);
       if (!node.topic?.collapsed) {
-        for (const child of tree.children.get(id) ?? []) walk(child);
+        for (const child of tree.children.get(id) ?? []) pending.push(child);
       }
-    };
-    walk(rootId);
+    }
     return result;
   };
 
@@ -915,11 +989,29 @@ export function topicLayout(node: GraphNode): MindLayout {
 export type ParsedTopicItem = {
   label: string;
   todo?: 'open' | 'done';
+  topic?: MindTopic;
   children: ParsedTopicItem[];
 };
 
 /** Parses multi-line indented Markdown / bulleted text into nested mind-map topics; returns null for single-line text. */
 export function parseMarkdownTopics(text: string): ParsedTopicItem[] | null {
+  const exported = /(?:^|\n)<!-- nolora-topics ([^\r\n]+) -->\s*$/.exec(text);
+  if (exported) {
+    const outline = text.slice(0, exported.index);
+    let block;
+    try { block = readBlock(decodeURIComponent(exported[1])); } catch { /* Use the outline if the annotation was damaged. */ }
+    if (block?.kind === 'mind') {
+      const tree = topicTree(block);
+      if (outline.replace(/\r\n?/g, '\n').trimEnd() === markdownOutline(tree).trimEnd()) {
+        const items = new Map<string, ParsedTopicItem>([...tree.topics].map(([id, node]) => [id, {
+          label: node.label, todo: node.topic?.todo, topic: node.topic, children: [],
+        }]));
+        for (const [id, children] of tree.children) items.get(id)!.children = children.map(child => items.get(child)!);
+        return tree.roots.map(id => items.get(id)!);
+      }
+    }
+    text = outline;
+  }
   const rawLines = text.replace(/\r\n?/g, '\n').split('\n').filter(line => line.trim().length > 0);
   if (rawLines.length < 2) return null;
 
@@ -966,19 +1058,18 @@ export function parseMarkdownTopics(text: string): ParsedTopicItem[] | null {
   return roots;
 }
 
-/** Exports a mind map (or selected subtree) as structured Markdown bullets preserving todos, tags, notes, links, and summaries. */
-export function mindToMarkdown(block: GraphBlock): string {
-  const tree = topicTree(block);
+function markdownOutline(tree: ReturnType<typeof topicTree>) {
   const lines: string[] = [];
-
-  const walk = (id: string, depth: number) => {
-    const node = tree.topics.get(id);
-    if (!node) return;
+  const pending = tree.roots.map(id => ({ id, depth: 0, summary: false })).reverse();
+  while (pending.length) {
+    const { id, depth, summary } = pending.pop()!;
+    const node = tree.topics.get(id)!;
     const indent = '  '.repeat(depth);
+    if (summary) { lines.push(`${indent}  - **概要**：${node.topic!.summary}`); continue; }
     const todoPrefix = node.topic?.todo === 'done' ? '[x] ' : node.topic?.todo === 'open' ? '[ ] ' : '';
     const tags = node.topic?.tags?.length ? ' ' + node.topic.tags.map(tag => '#' + tag).join(' ') : '';
     const link = node.topic?.link ? ` ([链接](${node.topic.link}))` : '';
-    const heading = depth === 0 ? `# ${node.label || '中心主题'}` : `${indent}- ${todoPrefix}${node.label || '新主题'}${tags}${link}`;
+    const heading = depth === 0 ? `# ${todoPrefix}${node.label || '中心主题'}` : `${indent}- ${todoPrefix}${node.label || '新主题'}${tags}${link}`;
     lines.push(heading);
     if (depth === 0 && (tags || link)) {
       lines.push(`${tags.trim()} ${link.trim()}`.trim());
@@ -989,12 +1080,22 @@ export function mindToMarkdown(block: GraphBlock): string {
     if (node.topic?.boundary?.label) {
       lines.push(`${indent}  <!-- 外框：${node.topic.boundary.label} -->`);
     }
-    for (const child of tree.children.get(id) ?? []) walk(child, depth + 1);
-    if (node.topic?.summary) {
-      lines.push(`${indent}  - **概要**：${node.topic.summary}`);
-    }
-  };
-
-  for (const root of tree.roots) walk(root, 0);
+    if (node.topic?.summary) pending.push({ id, depth, summary: true });
+    const children = tree.children.get(id) ?? [];
+    for (let i = children.length - 1; i >= 0; i--) pending.push({ id: children[i], depth: depth + 1, summary: false });
+  }
   return lines.join('\n') + '\n';
+}
+
+/** Exports a readable outline and retains its topic metadata for an unmodified paste back into Nolora. */
+export function mindToMarkdown(block: GraphBlock): string {
+  const tree = topicTree(block);
+  const outline = markdownOutline(tree);
+  if (!tree.roots.length) return outline;
+  const topics: GraphBlock = {
+    version: 1, kind: 'mind',
+    nodes: [...tree.topics.values()].map(({ id, label, topic }) => ({ id, label, topic, shape: 'process', x: 0, y: 0 })),
+    edges: [...tree.incoming.values()].map(({ source, target }) => ({ source, target })),
+  };
+  return outline + `\n<!-- nolora-topics ${encodeURIComponent(JSON.stringify(topics))} -->\n`;
 }

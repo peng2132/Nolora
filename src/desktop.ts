@@ -3,7 +3,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { readText, writeImage, writeText } from '@tauri-apps/plugin-clipboard-manager';
 import type {
-  BackupResult, Batch, Catalog, CatalogPatch, Commit, DirectoryPage, Draft, ExportTarget, Note, NoteDocument, Preferences, Problem,
+  BackupResult, Batch, Catalog, CatalogPatch, Commit, DirectoryCursor, DirectoryPage, Draft, ExportTarget, Note, NoteDocument, Preferences, Problem,
   Relations, SearchMode, Snapshot, VaultStats, Version, Workspace,
 } from './types';
 import { exampleCatalog, exampleDocument, exampleSession, exampleWorkspace } from './examples';
@@ -75,8 +75,12 @@ export function imageMime(bytes: Uint8Array): string {
   if (ascii(0, 'RIFF') && ascii(8, 'WEBP')) return 'image/webp';
   if (ascii(4, 'ftypavif')) return 'image/avif';
   if (ascii(0, 'BM')) return 'image/bmp';
-  const head = new TextDecoder().decode(bytes.subarray(0, 256)).trimStart().toLowerCase();
-  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml';
+  const prefix = bytes.findIndex(byte => byte !== 0x20 && byte !== 0x09 && byte !== 0x0a && byte !== 0x0d);
+  if ((bytes[prefix] === 0x3c || ascii(0, '\xEF\xBB\xBF')) && typeof DOMParser !== 'undefined') {
+    const document = new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'image/svg+xml');
+    const root = document.documentElement;
+    if (root.localName === 'svg' && root.namespaceURI === 'http://www.w3.org/2000/svg') return 'image/svg+xml';
+  }
   return 'application/octet-stream';
 }
 
@@ -155,7 +159,7 @@ export const desktop = {
     });
     return { nodes: notes.map(({ path, title }) => ({ path, title })), edges };
   },
-  directory: (id: string, path: string, after = 0) => {
+  directory: (id: string, path: string, after: DirectoryCursor | null = null) => {
     if (!local(id)) return request<DirectoryPage>('list_dir', id, { path, after });
     const catalog = exampleCatalog();
     return Promise.resolve({
@@ -325,12 +329,17 @@ export const desktop = {
     ? invoke<ExportTarget | null>('pick_export_target', { defaultName, extension, filterName })
     : Promise.resolve({ token: '', path: defaultName }),
   /** Write to a destination returned by pickExportTarget. Resolves the saved path. */
-  writeExportFile: async (target: ExportTarget, blob: Blob): Promise<string> => {
+  writeExportFile: async (target: ExportTarget, blob: Blob, signal?: AbortSignal, beforeWrite?: () => void): Promise<string> => {
+    if (signal?.aborted) throw signal.reason;
+    const bytes = native ? new Uint8Array(await blob.arrayBuffer()) : null;
+    if (signal?.aborted) throw signal.reason;
+    beforeWrite?.();
+    if (signal?.aborted) throw signal.reason;
     if (!native) {
       browserDownload(target.path, blob);
       return target.path;
     }
-    return invoke<string>('write_export_file', new Uint8Array(await blob.arrayBuffer()), {
+    return invoke<string>('write_export_file', bytes!, {
       headers: { 'x-export-token': target.token },
     });
   },

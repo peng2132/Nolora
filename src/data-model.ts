@@ -1,5 +1,7 @@
-import { evaluate, FormulaError, parseFormula, references, renameReferences, today, type FormulaValue } from './data-formula';
+import { evaluate, FormulaError, parseFormula, references, renameReferences, today, validDate, type FormulaValue } from './data-formula';
 import { formatNumber as displayNumber, getLocale, t, type Locale } from './i18n';
+
+export { validDate };
 
 /**
  * Multi-dimensional table ("多维表格") model: typed fields, records and saved views, stored as JSON inside a note.
@@ -106,7 +108,7 @@ function validCell(value: unknown) {
     || (Array.isArray(value) && value.every(item => typeof item === 'string'));
 }
 
-function validView(view: unknown, fields: Set<string>): view is DataViewConfig {
+function validView(view: unknown, fields: ReadonlyMap<string, FieldType>): view is DataViewConfig {
   if (!object(view) || typeof view.id !== 'string' || typeof view.name !== 'string' || !has(viewTypes, view.type)) return false;
   const known = (id: unknown) => typeof id === 'string' && fields.has(id);
   return Array.isArray(view.filters) && view.filters.every(rule => object(rule) && known(rule.field) && has(filterOperators, rule.operator)
@@ -127,12 +129,15 @@ const unique = (items: { id: string }[]) => new Set(items.map(item => item.id)).
 /** Two rows sharing an id would be edited together; give the later one a derived id instead of refusing the table. */
 function distinctRecords(records: DataRecord[]): DataRecord[] {
   const seen = new Set<string>();
+  const nextSuffix = new Map<string, number>();
   let repaired = false;
   const result = records.map(record => {
     let id = record.id;
-    for (let n = 2; seen.has(id); n++) id = record.id + '-' + n;
+    let suffix = nextSuffix.get(record.id) ?? 2;
+    while (seen.has(id)) id = record.id + '-' + suffix++;
     seen.add(id);
     if (id === record.id) return record;
+    nextSuffix.set(record.id, suffix);
     repaired = true;
     return { ...record, id };
   });
@@ -146,21 +151,37 @@ function upgrade(value: Record<string, unknown>): DataBlock | null {
   if (!fields.every(field => object(field) && typeof field.id === 'string' && typeof field.name === 'string')) return null;
   if (!records.every(record => object(record) && typeof record.id === 'string' && typeof record.title === 'string'
     && typeof record.cover === 'string' && typeof record.status === 'string' && object(record.values))) return null;
+  const legacyFields = fields as { id: string; name: string }[];
+  const legacyRows = records as { id: string; title: string; status: string; cover: string; values: Record<string, unknown> }[];
+  const used = new Set(legacyFields.map(field => field.id));
+  for (const record of legacyRows) for (const id of Object.keys(record.values)) used.add(id);
+  const allocate = () => { let id = uid(); while (used.has(id)) id = uid(); used.add(id); return id; };
   const [todo, doing, done] = statusOptions();
   const statuses = { todo, doing, done };
-  const title: DataField = { id: uid(), name: '名称', type: 'text' };
-  const status: DataField = { id: uid(), name: '状态', type: 'select', options: Object.values(statuses) };
+  const title: DataField = { id: allocate(), name: '名称', type: 'text' };
+  const status: DataField = { id: allocate(), name: '状态', type: 'select', options: Object.values(statuses) };
   const covered = view === 'gallery' || records.some(record => record.cover);
-  const cover: DataField = { id: uid(), name: '封面', type: 'image' };
-  const columns = (fields as { id: string; name: string }[]).map(field => ({ id: field.id, name: field.name, type: 'text' as const }));
+  const cover: DataField = { id: allocate(), name: '封面', type: 'image' };
+  const seen = new Set<string>();
+  const columns = legacyFields.map(field => {
+    const id = field.id && !seen.has(field.id) ? field.id : allocate();
+    seen.add(id);
+    return { id, name: field.name, type: 'text' as const };
+  });
   const all = [title, status, ...(covered ? [cover] : []), ...columns];
-  const rows = (records as { id: string; title: string; status: string; cover: string; values: Record<string, unknown> }[]).map(record => ({
-    id: record.id,
-    values: {
+  const aliases = columns.flatMap((field, i) => field.id === legacyFields[i].id ? [] : [[legacyFields[i].id, field.id]]);
+  const rows = distinctRecords(legacyRows.map(record => {
+    const values = {
       [title.id]: record.title, [status.id]: has(statuses, record.status) ? statuses[record.status].id : null,
       ...(covered ? { [cover.id]: record.cover ? [record.cover] : [] } : {}),
       ...Object.fromEntries(Object.entries(record.values).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
-    },
+    };
+    // A repeated legacy column ID meant both columns read this one value. Give each its own copy.
+    for (const [from, to] of aliases) {
+      const item = record.values[from];
+      if (typeof item === 'string') values[to] = item;
+    }
+    return { id: record.id, values };
   }));
   const first = newView(view, all);
   const views = view === 'grid' ? [first] : [first, newView('grid', all)];
@@ -172,13 +193,39 @@ export function readDataBlock(value: Record<string, unknown>): DataBlock | null 
   if (value.version !== 2) return null;
   const { fields, records, views, active } = value;
   if (!Array.isArray(fields) || !fields.length || !fields.every(validField) || !unique(fields)) return null;
-  const ids = new Set(fields.map(field => field.id));
+  const types = new Map(fields.map(field => [field.id, field.type]));
   if (!Array.isArray(records) || !records.every(record => object(record) && typeof record.id === 'string' && object(record.values)
     && Object.values(record.values).every(validCell))) return null;
-  if (!Array.isArray(views) || !views.length || !views.every(view => validView(view, ids)) || !unique(views as DataViewConfig[])) return null;
-  if (typeof active !== 'string' || !(views as DataViewConfig[]).some(view => view.id === active)) return null;
+  if (!Array.isArray(views) || !views.length || !views.every(view => validView(view, types)) || !unique(views)) return null;
+  if (typeof active !== 'string' || !views.some(view => view.id === active)) return null;
   const distinct = distinctRecords(records as DataRecord[]);
-  return (distinct === records ? value : { ...value, records: distinct }) as unknown as DataBlock;
+  const cleanFields = fields.map(field => {
+    if (!field.options?.length) return field;
+    const used = new Set(field.options.map(item => item.id));
+    const seen = new Set<string>();
+    const nextSuffix = new Map<string, number>();
+    let repaired = false;
+    const options = field.options.map(item => {
+      if (item.id && !seen.has(item.id)) { seen.add(item.id); return item; }
+      // Existing cells keep the first matching option. Later choices retain their names under new IDs.
+      const base = item.id || 'option';
+      let id = base;
+      let suffix = nextSuffix.get(base) ?? 2;
+      while (used.has(id)) id = base + '-' + suffix++;
+      used.add(id);
+      nextSuffix.set(base, suffix);
+      repaired = true;
+      return { ...item, id };
+    });
+    return repaired ? { ...field, options } : field;
+  });
+  const cleanViews = (views as DataViewConfig[]).map(view => {
+    const stack = view.stack && types.get(view.stack) === 'select' ? view.stack : undefined;
+    const cover = view.cover && types.get(view.cover) === 'image' ? view.cover : undefined;
+    const date = view.date && types.get(view.date) === 'date' ? view.date : undefined;
+    return stack === view.stack && cover === view.cover && date === view.date ? view : { ...view, stack, cover, date };
+  });
+  return { ...value, version: 2, kind: 'data', fields: cleanFields, records: distinct, views: cleanViews, active };
 }
 
 /* ---------- values ---------- */
@@ -230,13 +277,6 @@ export const ratingOf = (field: DataField, value: CellValue | undefined) =>
 const errorMark = '#\u2060';
 export const formulaError = (message: string) => errorMark + message;
 export const isFormulaError = (value: CellValue | undefined): value is string => typeof value === 'string' && value.startsWith(errorMark);
-
-export function validDate(value: unknown): value is string {
-  const match = typeof value === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return false;
-  const date = new Date(Date.UTC(+match[1], +match[2] - 1, +match[3]));
-  return date.getUTCFullYear() === +match[1] && date.getUTCMonth() === +match[2] - 1 && date.getUTCDate() === +match[3];
-}
 
 /** Plain-text form of a cell: used for search, copy, sorting text and the note preview. */
 export function cellText(field: DataField, value: CellValue | undefined): string {
@@ -314,14 +354,15 @@ function looseNumber(text: string): TypedNumber | null {
 }
 
 function typedDate(text: string): string | null {
-  const clean = text.normalize('NFKC').trim();
+  // Accept a spreadsheet timestamp, while rejecting trailing text or parts of an invalid date.
+  const clean = text.normalize('NFKC').trim().replace(/[ T]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i, '');
   const iso = (year: string | number, month: string, day: string) => {
     const value = String(year).padStart(4, '0') + '-' + month.padStart(2, '0') + '-' + day.padStart(2, '0');
     return validDate(value) ? value : null;
   };
-  let match = clean.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})/) ?? clean.match(/^(\d{4})(\d{2})(\d{2})$/);
+  let match = clean.match(/^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?$/) ?? clean.match(/^(\d{4})(\d{2})(\d{2})$/);
   if (match) return iso(match[1], match[2], match[3]);
-  match = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})/);
+  match = clean.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
   // Spreadsheets export month/day/year; a first part above 12 can only be a day.
   if (match) return +match[1] > 12 ? iso(match[3], match[2], match[1]) : iso(match[3], match[1], match[2]);
   match = clean.match(/^(\d{1,2})月(\d{1,2})日?$/);
@@ -366,9 +407,10 @@ export function parseCell(field: DataField, text: string): { value: CellValue; o
 /* ---------- views: filter, sort, group ---------- */
 
 /** The filter's typed value read the way the field stores it, so 1000 matches "1,000" and 50 matches 50%. */
-function typedTarget(field: DataField, text: string): number {
+function typedTarget(field: DataField, text: string, equality = false): number {
   const typed = typedNumber(text);
   if (!typed) return Number.NaN;
+  if (equality) return numberValue(field, typed);
   if (field.type === 'progress') return typed.percent || typed.number > 1 ? typed.hundredth : typed.number;
   return typed.percent ? typed.hundredth : typed.number;
 }
@@ -376,7 +418,7 @@ function typedTarget(field: DataField, text: string): number {
 function sameValue(field: DataField, value: CellValue | undefined, target: string) {
   if (hasOptions(field.type)) return optionsOf(field, value).some(item => item.id === target);
   if (typeof value === 'number') {
-    const number = typedTarget(field, target);
+    const number = typedTarget(field, target, true);
     // Progress is shown in whole percent, so that is the precision "等于" works at.
     if (!Number.isNaN(number)) return field.type === 'progress' ? Math.round(value * 100) === Math.round(number * 100) : Math.abs(value - number) < 1e-9;
     if (field.type !== 'formula') return false;
@@ -387,8 +429,9 @@ function sameValue(field: DataField, value: CellValue | undefined, target: strin
 
 /** Positive when the cell is past the target, negative when before it, NaN when the two cannot be ordered. */
 function orderTo(field: DataField, value: CellValue | undefined, target: string) {
-  if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value)) {
-    const day = typedDate(target) ?? target;
+  if (validDate(value)) {
+    const day = typedDate(target);
+    if (!day) return Number.NaN;
     return value > day ? 1 : value < day ? -1 : 0;
   }
   return typeof value === 'number' ? value - typedTarget(field, target) : Number.NaN;
@@ -426,10 +469,13 @@ export const needsValue = (operator: FilterOperator) => !['empty', 'filled', 'ch
 type OptionRanks = Map<CellValue | undefined, number>;
 
 function compare(field: DataField, a: CellValue | undefined, b: CellValue | undefined, ranks?: OptionRanks) {
-  if (isEmpty(a) !== isEmpty(b)) return isEmpty(a) ? 1 : -1;
+  const emptyA = isEmpty(a), emptyB = isEmpty(b);
+  if (emptyA || emptyB) return Number(emptyA) - Number(emptyB);
+  // Use a common type order even for mixed results from formulas and imported records.
+  if (a === true || b === true) return Number(b === true) - Number(a === true);
   if (typeof a === 'number' && typeof b === 'number') return a - b;
+  if (typeof a === 'number' || typeof b === 'number') return typeof a === 'number' ? -1 : 1;
   if (ranks) return ranks.get(a)! - ranks.get(b)!;
-  if (typeof a === 'boolean' || typeof b === 'boolean') return Number(b === true) - Number(a === true);
   return collator.compare(cellText(field, a), cellText(field, b));
 }
 
@@ -456,7 +502,7 @@ function filterTest(block: DataBlock, view: DataViewConfig) {
 
 /** Whether the view's filters let this record through (search and grouping aside). */
 export function passesFilters(block: DataBlock, view: DataViewConfig, record: DataRecord) {
-  return filterTest(block, view)(record);
+  return filterTest(block, view)(materialize({ ...block, records: [record] }).records[0]);
 }
 
 /** Values a new record needs for the view's "等于" filters to keep showing it. */
@@ -517,13 +563,16 @@ export function viewRecords(block: DataBlock, view: DataViewConfig, search = '')
 /** Splits rows by a field: one group per select option (in option order), then everything without a value. */
 export function groupRecords(field: DataField, rows: DataRecord[]): RecordGroup[] {
   if (hasOptions(field.type)) {
-    const groups: RecordGroup[] = (field.options ?? []).map(item => ({ key: item.id, label: item.name, option: item, records: [] }));
+    const groups = new Map<string, RecordGroup>();
+    for (const item of field.options ?? []) {
+      if (item.id && !groups.has(item.id)) groups.set(item.id, { key: item.id, label: item.name, option: item, records: [] });
+    }
     const none: RecordGroup = { key: '', label: t('data.ungrouped'), records: [] };
     for (const record of rows) {
       const first = optionsOf(field, record.values[field.id])[0];
-      (first ? groups.find(group => group.key === first.id)! : none).records.push(record);
+      (groups.get(first?.id ?? '') ?? none).records.push(record);
     }
-    return [...groups, none];
+    return [...groups.values(), none];
   }
   const groups = new Map<string, RecordGroup>();
   for (const record of rows) {
@@ -686,18 +735,23 @@ export function removeField(block: DataBlock, id: string): DataBlock {
       const { [id]: _, ...values } = record.values;
       return { ...record, values };
     }),
-    views: block.views.map(view => ({
-      ...view, filters: view.filters.filter(rule => rule.field !== id), sorts: view.sorts.filter(rule => rule.field !== id),
-      group: view.group === id ? undefined : view.group, stack: view.stack === id ? undefined : view.stack,
-      cover: view.cover === id ? undefined : view.cover, date: view.date === id ? undefined : view.date,
-      hidden: view.hidden.filter(field => field !== id),
-    })),
+    views: block.views.map(view => {
+      const { [id]: _width, ...widths } = view.widths;
+      const { [id]: _summary, ...summary } = view.summary;
+      return {
+        ...view, widths, summary, filters: view.filters.filter(rule => rule.field !== id), sorts: view.sorts.filter(rule => rule.field !== id),
+        group: view.group === id ? undefined : view.group, stack: view.stack === id ? undefined : view.stack,
+        cover: view.cover === id ? undefined : view.cover, date: view.date === id ? undefined : view.date,
+        hidden: view.hidden.filter(field => field !== id),
+      };
+    }),
   };
 }
 
 /** Tab-separated text, the clipboard format Feishu, Excel and Numbers all accept. */
 export function toTSV(rows: string[][]) {
-  return rows.map(row => row.map(cell => /[\t\n"]/.test(cell) ? '"' + cell.replace(/"/g, '""') + '"' : cell).join('\t')).join('\n');
+  return rows.map(row => row.map(cell => /[\t\r\n"]/.test(cell) || (row.length === 1 && !cell)
+    ? '"' + cell.replace(/"/g, '""') + '"' : cell).join('\t')).join('\n');
 }
 
 export function fromTSV(text: string): string[][] {
@@ -717,8 +771,8 @@ export function fromTSV(text: string): string[][] {
       rows.push([]);
     } else cell += char;
   }
-  rows[rows.length - 1].push(cell);
-  if (rows.length > 1 && rows[rows.length - 1].length === 1 && rows[rows.length - 1][0] === '') rows.pop();
+  if (!quoted && rows.length > 1 && /[\r\n]$/.test(text)) rows.pop();
+  else rows[rows.length - 1].push(cell);
   return rows;
 }
 
@@ -763,30 +817,33 @@ function planFormulas(fields: DataField[]): FormulaPlan {
       compiled.set(field.id, { tree: null, problem: (field.formula ?? '').trim() ? formulaError(t('data.formulaError')) : '', deps: [] });
     }
   }
-  // Order formulas so each one runs after the formulas it reads; anything left over is a cycle.
+  // Evaluate only after all formula inputs are ready. Anything still waiting depends on a cycle.
   const order: DataField[] = [];
-  const state = new Map<string, 'visiting' | 'done'>();
-  const cyclic = new Set<string>();
-  const visit = (field: DataField): boolean => {
-    if (state.get(field.id) === 'done') return !cyclic.has(field.id);
-    if (state.get(field.id) === 'visiting') return false;
-    state.set(field.id, 'visiting');
-    let fine = true;
+  const waiting = new Map<string, number>();
+  const dependents = new Map<string, DataField[]>();
+  for (const field of formulas) {
+    let unfinished = 0;
     for (const name of compiled.get(field.id)?.deps ?? []) {
       const dep = byName.get(name);
-      if (dep?.type === 'formula' && !visit(dep)) fine = false;
+      if (dep?.type !== 'formula') continue;
+      unfinished++;
+      const list = dependents.get(dep.id);
+      if (list) list.push(field); else dependents.set(dep.id, [field]);
     }
-    if (!fine) cyclic.add(field.id);
-    state.set(field.id, 'done');
-    order.push(field);
-    return fine;
-  };
-  formulas.forEach(visit);
+    if (unfinished) waiting.set(field.id, unfinished); else order.push(field);
+  }
+  for (let i = 0; i < order.length; i++) {
+    for (const field of dependents.get(order[i].id) ?? []) {
+      const unfinished = waiting.get(field.id)! - 1;
+      if (unfinished) waiting.set(field.id, unfinished);
+      else { waiting.delete(field.id); order.push(field); }
+    }
+  }
   const compute = (record: DataRecord): DataRecord => {
     const values: Record<string, CellValue> = { ...record.values };
+    for (const id of waiting.keys()) values[id] = formulaError(t('data.circularReference'));
     for (const field of order) {
       const entry = compiled.get(field.id)!;
-      if (cyclic.has(field.id)) { values[field.id] = formulaError(t('data.circularReference')); continue; }
       if (!entry.tree) { values[field.id] = entry.problem || null; continue; }
       try {
         const result = evaluate(entry.tree, name => {

@@ -6,6 +6,7 @@ use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     cmp::Reverse,
     collections::{BinaryHeap, HashMap},
     io::{self, Read},
@@ -15,7 +16,7 @@ use std::{
         Arc, Mutex, OnceLock,
     },
 };
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{is_nfc, UnicodeNormalization};
 use uuid::Uuid;
 
 #[derive(Clone, Copy, Deserialize)]
@@ -33,9 +34,15 @@ pub struct Match {
     line: Option<u64>,
     // The matching line, cut around the hit, so results can be told apart at a glance.
     text: Option<String>,
+    #[serde(skip_serializing_if = "is_false")]
+    front_matter: bool,
     // An externally edited title can be newer than the catalog already shown by the window.
     #[serde(skip_serializing_if = "Option::is_none")]
     title: Option<String>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 #[derive(Serialize)]
@@ -57,8 +64,16 @@ struct Job {
 #[derive(Default)]
 pub struct SearchSlot(Mutex<Option<Job>>, Mutex<Option<SearchMetadata>>);
 
-fn fold(text: &str) -> String {
-    text.nfc().collect::<String>().to_lowercase()
+fn normalized(text: &str) -> Cow<'_, str> {
+    if text.is_ascii() || is_nfc(text) {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(text.nfc().collect())
+    }
+}
+
+fn contains(matcher: &RegexMatcher, text: &str) -> bool {
+    matcher.is_match(text.as_bytes()).unwrap_or(false)
 }
 
 #[derive(Clone)]
@@ -69,8 +84,8 @@ pub(crate) struct MetadataKeys {
 
 fn keys(note: &Note) -> &MetadataKeys {
     note.search_keys.get_or_init(|| MetadataKeys {
-        name: fold(files::basename(&note.path)),
-        title: fold(&note.structure.title),
+        name: normalized(files::basename(&note.path)).into_owned(),
+        title: normalized(&note.structure.title).into_owned(),
     })
 }
 
@@ -126,7 +141,7 @@ impl MetadataIndex {
         }
     }
 
-    fn names(&self, needle: &str, output: &mut Output, live: impl Fn() -> bool) {
+    fn names(&self, matcher: &RegexMatcher, output: &mut Output, live: impl Fn() -> bool) {
         let order = self.name_order.get_or_init(|| {
             let mut order: Vec<_> = (0..self.notes.len()).collect();
             order.sort_unstable_by(|&a, &b| walk_order(&self.notes[a].path, &self.notes[b].path));
@@ -137,19 +152,19 @@ impl MetadataIndex {
             output.read += 1;
             let note = &self.notes[at];
             let key = keys(note);
-            if (key.title.contains(needle) || key.name.contains(needle)) && !output.note(&note.path, &note.structure.title) {
+            if (contains(matcher, &key.title) || contains(matcher, &key.name)) && !output.note(&note.path, &note.structure.title) {
                 return;
             }
         }
     }
 
-    fn tags(&self, needle: &str, output: &mut Output, live: impl Fn() -> bool) {
+    fn tags(&self, matcher: &RegexMatcher, output: &mut Output, live: impl Fn() -> bool) {
         let index = self.tags.get_or_init(|| {
             let mut folded = HashMap::<&str, Arc<str>>::new();
             let mut index = TagIndex::new();
             for (at, note) in self.notes.iter().enumerate() {
                 for tag in &note.structure.tags {
-                    let key = folded.entry(tag.as_str()).or_insert_with(|| Arc::from(fold(tag)));
+                    let key = folded.entry(tag.as_str()).or_insert_with(|| Arc::from(normalized(tag).as_ref()));
                     let positions = index.entry(key.clone()).or_default();
                     if positions.last() != Some(&at) {
                         positions.push(at);
@@ -159,7 +174,7 @@ impl MetadataIndex {
             Arc::new(index)
         });
         let lists: Vec<_> = index.iter()
-            .filter_map(|(tag, positions)| tag.contains(needle).then_some(positions.as_slice()))
+            .filter_map(|(tag, positions)| contains(matcher, tag).then_some(positions.as_slice()))
             .collect();
         let mut heads: BinaryHeap<_> = lists.iter().enumerate()
             .map(|(list, positions)| Reverse((positions[0], list, 0))).collect();
@@ -225,21 +240,12 @@ fn verified_index(
     let mut replaced = Vec::new();
     let mut skipped = 0;
     let failures = library::walk_versions(&vault.root, workers, &live, |_| {}, |dir, path, version, reliable| {
-        let stable = reliable && version.change.is_some_and(|change| change.nanos != 0);
-        stable_versions &= stable;
-        if let Some(&at) = current.paths.get(path) {
-            let old = &current.notes[at];
-            if stable && old.version == Some(version) {
-                seen[at] = true;
-                visible += 1;
-                skipped += u32::from(old.revision.is_none());
-                return;
-            }
-        }
-        let note = library::read_indexed_note(dir, path, version);
+        let stable = version.can_reuse();
+        stable_versions &= reliable && stable;
+        let previous = current.paths.get(path).map(|&at| (at, &current.notes[at]));
+        let note = library::read_indexed_note(dir, path, version, previous.map(|(_, note)| note));
         skipped += u32::from(note.revision.is_none());
-        if let Some(&at) = current.paths.get(path) {
-            let old = &current.notes[at];
+        if let Some((at, old)) = previous {
             if old.version == Some(version) && **old == *note {
                 seen[at] = true;
                 visible += 1;
@@ -248,7 +254,7 @@ fn verified_index(
         }
         replaced.push(note);
     }, Some(&mut snapshot));
-    if !live() {
+    if !snapshot.verified(&vault.root, workers, &live) {
         return None;
     }
     if visible != current.notes.len() || !replaced.is_empty() {
@@ -268,8 +274,11 @@ fn verified_index(
     }
     // Unlisted or uncertain entries still require a new live scan. Known unreadable
     // contents retain their count when the file metadata is independently confirmed.
-    state.versions = (snapshot.complete() && stable_versions && failures == 0)
-        .then_some((snapshot, skipped));
+    state.versions = if stable_versions && failures == 0 {
+        snapshot.into_fast_stamp().map(|stamp| (stamp, skipped))
+    } else {
+        None
+    };
     Some((state.index.clone(), skipped + failures))
 }
 
@@ -286,8 +295,14 @@ pub fn metadata_notes(
     if catalog.indexing {
         return Ok(None);
     }
-    let (index, _) = verified_index(vault, &catalog, || running.load(Ordering::Acquire) && vault.running())
-        .ok_or_else(|| Error::new("canceled", "error.searchCanceled"))?;
+    let live = || running.load(Ordering::Acquire) && vault.running();
+    let Some((index, _)) = (0..2).find_map(|_| verified_index(vault, &catalog, live)) else {
+        return if live() {
+            Ok(None)
+        } else {
+            Err(Error::new("canceled", "error.searchCanceled"))
+        };
+    };
     if Some(catalog.generation) == generation
         && (Arc::ptr_eq(&catalog.notes, &index.notes) || catalog.notes == index.notes)
     {
@@ -330,22 +345,11 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
     if query.is_empty() || query.chars().count() > 240 || query.contains(['\r', '\n']) {
         return Err(Error::new("query", "error.queryLength"));
     }
-    let nfc: String = query.nfc().collect();
-    let body = if matches!(mode, Mode::Body) {
-        let mut variants = vec![nfc.clone(), query.nfd().collect()];
-        variants.dedup();
-        let matcher = RegexMatcherBuilder::new()
-            .fixed_strings(true)
-            .case_insensitive(true)
-            .build_many(&variants)
-            .map_err(|_| Error::new("query", "error.invalidQuery"))?;
-        // Case folding can change a character's byte length.
-        let overlap = variants.iter().map(String::len).max().unwrap_or(1) * 4;
-        Some((matcher, overlap))
-    } else {
-        None
-    };
-    let needle = nfc.to_lowercase();
+    let matcher = RegexMatcherBuilder::new()
+        .fixed_strings(true)
+        .case_insensitive(true)
+        .build(&normalized(&query))
+        .map_err(|_| Error::new("query", "error.invalidQuery"))?;
     let (sender, receiver) = mpsc::sync_channel(2);
     let running = Arc::new(AtomicBool::new(true));
     {
@@ -370,8 +374,7 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
         let live = || active() && !done.get();
         let status = match mode {
             Mode::Body => {
-                let (matcher, overlap) = body.as_ref().expect("body matcher");
-                let mut buffer = [0; READ_SIZE];
+                let mut bytes = Vec::new();
                 let skipped = library::walk(&vault.root, live, |dir, entry| {
                     if entry.is_dir {
                         return;
@@ -379,20 +382,20 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
                     let result = scan_note(
                         dir,
                         files::basename(&entry.path),
-                        &mut buffer,
-                        matcher,
-                        *overlap,
+                        &mut bytes,
+                        &matcher,
                         500 - output.total,
                         live,
                     );
                     match result {
                         Ok(matches) if live() => {
                             output.read += 1;
-                            for (line, text) in matches {
+                            for (line, text) in matches.lines {
                                 if !output.push(Match {
                                     path: entry.path.clone(),
                                     line: Some(line),
                                     text: Some(text),
+                                    front_matter: line <= matches.front_matter_lines,
                                     title: None,
                                 }) {
                                     done.set(true);
@@ -414,35 +417,46 @@ pub fn start(vault: Arc<Vault>, id: Uuid, mode: Mode, query: String) -> Result<(
                         .filter(|note| !note.structure.title.is_empty())
                         .map(|note| (note.path.as_str(), keys(note).title.as_str()))
                         .collect();
-                    let skipped = library::walk(&vault.root, live, |_, entry| {
-                        if entry.is_dir {
-                            return;
-                        }
+                    let mut paths = Vec::new();
+                    let mut snapshot = library::VersionSnapshot::new();
+                    let skipped = library::walk_versions(&vault.root, 1, active, |_| {}, |_, path, _, _| {
                         output.read += 1;
-                        let named = fold(files::basename(&entry.path)).contains(&needle);
+                        let named = contains(&matcher, &normalized(files::basename(path)));
                         let titled = titles
-                            .get(entry.path.as_str())
-                            .is_some_and(|title| title.contains(&needle));
-                        if (named || titled) && !output.note(&entry.path, "") {
-                            done.set(true);
+                            .get(path)
+                            .is_some_and(|title| contains(&matcher, title));
+                        if named || titled { paths.push(path.to_owned()); }
+                    }, Some(&mut snapshot));
+                    if snapshot.verified(&vault.root, 1, &active) {
+                        paths.sort_unstable_by(|a, b| walk_order(a, b));
+                        for path in paths {
+                            if !active() || !output.note(&path, "") { break; }
                         }
-                    });
+                    }
                     output.skipped += skipped;
                     "indexing"
                 } else if catalog.indexing {
                     output.skipped = catalog.skipped;
-                    MetadataIndex::new(catalog.notes).tags(&needle, &mut output, live);
+                    MetadataIndex::new(catalog.notes).tags(&matcher, &mut output, live);
                     "indexing"
                 } else {
-                    if let Some((index, skipped)) = verified_index(&vault, &catalog, active) {
+                    if let Some((index, skipped)) = (0..2).find_map(|_| verified_index(&vault, &catalog, active)) {
                         output.skipped = skipped;
                         output.fresh_titles = !Arc::ptr_eq(&catalog.notes, &index.notes) && catalog.notes != index.notes;
                         match mode {
-                            Mode::Name => index.names(&needle, &mut output, live),
-                            _ => index.tags(&needle, &mut output, live),
+                            Mode::Name => index.names(&matcher, &mut output, live),
+                            _ => index.tags(&matcher, &mut output, live),
                         }
+                        "complete"
+                    } else {
+                        output.skipped = catalog.skipped;
+                        let index = MetadataIndex::new(catalog.notes);
+                        match mode {
+                            Mode::Name => index.names(&matcher, &mut output, live),
+                            _ => index.tags(&matcher, &mut output, live),
+                        }
+                        "indexing"
                     }
-                    "complete"
                 }
             }
         };
@@ -490,6 +504,7 @@ impl Output {
             path: path.to_owned(),
             line: None,
             text: None,
+            front_matter: false,
             title: self.fresh_titles.then(|| title.to_owned()),
         })
     }
@@ -552,126 +567,111 @@ fn excerpt(line: &str, start: usize, end: usize) -> String {
     text
 }
 
-const READ_SIZE: usize = 32 * 1024 + 4;
+const READ_SIZE: usize = 32 * 1024;
+
+struct BodyMatches {
+    lines: Vec<(u64, String)>,
+    front_matter_lines: u64,
+}
 
 fn scan_note(
     dir: &cap_std::fs::Dir,
     name: &str,
-    buffer: &mut [u8; READ_SIZE],
+    bytes: &mut Vec<u8>,
     matcher: &RegexMatcher,
-    overlap: usize,
     limit: usize,
     live: impl Fn() -> bool,
-) -> Result<Vec<(u64, String)>> {
+) -> Result<BodyMatches> {
     let file = files::open_file(dir, name)?;
-    match scan(file, buffer, matcher, overlap, limit, &live) {
-        Err(error) if error.kind() == io::ErrorKind::InvalidData && live() => {
-            let bytes = files::read_bytes(dir, name, crate::documents::DOCUMENT_LIMIT)?;
-            let (text, _) = crate::documents::decode_any(&bytes)?;
-            Ok(scan(text.as_bytes(), buffer, matcher, overlap, limit, live)?)
+    let too_large = || Error::new("size", "error.fileTooLargeToOpen");
+    if file.metadata()?.len() > crate::documents::DOCUMENT_LIMIT {
+        return Err(too_large());
+    }
+    read_search_bytes(file, bytes, &live).map_err(|error| {
+        if error.kind() == io::ErrorKind::FileTooLarge {
+            too_large()
+        } else {
+            error.into()
         }
-        result => Ok(result?),
+    })?;
+    let text = match search_utf8(bytes) {
+        Ok(text) => text,
+        Err(_) => Cow::Owned(crate::documents::decode_any(bytes)?.0),
+    };
+    Ok(search_lines(&text, matcher, limit, live)?)
+}
+
+// Apply the editor's size limit to both encodings, including files that grow during the read.
+fn read_search_bytes(
+    mut source: impl Read,
+    bytes: &mut Vec<u8>,
+    live: impl Fn() -> bool,
+) -> io::Result<()> {
+    bytes.clear();
+    let mut buffer = [0; READ_SIZE];
+    while live() {
+        let count = match source.read(&mut buffer) {
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if count == 0 {
+            return Ok(());
+        }
+        if (bytes.len() + count) as u64 > crate::documents::DOCUMENT_LIMIT {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        bytes.extend_from_slice(&buffer[..count]);
     }
+    Err(io::ErrorKind::Interrupted.into())
 }
 
-fn tail_start(text: &str, overlap: usize) -> usize {
-    let mut start = text.len().saturating_sub(overlap);
-    while !text.is_char_boundary(start) {
-        start -= 1;
-    }
-    start
+fn search_utf8(bytes: &[u8]) -> io::Result<Cow<'_, str>> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
+    let raw = std::str::from_utf8(bytes).map_err(|_| io::ErrorKind::InvalidData)?;
+    Ok(if raw.contains('\r') {
+        Cow::Owned(raw.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        Cow::Borrowed(raw)
+    })
 }
 
-fn line_breaks(text: &str) -> u64 {
-    text.bytes().filter(|&byte| byte == b'\n').count() as u64
-}
-
-fn scan(
-    mut file: impl Read,
-    buffer: &mut [u8; READ_SIZE],
+fn search_lines(
+    text: &str,
     matcher: &RegexMatcher,
-    overlap: usize,
+    limit: usize,
+    live: impl Fn() -> bool,
+) -> io::Result<BodyMatches> {
+    let mut lines = Vec::new();
+    for (index, line) in text.split('\n').enumerate() {
+        if !live() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        if lines.len() >= limit {
+            break;
+        }
+        let canonical = normalized(line);
+        if let Some(hit) = matcher.find(canonical.as_bytes()).map_err(io::Error::other)? {
+            lines.push((index as u64 + 1, excerpt(&canonical, hit.start(), hit.end())));
+        }
+    }
+    let front_matter_lines = if lines.is_empty() {
+        0
+    } else {
+        crate::markdown::front_matter_lines(text)
+    };
+    Ok(BodyMatches { lines, front_matter_lines })
+}
+
+#[cfg(test)]
+fn scan(
+    source: impl Read,
+    matcher: &RegexMatcher,
     limit: usize,
     live: impl Fn() -> bool,
 ) -> io::Result<Vec<(u64, String)>> {
-    let mut utf8_tail = 0;
-    let mut matches = Vec::new();
-    let mut line = 1;
-    let mut carry = String::new();
-    let mut line_matched = false;
-    while live() {
-        let size = file.read(&mut buffer[utf8_tail..])?;
-        if size == 0 {
-            return if utf8_tail == 0 {
-                Ok(matches)
-            } else {
-                Err(io::ErrorKind::InvalidData.into())
-            };
-        }
-        let total = size + utf8_tail;
-        let (valid, tail) = match std::str::from_utf8(&buffer[..total]) {
-            Ok(text) => (text, 0),
-            Err(error) if error.error_len().is_none() => {
-                let end = error.valid_up_to();
-                (std::str::from_utf8(&buffer[..end]).unwrap(), total - end)
-            }
-            Err(_) => return Err(io::ErrorKind::InvalidData.into()),
-        };
-        if matches.len() < limit {
-            let mut rest = valid;
-            // Only a continued line needs an owned buffer for a match or excerpt across reads.
-            if !rest.is_empty() && (!carry.is_empty() || line_matched) {
-                let end = rest.find('\n');
-                if !line_matched {
-                    carry.push_str(&rest[..end.unwrap_or(rest.len())]);
-                    if let Some(hit) = matcher.find(carry.as_bytes()).map_err(io::Error::other)? {
-                        matches.push((line, excerpt(&carry, hit.start(), hit.end())));
-                        line_matched = true;
-                    }
-                }
-                if let Some(end) = end {
-                    line += 1;
-                    carry.clear();
-                    line_matched = false;
-                    rest = &rest[end + 1..];
-                } else {
-                    let drop = tail_start(&carry, overlap);
-                    carry.drain(..drop);
-                    rest = "";
-                }
-            }
-            // Queries are literals without newlines. Skip nonmatching lines in one lookup,
-            // and advance past each hit's line so the first match still determines its excerpt.
-            while !rest.is_empty() && matches.len() < limit {
-                let Some(hit) = matcher.find(rest.as_bytes()).map_err(io::Error::other)? else {
-                    let tail = if let Some((before, tail)) = rest.rsplit_once('\n') {
-                        line += line_breaks(before) + 1;
-                        tail
-                    } else {
-                        rest
-                    };
-                    carry.push_str(&tail[tail_start(tail, overlap)..]);
-                    break;
-                };
-                let before = &rest[..hit.start()];
-                line += line_breaks(before);
-                let start = before.rfind('\n').map_or(0, |at| at + 1);
-                let end = rest[hit.end()..].find('\n').map(|at| hit.end() + at);
-                let text = &rest[start..end.unwrap_or(rest.len())];
-                matches.push((line, excerpt(text, hit.start() - start, hit.end() - start)));
-                if let Some(end) = end {
-                    line += 1;
-                    rest = &rest[end + 1..];
-                } else {
-                    line_matched = true;
-                    break;
-                }
-            }
-        }
-        buffer.copy_within(total - tail..total, 0);
-        utf8_tail = tail;
-    }
-    Err(io::ErrorKind::Interrupted.into())
+    let mut bytes = Vec::new();
+    read_search_bytes(source, &mut bytes, &live)?;
+    Ok(search_lines(&search_utf8(&bytes)?, matcher, limit, live)?.lines)
 }
 
 #[cfg(test)]
@@ -683,6 +683,30 @@ mod tests {
     }
 
     #[test]
+    fn search_marks_front_matter_and_counts_lone_cr_as_a_line_break() {
+        let run = tempfile::tempdir().unwrap();
+        let root = files::root_handle(run.path()).unwrap();
+        std::fs::write(run.path().join("mixed.md"),
+            "\u{feff}---\rtitle: én\u{303}\r---\r\nbody e\u{301}ñ\n").unwrap();
+        let matcher = RegexMatcherBuilder::new().fixed_strings(true).build("éñ").unwrap();
+        let body = scan_note(&root, "mixed.md", &mut Vec::new(), &matcher, 500, || true).unwrap();
+        assert_eq!(body.front_matter_lines, 3);
+        assert_eq!(body.lines, [(2, "title: éñ".to_owned()), (4, "body éñ".to_owned())]);
+        assert_eq!(crate::markdown::front_matter_lines("---\n\nbody\n"), 0);
+    }
+
+    #[test]
+    fn body_search_skips_unopenable_oversize_notes() {
+        let run = tempfile::tempdir().unwrap();
+        let root = files::root_handle(run.path()).unwrap();
+        let file = std::fs::File::create(run.path().join("too-big.md")).unwrap();
+        file.set_len(crate::documents::DOCUMENT_LIMIT + 1).unwrap();
+        let matcher = RegexMatcherBuilder::new().build("anything").unwrap();
+        let error = scan_note(&root, "too-big.md", &mut Vec::new(), &matcher, 500, || true).err().unwrap();
+        assert_eq!(error.message_key, "error.fileTooLargeToOpen");
+    }
+
+    #[test]
     fn searches_one_han_character_and_split_normalized_literals() {
         let matcher = RegexMatcherBuilder::new()
             .fixed_strings(true)
@@ -690,8 +714,7 @@ mod tests {
             .unwrap();
         let mut text = "x".repeat(32 * 1024 + 3 - 1);
         text.push_str("周周\n周报\ncafe\u{301}\n空行");
-        let mut buffer = [0; READ_SIZE];
-        let found = scan(text.as_bytes(), &mut buffer, &matcher, 6, 500, || true).unwrap();
+        let found = scan(text.as_bytes(), &matcher, 500, || true).unwrap();
         let lines: Vec<u64> = found.iter().map(|(line, _)| *line).collect();
         assert_eq!(lines, [1, 2, 3]);
         assert_eq!(found[1].1, "周报");
@@ -700,6 +723,7 @@ mod tests {
             path: "周报.md".to_owned(),
             line: Some(found[0].0),
             text: Some(found[1].1.clone()),
+            front_matter: false,
             title: None,
         };
         assert_eq!(
@@ -711,7 +735,7 @@ mod tests {
             })
         );
         let bad = ["周报".as_bytes(), &[0xff]].concat();
-        assert!(scan(bad.as_slice(), &mut buffer, &matcher, 6, 500, || true).is_err());
+        assert!(scan(bad.as_slice(), &matcher, 500, || true).is_err());
     }
 
     #[test]
@@ -723,9 +747,8 @@ mod tests {
             .unwrap();
         let mut text = "略\n\n".repeat(20_000);
         text.push_str("甲 搜 搜\r\n\n乙搜\n结尾搜");
-        let mut buffer = [0; READ_SIZE];
         assert_eq!(
-            scan(text.as_bytes(), &mut buffer, &matcher, 12, 500, || true).unwrap(),
+            scan(text.as_bytes(), &matcher, 500, || true).unwrap(),
             [
                 (40_001, "甲 搜 搜".to_owned()),
                 (40_003, "乙搜".to_owned()),
@@ -735,7 +758,7 @@ mod tests {
         let mut invalid = text.into_bytes();
         invalid.extend_from_slice(&[0xf0, 0x9f]);
         assert_eq!(
-            scan(invalid.as_slice(), &mut buffer, &matcher, 12, 1, || true)
+            scan(invalid.as_slice(), &matcher, 1, || true)
                 .unwrap_err()
                 .kind(),
             io::ErrorKind::InvalidData
@@ -777,10 +800,10 @@ mod tests {
             .fixed_strings(true)
             .build("银杏对照词")
             .unwrap();
-        let mut buffer = [0; READ_SIZE];
+        let mut bytes = Vec::new();
         for name in ["old.md", "new.md"] {
             assert_eq!(
-                scan_note(&root, name, &mut buffer, &matcher, 24, 10, || true).unwrap(),
+                scan_note(&root, name, &mut bytes, &matcher, 10, || true).unwrap().lines,
                 [(2, "这里有银杏对照词".into())]
             );
         }
@@ -794,7 +817,7 @@ mod tests {
             .build_many(&["react"])
             .unwrap();
         let text = format!("{}React Hooks{}\nnothing here\nuse REACT\n", "前".repeat(40), "后".repeat(200));
-        let found = scan(text.as_bytes(), &mut [0; READ_SIZE], &matcher, 20, 500, || true).unwrap();
+        let found = scan(text.as_bytes(), &matcher, 500, || true).unwrap();
         assert_eq!(found.len(), 2);
         assert_eq!((found[0].0, found[1].0), (1, 3));
         assert!(found[0].1.contains("React Hooks"));

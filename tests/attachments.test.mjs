@@ -68,3 +68,22 @@ test('A01 · version checks and watcher events invalidate replaced images, inclu
       }
     }), { numRuns: 30, examples: [[['折扣%图 1', '折扣%图%201'], 0, '']] });
 });
+
+test('UI39 · a full attachment refresh invalidates same-stamp bytes only in its library', async t => {
+  const target = 'assets/fixture.png';
+  let contents = 'one';
+  t.mock.method(desktop, 'assetVersion', async () => 'same-time:same-size');
+  t.mock.method(desktop, 'asset', async () => new Blob([contents]));
+  try {
+    const previous = await attachmentUrl('first', 'A.md', target);
+    const other = await attachmentUrl('second', 'A.md', target);
+    contents = 'two';
+    refreshAttachments('first', []);
+    assert.equal(await (await fetch(await attachmentUrl('first', 'A.md', target))).text(), 'two');
+    assert.equal(await attachmentUrl('second', 'A.md', target), other);
+    await assert.rejects(fetch(previous));
+  } finally {
+    clearAttachmentCache('first');
+    clearAttachmentCache('second');
+  }
+});

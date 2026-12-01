@@ -49,6 +49,21 @@ fn body_results(vault: &Arc<Vault>, query: &str) -> (Vec<(String, u64, String)>,
     (lines, batch)
 }
 
+#[test]
+fn all_search_modes_use_the_same_unicode_simple_case_folding() {
+    let run = tempfile::tempdir().unwrap();
+    let vault = pbt::vault_at(run.path());
+    fs::write(vault.root_path.join("test.md"), "---\ntitle: ΟΣ\ntags: [ΟΣ, én\u{303}]\n---\nbody ΟΣ\n").unwrap();
+    vault.catalog.lock().unwrap().indexing = false;
+    for mode in [Mode::Name, Mode::Tag, Mode::Body] {
+        let (hits, output) = results(&vault, mode, "Σ");
+        assert_eq!(output.status, "complete");
+        assert!(!hits.is_empty() && hits.iter().all(|hit| hit.path == "test.md"));
+    }
+    let (hits, _) = results(&vault, Mode::Tag, "ÉÑ");
+    assert_eq!(hits.len(), 1);
+}
+
 proptest! {
     #![proptest_config(pbt::config(80))]
 
@@ -59,7 +74,7 @@ proptest! {
         leading in 0usize..60,
         size in prop_oneof![1usize..14, 15usize..200, Just(READ_SIZE)],
         limit in 1usize..50,
-        newline in prop::sample::select(vec!["\n", "\r\n"]),
+        newline in prop::sample::select(vec!["\n", "\r\n", "\r"]),
         final_newline in any::<bool>(),
     ) {
         let mut source = newline.repeat(leading);
@@ -79,11 +94,11 @@ proptest! {
         expected.truncate(limit);
         let matcher = search_with(&key);
         let chunks = Chunks { bytes: source.as_bytes(), size };
-        let found = scan(chunks, &mut [0; READ_SIZE], &matcher, 32, limit, || true).unwrap();
+        let found = scan(chunks, &matcher, limit, || true).unwrap();
         prop_assert_eq!(found.iter().map(|hit| hit.0).collect::<Vec<_>>(),
             expected.iter().map(|hit| hit.0).collect::<Vec<_>>());
         for ((_, excerpt), (_, word)) in found.iter().zip(expected) {
-            prop_assert!(excerpt.contains(word), "missing {:?} in {:?}", word, excerpt);
+            prop_assert!(excerpt.contains(&word.nfc().collect::<String>()), "missing {:?} in {:?}", word, excerpt);
             prop_assert!(!excerpt.contains(['\r', '\n']));
         }
     }
@@ -97,11 +112,10 @@ proptest! {
         let mut input = "银杏\r\n".repeat(count).into_bytes();
         input.extend(bad);
         let matcher = search_with(&["银杏"]);
-        let mut buffer = [0; READ_SIZE];
         let source = || Chunks { bytes: &input, size };
-        prop_assert_eq!(scan(source(), &mut buffer, &matcher, 24, 1, || true).unwrap_err().kind(),
+        prop_assert_eq!(scan(source(), &matcher, 1, || true).unwrap_err().kind(),
             io::ErrorKind::InvalidData);
-        prop_assert_eq!(scan(source(), &mut buffer, &matcher, 24, 1, || false).unwrap_err().kind(),
+        prop_assert_eq!(scan(source(), &matcher, 1, || false).unwrap_err().kind(),
             io::ErrorKind::Interrupted);
     }
 
@@ -125,9 +139,9 @@ proptest! {
         std::fs::write(run.path().join("old.md"), encoded).unwrap();
         std::fs::write(run.path().join("new.md"), source).unwrap();
         let matcher = search_with(&[key]);
-        let mut buffer = [0; READ_SIZE];
+        let mut bytes = Vec::new();
         for name in ["old.md", "new.md"] {
-            let found = scan_note(&root, name, &mut buffer, &matcher, 32, 500, || true).unwrap();
+            let found = scan_note(&root, name, &mut bytes, &matcher, 500, || true).unwrap().lines;
             prop_assert_eq!(&found, &expected);
         }
     }
@@ -140,7 +154,7 @@ proptest! {
     fn s04_live_body_search_sees_same_size_rewrites_and_reports_encoding_and_limit_status(
         count in prop_oneof![1u32..65, 496u32..512],
         use_atomic_replace in any::<bool>(),
-        ending in prop::sample::select(vec!["\n", "\r\n"]),
+        ending in prop::sample::select(vec!["\n", "\r\n", "\r"]),
     ) {
         let run = tempfile::tempdir().unwrap();
         let vault = pbt::vault_at(run.path());
@@ -196,7 +210,7 @@ proptest! {
         {
             let mut catalog = vault.catalog.lock().unwrap();
             catalog.notes = Arc::new(vec![library::read_indexed_note(
-                &vault.root, name, library::file_version(&vault.root, name).unwrap(),
+                &vault.root, name, library::file_version(&vault.root, name).unwrap(), None,
             )]);
             catalog.generation = 41;
             catalog.indexing = false;

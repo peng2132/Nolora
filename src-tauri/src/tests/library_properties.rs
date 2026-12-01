@@ -27,7 +27,7 @@ proptest! {
         let identity = files::directory_identity(&root, &path).unwrap();
         let (vault, _wake) = Vault::new(path.clone(), root, identity, Uuid::new_v4(),
             &run.path().join("data"), &run.path().join("cache")).unwrap();
-        let (catalog, mut entries, _) = scan(&vault, HashMap::new()).unwrap();
+        let (catalog, mut entries, _) = scan(&vault, &HashMap::new()).unwrap();
         *vault.catalog.lock().unwrap() = catalog;
         let db = Database::create(run.path().join("cache.redb")).unwrap();
         let tx = db.begin_write().unwrap();
@@ -56,7 +56,7 @@ proptest! {
         prop_assert_eq!(patch.updated.len(), 1);
         prop_assert_eq!(patch.updated[0].note.path.as_str(), renamed);
         prop_assert_eq!(patch.updated[0].note.structure.title.as_str(), title);
-        let (walked, _, _) = scan(&vault, HashMap::new()).unwrap();
+        let (walked, _, _) = scan(&vault, &HashMap::new()).unwrap();
         let current = vault.catalog.lock().unwrap();
         prop_assert!(current.notes == walked.notes);
         prop_assert!(current.notes[patch.updated[0].index] == patch.updated[0].note);
@@ -102,7 +102,7 @@ proptest! {
         for i in 0..count {
             fs::write(vault.root_path.join(format!("{i}.md")), "# Existing").unwrap();
         }
-        let (catalog, mut entries, _) = scan(&vault, HashMap::new()).unwrap();
+        let (catalog, mut entries, _) = scan(&vault, &HashMap::new()).unwrap();
         *vault.catalog.lock().unwrap() = catalog.clone();
         let path = format!("{edited}.md");
         let title = format!("a longer title in note {edited}");

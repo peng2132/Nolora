@@ -164,6 +164,8 @@ export async function withPage(spec, run) {
   // Motion is off unless a case is about an animation itself (`motion`).
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: spec.motion ? 'no-preference' : 'reduce' });
   const page = await context.newPage();
+  // A cold Vite transform can take longer than subsequent UI interactions.
+  page.setDefaultNavigationTimeout(15_000);
   page.setDefaultTimeout(4000);
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));

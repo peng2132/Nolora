@@ -29,6 +29,7 @@ export async function initI18n() {
   const legacy = { zh: 'zh-CN' }[stored] ?? stored;
   let lang = isLanguage(legacy) ? legacy : detect(navigator.languages?.length ? navigator.languages : [navigator.language || 'en']);
   let locale = await loadLocale(lang);
+  let request = 0;
 
   const t = key => locale.page[key] ?? chinese[key] ?? key;
 
@@ -55,8 +56,11 @@ export async function initI18n() {
     get locale() { return locale; },
     t,
     async set(next) {
-      if (next === lang || !isLanguage(next)) return;
+      if (!isLanguage(next)) return;
+      const id = ++request;
+      if (next === lang) return;
       const loaded = await loadLocale(next);
+      if (id !== request) return;
       lang = next;
       locale = loaded;
       try { localStorage.setItem(storageKey, lang); } catch { /* private mode */ }

@@ -124,7 +124,13 @@ pub struct Catalog {
 pub struct DirectoryPage {
     pub notes: Vec<Note>,
     pub folders: Vec<String>,
-    pub next: Option<usize>,
+    pub next: Option<DirectoryCursor>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct DirectoryCursor {
+    offset: usize,
+    membership: String,
 }
 
 #[derive(Clone, Serialize)]
@@ -147,6 +153,8 @@ pub struct Vault {
     pub live: AtomicBool,
     pub documents: Mutex<Documents>,
     pub history: History,
+    pub(crate) orphan_review: Mutex<HashMap<String, crate::backup::ImageRevision>>,
+    pub(crate) backup_rotation: Mutex<()>,
     /// Hidden files found in the library that may hold the only copy of some text.
     pub leftovers: AtomicU32,
     pub search: SearchSlot,
@@ -160,6 +168,15 @@ pub struct Vault {
     pending: Mutex<Pending>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct PendingRelocation {
+    from: String,
+    to: String,
+    identity: String,
+    draft: Option<Uuid>,
+    order: Option<Vec<String>>,
+}
+
 impl Vault {
     pub fn new(
         root_path: PathBuf,
@@ -171,7 +188,16 @@ impl Vault {
     ) -> Result<(Arc<Self>, Receiver<()>)> {
         let writer = files::lock_directory(data, &identity)?;
         let metadata = data.join("libraries").join(id.to_string());
-        let preferences = files::read_json_or_default(&metadata.join("preferences.json"))?;
+        let preferences_path = metadata.join("preferences.json");
+        let preferences = if writer.is_some() {
+            files::read_json_or_default(&preferences_path)?
+        } else {
+            match files::read_json(&preferences_path) {
+                Ok(saved) => saved.unwrap_or_default(),
+                Err(error) if error.code == "record" => Preferences::default(),
+                Err(error) => return Err(error),
+            }
+        };
         let history = History::new(metadata.join("history"));
         let (updates, receiver) = mpsc::sync_channel(1);
         Ok((
@@ -184,6 +210,8 @@ impl Vault {
                 live: AtomicBool::new(true),
                 documents: Mutex::new(Documents::new(metadata.join("drafts"), history.clone())),
                 history,
+                orphan_review: Mutex::new(HashMap::new()),
+                backup_rotation: Mutex::new(()),
                 leftovers: AtomicU32::new(0),
                 search: SearchSlot::default(),
                 search_work: Mutex::new(()),
@@ -207,6 +235,94 @@ impl Vault {
     }
     pub fn writable(&self) -> bool {
         self.writer.lock().unwrap().is_some()
+    }
+
+    pub(crate) fn backup_records_path(&self) -> PathBuf {
+        self.metadata.join("automatic-backups.json")
+    }
+
+    fn relocation_path(&self) -> PathBuf {
+        self.metadata.join("relocation.json")
+    }
+
+    fn relocation_identity(&self, path: &str, note: bool) -> Result<Option<String>> {
+        let result: Result<Option<String>> = (|| {
+            files::validate_path(path)?;
+            let name = files::basename(path);
+            let parent = files::dir_at(&self.root, files::parent_path(path))?;
+            // On case-insensitive filesystems both spellings can resolve to the same file.
+            // Compare the stored directory entry before deciding which path was committed.
+            let mut found = false;
+            for entry in parent.entries()? {
+                if entry?.file_name().to_str() == Some(name) {
+                    found = true;
+                    break;
+                }
+            }
+            if !found {
+                return Ok(None);
+            }
+            if note {
+                Ok(Some(files::file_identity(&files::open_file(&parent, name)?)?))
+            } else {
+                let dir = files::dir_at(&self.root, path)?;
+                Ok(Some(files::directory_identity(&dir, &self.root_path.join(path))?))
+            }
+        })();
+        match result {
+            Err(error) if error.code == "missing" => Ok(None),
+            other => other,
+        }
+    }
+
+    /// Records the metadata change before attempting the filesystem move. The caller holds
+    /// the document lock until both parts finish, or until the durable record can be retried.
+    pub(crate) fn prepare_relocation(&self, from: &str, to: &str, draft: Option<Uuid>, order: Option<Vec<String>>) -> Result<()> {
+        self.finish_relocation()?;
+        files::validate_path(to)?;
+        let identity = self.relocation_identity(from, draft.is_some())?
+            .ok_or_else(|| Error::new("missing", "error.missingOnDisk"))?;
+        files::atomic_json(&self.relocation_path(), &PendingRelocation {
+            from: from.to_owned(), to: to.to_owned(), identity, draft, order,
+        })
+    }
+
+    pub(crate) fn finish_relocation(&self) -> Result<()> {
+        let path = self.relocation_path();
+        let Some(moved): Option<PendingRelocation> = files::read_json(&path)? else { return Ok(()) };
+        let note = moved.draft.is_some();
+        let original = self.relocation_identity(&moved.from, note)?;
+        if original.as_deref() != Some(&moved.identity) {
+            if self.relocation_identity(&moved.to, note)?.as_deref() != Some(&moved.identity) {
+                return Err(Error::conflict("error.changedWhileMoving"));
+            }
+            if note {
+                self.history.relocate(&moved.from, &moved.to)?;
+            } else {
+                self.history.relocate_folder(&moved.from, &moved.to)?;
+            }
+            self.set_preferences(|prefs| {
+                if let Some(draft) = moved.draft {
+                    for paths in [&mut prefs.favorites, &mut prefs.recent] {
+                        for path in paths.iter_mut().filter(|path| **path == moved.from) {
+                            path.clone_from(&moved.to);
+                        }
+                    }
+                    if prefs.last_path.as_deref() == Some(&moved.from) {
+                        prefs.last_path = Some(moved.to.clone());
+                        prefs.draft_id = Some(draft);
+                    }
+                } else {
+                    prefs.relocate_folder(&moved.from, Some(&moved.to));
+                    if let Some(order) = moved.order {
+                        prefs.order_folders(files::parent_path(&moved.to), order);
+                    }
+                }
+            })?;
+        }
+        fs::remove_file(path)?;
+        files::sync_dir(&files::root_handle(&self.metadata)?)?;
+        Ok(())
     }
 
     pub fn retire(&self) {
@@ -338,9 +454,25 @@ impl Vault {
         Ok(catalog.generation)
     }
 
-    pub fn list_dir(&self, path: &str, after: usize) -> Result<DirectoryPage> {
+    pub fn list_dir(&self, path: &str, after: Option<DirectoryCursor>) -> Result<DirectoryPage> {
         let dir = files::dir_at(&self.root, path)?;
-        let (entries, _) = files::entries(&dir, path)?;
+        let (entries, skipped) = files::entries(&dir, path)?;
+        let mut digest = blake3::Hasher::new();
+        digest.update(self.session.as_bytes());
+        digest.update(path.as_bytes());
+        digest.update(&[0]);
+        digest.update(&skipped.to_le_bytes());
+        for entry in &entries {
+            digest.update(&[u8::from(entry.is_dir)]);
+            digest.update(entry.path.as_bytes());
+            digest.update(&[0]);
+        }
+        let membership = digest.finalize().to_hex().to_string();
+        let after = match after {
+            None => 0,
+            Some(cursor) if cursor.membership == membership => cursor.offset,
+            Some(_) => return Err(Error::new("directory", "error.directoryPageChanged")),
+        };
         let mut page = DirectoryPage {
             notes: vec![],
             folders: vec![],
@@ -356,7 +488,7 @@ impl Vault {
             }
         }
         if entries.len() > after.saturating_add(100) {
-            page.next = Some(after + 100);
+            page.next = Some(DirectoryCursor { offset: after + 100, membership });
         }
         Ok(page)
     }
@@ -367,6 +499,18 @@ pub struct Location {
     pub id: Uuid,
     pub identity: String,
     pub path: PathBuf,
+}
+
+impl Location {
+    pub fn matches(&self, _path: &Path, identity: &str) -> bool {
+        if self.identity == identity {
+            return true;
+        }
+        #[cfg(windows)]
+        return self.identity == _path.to_string_lossy().to_lowercase();
+        #[cfg(not(windows))]
+        false
+    }
 }
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -384,21 +528,20 @@ impl Settings {
     pub fn load(data: &Path) -> Result<Self> {
         let path = Self::path(data);
         match files::read_json(&path) {
-            Ok(settings) => Ok(settings.unwrap_or_default()),
-            Err(error) if error.code == "record" => {
-                files::quarantine(&path);
-                let mut settings = Self::default();
-                for entry in fs::read_dir(data.join("libraries")).into_iter().flatten().flatten() {
-                    let location: Option<Location> =
-                        files::read_json(&entry.path().join("location.json")).ok().flatten();
-                    settings.locations.extend(location.filter(|location| {
-                        entry.file_name().to_str() == Some(&location.id.to_string())
-                    }));
-                }
-                Ok(settings)
-            }
-            Err(error) => Err(error),
+            Ok(Some(settings)) => return Ok(settings),
+            Ok(None) => (),
+            Err(error) if error.code == "record" => files::quarantine(&path)?,
+            Err(error) => return Err(error),
         }
+        let mut settings = Self::default();
+        for entry in fs::read_dir(data.join("libraries")).into_iter().flatten().flatten() {
+            let location: Option<Location> =
+                files::read_json(&entry.path().join("location.json")).ok().flatten();
+            settings.locations.extend(location.filter(|location| {
+                entry.file_name().to_str() == Some(&location.id.to_string())
+            }));
+        }
+        Ok(settings)
     }
 }
 
@@ -416,6 +559,13 @@ pub(crate) struct FileChange {
 pub(crate) struct FileVersion {
     pub stamp: Stamp,
     pub change: Option<FileChange>,
+}
+
+impl FileVersion {
+    // Size and mtime alone cannot distinguish an equal-size rewrite that preserved its timestamp.
+    pub fn can_reuse(self) -> bool {
+        self.change.is_some_and(|change| change.nanos != 0)
+    }
 }
 
 pub(crate) fn file_version(dir: &Dir, path: &str) -> Result<FileVersion> {
@@ -443,9 +593,10 @@ pub(crate) fn file_version(dir: &Dir, path: &str) -> Result<FileVersion> {
     })
 }
 
-const METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("markdown-notes-v3");
-// Structures cached before inline tags were collected. They are dropped, not migrated.
-const OUTDATED: [TableDefinition<&str, &[u8]>; 2] = [
+const METADATA: TableDefinition<&str, &[u8]> = TableDefinition::new("markdown-notes-v4");
+// Rebuild cached Structures when the Markdown parser's output changes.
+const OUTDATED: [TableDefinition<&str, &[u8]>; 3] = [
+    TableDefinition::new("markdown-notes-v3"),
     TableDefinition::new("markdown-notes-v2"),
     TableDefinition::new("markdown-structure-v1"),
 ];
@@ -509,23 +660,36 @@ fn write_cache<'a>(
     Ok(())
 }
 
-pub(crate) fn read_indexed_note(dir: &Dir, path: &str, version: FileVersion) -> Arc<Note> {
+pub(crate) fn read_indexed_note(
+    dir: &Dir,
+    path: &str,
+    version: FileVersion,
+    previous: Option<&Arc<Note>>,
+) -> Arc<Note> {
+    let previous = previous.filter(|note| note.version == Some(version) && note.revision.is_some());
+    if let Some(note) = previous.filter(|_| version.can_reuse()) {
+        return note.clone();
+    }
     let mut note = Note::fallback(path.to_owned(), version.stamp.0 / 1_000_000);
     note.version = Some(version);
     if let Ok(bytes) =
         files::read_bytes(dir, files::basename(path), crate::documents::DOCUMENT_LIMIT)
     {
+        let revision = files::hash(&bytes);
+        if let Some(note) = previous.filter(|note| note.revision.as_deref() == Some(&revision)) {
+            return note.clone();
+        }
         if let Ok((text, _)) = crate::documents::decode_any(&bytes) {
-            note.revision = Some(files::hash(&bytes));
+            note.revision = Some(revision);
             note.structure = markdown::parse_structure(&text);
         }
     }
     Arc::new(note)
 }
 
-fn read_note(dir: &Dir, path: &str, version: FileVersion) -> Cached {
+fn read_note(dir: &Dir, path: &str, version: FileVersion, previous: Option<&Cached>) -> Cached {
     Cached {
-        note: read_indexed_note(dir, path, version),
+        note: read_indexed_note(dir, path, version, previous.map(|cached| &cached.note)),
         stamp: version.stamp,
         change: version.change,
     }
@@ -581,6 +745,9 @@ struct DirectoryVersions {
 
 pub(crate) struct VersionSnapshot {
     complete: bool,
+    folders: HashSet<String>,
+    notes: HashMap<String, FileVersion>,
+    skipped: u32,
     #[cfg(target_os = "macos")]
     directories: Vec<(String, crate::catalog_versions::DirectoryStamp)>,
 }
@@ -589,13 +756,43 @@ impl VersionSnapshot {
     pub fn new() -> Self {
         Self {
             complete: cfg!(target_os = "macos"),
+            folders: HashSet::new(),
+            notes: HashMap::new(),
+            skipped: 0,
             #[cfg(target_os = "macos")]
             directories: Vec::new(),
         }
     }
 
-    pub fn complete(&self) -> bool {
-        self.complete
+    pub fn into_fast_stamp(mut self) -> Option<Self> {
+        if !self.complete {
+            return None;
+        }
+        // Repeated search checks only use the APFS stamps. Drop the portable verification copy.
+        self.folders = HashSet::new();
+        self.notes = HashMap::new();
+        Some(self)
+    }
+
+    /// Two observations that agree protect publication against a move between directory reads.
+    pub fn verified(&self, root: &Dir, workers: usize, live: &(impl Fn() -> bool + Sync)) -> bool {
+        if self.matches(root, workers, live) {
+            return true;
+        }
+        if !live() {
+            return false;
+        }
+        let mut folders = HashSet::new();
+        let mut notes = HashMap::new();
+        let skipped = walk_versions(
+            root,
+            workers,
+            live,
+            |path| { folders.insert(path.to_owned()); },
+            |_, path, version, _| { notes.insert(path.to_owned(), version); },
+            None,
+        );
+        live() && skipped == self.skipped && folders == self.folders && notes == self.notes
     }
 
     pub fn matches(&self, root: &Dir, workers: usize, live: &(impl Fn() -> bool + Sync)) -> bool {
@@ -699,24 +896,33 @@ pub(crate) fn walk_versions(
     if !live() { return 0; }
     let mut reader = VersionReader::default();
     let capture = snapshot.is_some();
-    let Some((top, listing)) = reader.read(root, "", capture) else { return 1 };
+    let Some((top, listing)) = reader.read(root, "", capture) else {
+        if let Some(snapshot) = snapshot {
+            snapshot.complete = false;
+            snapshot.skipped = 1;
+        }
+        return 1;
+    };
     let parallel = workers > 1 && listing.reliable && listing.folders.len() > 1;
     let mut skipped = 0;
     let mut consume = |directory: Option<(Dir, DirectoryVersions)>| {
         let Some((dir, listing)) = directory else {
+            if let Some(snapshot) = snapshot.as_deref_mut() {
+                snapshot.complete = false;
+            }
             skipped += 1;
             return;
         };
-        #[cfg(target_os = "macos")]
         if let Some(snapshot) = snapshot.as_deref_mut() {
+            snapshot.folders.extend(listing.folders.iter().cloned());
+            snapshot.notes.extend(listing.notes.iter().cloned());
+            #[cfg(target_os = "macos")]
             if let Some(stamp) = listing.stamp {
                 snapshot.directories.push(stamp);
             } else {
                 snapshot.complete = false;
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = &mut snapshot;
         skipped += listing.skipped;
         for path in &listing.folders { folder(path); }
         for (path, version) in listing.notes {
@@ -749,6 +955,9 @@ pub(crate) fn walk_versions(
         for path in branches {
             reader.subtree(root, path, capture, &live, &mut consume);
         }
+    }
+    if let Some(snapshot) = snapshot {
+        snapshot.skipped = skipped;
     }
     skipped
 }
@@ -791,45 +1000,39 @@ struct CacheChanges {
 
 fn scan(
     vault: &Vault,
-    mut before: HashMap<String, Cached>,
+    before: &HashMap<String, Cached>,
 ) -> Option<(Catalog, HashMap<String, Cached>, CacheChanges)> {
     let (mut notes, mut folders, mut skipped) = (Vec::new(), Vec::new(), 0);
     let mut current = HashMap::new();
     let mut changes = CacheChanges::default();
+    let workers = if before.len() >= 8192 { 4 } else { 1 };
+    let mut snapshot = VersionSnapshot::new();
     let failures = walk_versions(
         &vault.root,
-        if before.len() >= 8192 { 4 } else { 1 },
+        workers,
         || vault.running(),
         |path| folders.push(path.to_owned()),
         |dir, path, version, _| {
-            let cached = match before.remove(path) {
-                Some(cached) if cached.version() == version => cached,
-                old => {
-                    let entry = read_note(dir, path, version);
-                    if entry.note.revision.is_some() {
-                        changes.updated.push(path.to_owned());
-                    } else {
-                        skipped += 1;
-                        if old.is_some() {
-                            changes.removed.push(path.to_owned());
-                        }
-                    }
-                    entry
-                }
-            };
+            let previous = before.get(path);
+            let cached = read_note(dir, path, version, previous);
             notes.push(cached.note.clone());
             if cached.note.revision.is_some() {
+                if previous.is_none_or(|old| !Arc::ptr_eq(&old.note, &cached.note)) {
+                    changes.updated.push(path.to_owned());
+                }
                 current.insert(path.to_owned(), cached);
+            } else {
+                skipped += 1;
             }
         },
-        None,
+        Some(&mut snapshot),
     );
-    if !vault.running() {
+    if !snapshot.verified(&vault.root, workers, &|| vault.running()) {
         return None;
     }
     folders.sort();
     notes.sort_by(|a, b| note_order(a, b));
-    changes.removed.extend(before.into_keys());
+    changes.removed.extend(before.keys().filter(|path| !current.contains_key(*path)).cloned());
     let catalog = Catalog {
         notes: Arc::new(notes),
         folders: Arc::new(folders),
@@ -893,6 +1096,10 @@ fn keeps_leftover(vault: &Vault, dir: &Dir, name: &str, kind: &str) -> bool {
     if !old {
         return false;
     }
+    let documents = vault.documents.lock().unwrap();
+    if vault.require_writer().is_err() {
+        return false;
+    }
     match kind {
         // A staged copy of bytes that were pasted or picked and never linked from a note.
         "img" if meta.is_file() => {
@@ -904,7 +1111,6 @@ fn keeps_leftover(vault: &Vault, dir: &Dir, name: &str, kind: &str) -> bool {
         "trash" => true,
         "write" | "backup" if meta.is_file() => {
             // Saves hold this lock from the pending record to its end, so the answer is current.
-            let documents = vault.documents.lock().unwrap();
             match documents.pending_names() {
                 Some(names) if names.contains(name) => false,
                 // No record explains the file. It goes only when it is empty or a note beside
@@ -1025,11 +1231,13 @@ fn update_notes<'a>(
         }
         let Some(old) = old else { continue };
         match file_version(&dir, path) {
-            Ok(current) if old.version() == current => (),
+            Ok(current) if current.can_reuse() && old.version() == current => (),
             Ok(current) => {
-                let entry = read_note(&dir, path, current);
+                let entry = read_note(&dir, path, current, Some(old));
                 entry.note.revision.as_ref()?;
-                pending.insert(path.to_owned(), Some(entry));
+                if old.version() != current || old.note != entry.note {
+                    pending.insert(path.to_owned(), Some(entry));
+                }
             }
             Err(error) if error.code == "missing" => {
                 parents.insert(files::parent_path(path));
@@ -1057,7 +1265,7 @@ fn update_notes<'a>(
                     if pending.len() >= MAX_INCREMENTAL_NOTES {
                         return None;
                     }
-                    let entry = read_note(&dir, &child.path, file_version(&dir, &child.path).ok()?);
+                    let entry = read_note(&dir, &child.path, file_version(&dir, &child.path).ok()?, None);
                     entry.note.revision.as_ref()?;
                     pending.insert(child.path.clone(), Some(entry));
                     membership_changed = true;
@@ -1278,8 +1486,12 @@ pub fn start_index(
             }
             if reconcile {
                 let before = vault.catalog.lock().unwrap().generation;
-                let Some((mut catalog, after, changes)) = scan(&vault, entries) else {
-                    break;
+                let Some((mut catalog, after, changes)) = scan(&vault, &entries) else {
+                    if !vault.running() {
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                    continue;
                 };
                 entries = after;
                 let mut shown = vault.catalog.lock().unwrap();
@@ -1358,6 +1570,68 @@ mod tests {
     }
     use notify::event::{CreateKind, DataChange, ModifyKind, RemoveKind};
 
+    #[test]
+    fn rejects_a_snapshot_that_saw_a_note_before_an_external_move() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        fs::create_dir(vault.root_path.join("one")).unwrap();
+        fs::create_dir(vault.root_path.join("two")).unwrap();
+        let from = vault.root_path.join("one/x.md");
+        let to = vault.root_path.join("two/x.md");
+        fs::write(&from, "# Moving").unwrap();
+        let mut snapshot = VersionSnapshot::new();
+        walk_versions(
+            &vault.root, 1, || true, |_| {},
+            |_, path, _, _| {
+                if path == "one/x.md" {
+                    fs::rename(&from, &to).unwrap();
+                }
+            }, Some(&mut snapshot),
+        );
+        assert!(snapshot.notes.contains_key("one/x.md"));
+        assert!(!snapshot.verified(&vault.root, 1, &|| true));
+        let (catalog, _, _) = scan(&vault, &HashMap::new()).unwrap();
+        assert_eq!(catalog.notes.iter().map(|note| note.path.as_str()).collect::<Vec<_>>(), ["two/x.md"]);
+    }
+
+    #[test]
+    fn weak_versions_recheck_bytes_even_when_size_and_time_are_equal() {
+        let run = tempfile::tempdir().unwrap();
+        let root = files::root_handle(run.path()).unwrap();
+        let path = run.path().join("same.md");
+        fs::write(&path, "# Old").unwrap();
+        let version = FileVersion { stamp: (0, 5), change: None };
+        let before = read_indexed_note(&root, "same.md", version, None);
+        assert!(Arc::ptr_eq(&before, &read_indexed_note(&root, "same.md", version, Some(&before))));
+        fs::write(&path, "# New").unwrap();
+        let after = read_indexed_note(&root, "same.md", version, Some(&before));
+        assert_eq!(after.structure.title, "New");
+        assert_ne!(after.revision, before.revision);
+    }
+
+    #[test]
+    fn a_directory_cursor_cannot_continue_after_membership_changes() {
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        for index in 0..103 {
+            fs::write(vault.root_path.join(format!("note-{index:03}.md")), "").unwrap();
+        }
+        let first = vault.list_dir("", None).unwrap();
+        assert_eq!(first.notes.len(), 100);
+        let next = first.next.unwrap();
+        let copy = serde_json::from_value(serde_json::to_value(&next).unwrap()).unwrap();
+        let second = vault.list_dir("", Some(copy)).unwrap();
+        assert_eq!(second.notes[0].path, "note-100.md");
+        assert!(second.next.is_none());
+
+        fs::write(vault.root_path.join("added.md"), "").unwrap();
+        let error = vault.list_dir("", Some(next)).err().unwrap();
+        assert_eq!(error.message_key, "error.directoryPageChanged");
+        let page = vault.list_dir("", None).unwrap();
+        assert_eq!(page.notes[0].path, "added.md");
+        assert_eq!(vault.list_dir("", page.next).unwrap().notes[0].path, "note-099.md");
+    }
+
     fn event(kind: EventKind, paths: Vec<PathBuf>) -> notify::Event {
         notify::Event {
             kind,
@@ -1384,7 +1658,7 @@ mod tests {
             &run.path().join("cache"),
         )
         .unwrap();
-        let (catalog, mut entries, _) = scan(&vault, HashMap::new()).unwrap();
+        let (catalog, mut entries, _) = scan(&vault, &HashMap::new()).unwrap();
         *vault.catalog.lock().unwrap() = catalog;
         let db = Database::create(run.path().join("cache.redb")).unwrap();
         let old = db.begin_write().unwrap();

@@ -74,7 +74,7 @@ function initLanguageMenu(i18n) {
     const item = event.target instanceof Element ? event.target.closest('[data-lang]') : null;
     if (!item) return;
     close(true);
-    await i18n.set(item.dataset.lang);
+    await i18n.set(item.dataset.lang).catch(console.error);
   });
   menu.addEventListener('keydown', event => {
     if (list.hidden) {

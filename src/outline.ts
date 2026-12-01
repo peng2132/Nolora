@@ -7,6 +7,25 @@ export interface OutlineHeading {
   text: string;
 }
 
+export function headingSlug(text: string) {
+  return text.toLowerCase().normalize('NFC').trim().replace(/\s+/g, '-').replace(/[^\p{L}\p{N}_-]/gu, '');
+}
+
+/** A duplicate heading never takes the natural anchor of another heading. */
+export function headingIds(texts: string[]) {
+  const slugs = texts.map(text => headingSlug(text) || 'heading');
+  const reserved = new Set(slugs), used = new Set<string>();
+  return slugs.map((slug, index) => {
+    let id = slug;
+    if (used.has(id)) {
+      let suffix = index;
+      do { id = `${slug}-${suffix++}`; } while (reserved.has(id) || used.has(id));
+    }
+    used.add(id);
+    return id;
+  });
+}
+
 const fence = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const atx = /^ {0,3}(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$/;
 const underline = /^ {0,3}(=+|-+)[ \t]*$/;

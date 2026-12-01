@@ -34,6 +34,7 @@ function capture(buffer: Buffer): Snapshot {
 
 export function useNoteBuffer() {
   const active = useRef<Buffer | null>(null);
+  const inspection = useRef(0);
   const [loaded, setLoaded] = useState<{ session: string; document: NoteDocument; version: number } | null>(null);
   const [status, setStatus] = useState<Status>('clean');
   const [issue, setIssue] = useState<Problem | null>(null);
@@ -205,8 +206,13 @@ export function useNoteBuffer() {
   async function inspectDisk(canReload: () => boolean) {
     const buffer = active.current;
     if (!buffer || buffer.session === exampleSession || buffer.saving || buffer.document.recovered) return false;
+    const request = ++inspection.current;
+    const { baseRevision } = buffer.document;
+    const saved = buffer.saved;
+    const current = () => request === inspection.current && active.current === buffer && !buffer.saving
+      && buffer.saved === saved && buffer.document.baseRevision === baseRevision && canReload();
     const revision = await desktop.revision(buffer.session, buffer.document.path);
-    if (!canReload() || active.current !== buffer || buffer.saving || revision === buffer.document.baseRevision) return false;
+    if (!current() || revision === baseRevision) return false;
     if (buffer.seq !== buffer.saved || buffer.view?.composing) {
       setBufferIssue(buffer, { code: 'conflict', messageKey: 'error.externalEdit' });
       return false;
@@ -216,7 +222,7 @@ export function useNoteBuffer() {
       return false;
     }
     const document = await desktop.read(buffer.session, buffer.document.path);
-    if (canReload() && active.current === buffer && buffer.seq === buffer.saved && !buffer.view?.composing) {
+    if (current() && buffer.seq === buffer.saved && !buffer.view?.composing) {
       load(buffer.session, document);
       return true;
     }

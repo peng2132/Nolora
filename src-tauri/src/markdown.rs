@@ -1,7 +1,8 @@
 use crate::files::{basename, join, parent_path, Error, Result};
 use pulldown_cmark::{html, CowStr, Event, LinkType, Options, Parser, Tag, TagEnd};
 use serde::{Deserialize, Serialize};
-use unicode_normalization::UnicodeNormalization;
+use std::collections::HashSet;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_TASKLISTS)
@@ -10,6 +11,38 @@ const OPTIONS: Options = Options::ENABLE_TABLES
     .union(Options::ENABLE_MATH)
     .union(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS)
     .union(Options::ENABLE_WIKILINKS);
+
+/// Number of lines in the leading YAML block, including both delimiters.
+pub(crate) fn front_matter_lines(text: &str) -> u64 {
+    if text.starts_with("---") {
+        if let Some((Event::Start(Tag::MetadataBlock(_)), range)) =
+            Parser::new_ext(text, OPTIONS).into_offset_iter().next()
+        {
+            return text[..range.end].bytes().filter(|&byte| byte == b'\n').count() as u64 + 1;
+        }
+    }
+    0
+}
+
+#[cfg(test)]
+mod invariant_tests {
+    use super::*;
+
+    #[test]
+    fn inline_tags_include_combining_marks_and_yaml_duplicates_do_not_consume_the_limit() {
+        let zeros = "  - same\n".repeat(64);
+        let source = format!("---\ntags:\n{zeros}  - distinct\n---\n#cafe\u{301} #東京\n");
+        assert_eq!(parse_structure(&source).tags, ["café", "distinct", "same", "東京"]);
+    }
+
+    #[test]
+    fn nested_image_uses_the_outer_destination_and_complete_alt_text() {
+        let html = render("![start ![inner](inner.png) end](outer.png) tail");
+        assert!(html.contains("data-asset=\"outer.png\" alt=\"start inner end\""));
+        assert!(!html.contains("inner.png"));
+        assert!(html.contains(" tail"));
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -53,14 +86,19 @@ fn inline_tags(source: &str, range: std::ops::Range<usize>, line_start: bool, ta
             Some(_) => offset == 0 && line_start,
         };
         // The source is read past the run on purpose: `_` and `-` can split one word into several.
-        let tag: String = source[at + 1..]
+        let name = &source[at + 1..];
+        if !allowed || tags.len() >= 256 || name.starts_with(is_combining_mark) {
+            continue;
+        }
+        let tag: String = name
             .chars()
-            .take_while(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/'))
+            .take_while(|c| c.is_alphanumeric() || is_combining_mark(*c) || matches!(c, '_' | '-' | '/'))
+            .nfc()
             .take(96)
             .collect();
         let tag = tag.trim_end_matches('/');
-        if allowed && tags.len() < 256 && tag.chars().any(|c| !c.is_numeric()) {
-            tags.push(tag.nfc().collect());
+        if tag.chars().any(|c| !c.is_numeric()) {
+            tags.push(tag.to_owned());
         }
     }
 }
@@ -109,6 +147,7 @@ pub fn parse_structure(text: &str) -> Structure {
                         Some(Tags::Many(tags)) => tags,
                         None => vec![],
                     };
+                    let mut seen = HashSet::new();
                     structure.tags = tags
                         .into_iter()
                         .map(|tag| {
@@ -118,11 +157,9 @@ pub fn parse_structure(text: &str) -> Structure {
                                 .take(96)
                                 .collect::<String>()
                         })
-                        .filter(|tag| !tag.is_empty())
+                        .filter(|tag| !tag.is_empty() && seen.insert(tag.clone()))
                         .take(64)
                         .collect();
-                    structure.tags.sort();
-                    structure.tags.dedup();
                 }
             }
             Event::Start(Tag::Heading { .. }) if title.is_empty() => heading = true,
@@ -247,11 +284,13 @@ pub fn escape(text: &str) -> String {
 
 pub fn render(text: &str) -> String {
     let mut events = Vec::new();
-    let mut image: Option<(String, String)> = None;
+    let mut image: Option<(String, String, usize)> = None;
     let mut metadata = false;
     for event in Parser::new_ext(text, OPTIONS) {
-        if let Some((target, alt)) = &mut image {
+        if let Some((target, alt, depth)) = &mut image {
             match event {
+                Event::Start(Tag::Image { .. }) => *depth += 1,
+                Event::End(TagEnd::Image) if *depth > 1 => *depth -= 1,
                 Event::End(TagEnd::Image) => {
                     let is_http = url::Url::parse(target)
                         .is_ok_and(|url| matches!(url.scheme(), "https" | "http"));
@@ -278,6 +317,7 @@ pub fn render(text: &str) -> String {
                     image = None;
                 }
                 Event::Text(value) | Event::Code(value) => alt.push_str(&value),
+                Event::SoftBreak | Event::HardBreak => alt.push(' '),
                 _ => (),
             }
             continue;
@@ -288,7 +328,7 @@ pub fn render(text: &str) -> String {
             _ if metadata => (),
             Event::Html(raw) | Event::InlineHtml(raw) => events.push(Event::Text(raw)),
             Event::Start(Tag::Image { dest_url, .. }) => {
-                image = Some((dest_url.into_string(), String::new()))
+                image = Some((dest_url.into_string(), String::new(), 1))
             }
             Event::Start(Tag::Link {
                 dest_url,
@@ -341,6 +381,26 @@ pub fn image_format(data: &[u8]) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+pub fn validated_raster(data: &[u8]) -> Option<&'static str> {
+    const MAX_DIMENSION: u32 = 16_384;
+    let mime = image_format(data)
+        .or_else(|| data.starts_with(b"BM").then_some("image/bmp"))?;
+    if mime == "image/avif" {
+        let mut limits = oxideav_avif::DecodeOptions::default();
+        limits.max_pixels = Some(64 * 1024 * 1024);
+        oxideav_avif::decode_with(data, &limits).ok()?;
+    } else {
+        let format = image::ImageFormat::from_mime_type(mime)?;
+        let mut reader = image::ImageReader::with_format(std::io::Cursor::new(data), format);
+        let mut limits = image::Limits::default();
+        limits.max_image_width = Some(MAX_DIMENSION);
+        limits.max_image_height = Some(MAX_DIMENSION);
+        reader.limits(limits);
+        reader.decode().ok()?;
+    }
+    Some(mime)
 }
 
 pub fn image_extension(mime: &str) -> &'static str {

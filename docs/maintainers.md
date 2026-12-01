@@ -48,7 +48,7 @@ npm run desktop -- signer generate --write-keys /path/to/private/nolora-updater.
 2. **一个发布准备 PR。** 功能和修复的 PR 先合并。发布准备 PR 只改三处：版本号、发行说明、官网下载链接旁显示的版本号。`node scripts/check-release-version.mjs vMAJOR.MINOR.PATCH` 会检查这三处，必须通过。
 3. **版本号先商量。** 版本号高于当前 Latest。开 PR 前先和维护者确认。
 4. **发行说明写给用户看。** [`docs/releases/`](releases/) 里每个版本一个文件，先写 `## 更新内容`，再写 `## What's new`。两段讲的是同一批改动，每一条都说清楚用户会看到什么变化。升级需要手动操作时要写明。不写 PR 列表、贡献者名单、变更对比链接，也不写用户看不到的改动。下载说明由工作流补在后面，发行页上没有自动生成的内容。 [v0.1.1 的发行说明](releases/v0.1.1.md)
-5. **只通过工作流发布。** 标签、Release、附件、`latest.json` 和 `SHA256SUMS.txt` 都由 `main` 上的 `Desktop release` 生成。先勾选 `verify_only` 跑一遍，看过产物再正式发布。工作流之外保持 Release、附件和更新清单原样。
+5. **只通过工作流发布。** 先在 `main` 运行 `Desktop release` 并审阅产物。发布时须提供产物 ID，工作流会核实该产物来自同一个提交的成功验收。工作流之外保持 Release、附件和更新清单原样。
 6. **发布后保持原样。** 保留每一个已发布的标签和附件。有问题就发一个更高的补丁版本。
 7. **保证能升级。** 每个版本都用同一对更新密钥和同一个 WiX `upgradeCode`。安装包格式、附件文件名或签名方式要变动时，先由维护者决定，并把每条升级路径都测一遍。
 8. **验收后如实汇报。** 发布后核对发行页、附件和 `latest.json`，再做下面的试装。把应用图标和其他应用放在一起对比，分别看 macOS 程序坞、Windows 任务栏和 Linux 启动器。汇报版本号、标签、提交和工作流运行，列出实际试装过的平台，并写明还没验证的平台。
@@ -57,8 +57,8 @@ npm run desktop -- signer generate --write-keys /path/to/private/nolora-updater.
 ## 生成和验收发行版
 
 1. 在发布准备 PR 中选一个高于当前 Latest 的版本，同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/Cargo.lock` 和 `src-tauri/tauri.conf.json`。新增 `docs/releases/v0.1.2.md` 写发行说明，并更新 `web/index.html` 和 `web/src/locales/` 各文件里下载链接旁的版本号。在仓库根目录用 Rust 1.95 运行 `node scripts/check-release-version.mjs v0.1.2`，将示例标签替换成待发布版本。等 `Nolora CI` 通过后合并。
-2. 从 `main` 运行 GitHub Actions 中的 `Desktop release`。要先验收，勾选 `verify_only`，在 `verified-release-assets` 中查看完整产物；这次运行不会创建标签或 Release。正式发布时取消勾选再运行，或为 `main` 上的待发布提交推送 `vMAJOR.MINOR.PATCH` 标签。手动发布时，工作流会在需要时创建标签。
-3. 工作流会核对标签、重跑回归测试，收齐下表的产物并验证每个更新签名绑定到同一版本。然后生成 `latest.json` 和 `SHA256SUMS.txt`。发行页先显示 `docs/releases/` 里的发行说明，后面接下载说明。附件齐全后，GitHub Release 才公开并成为 Latest。相同或更低版本无法覆盖当前稳定版。 [发布工作流](../.github/workflows/release.yml)
+2. 在 `main` 上勾选 `verify_only` 运行 `Desktop release`。工作流会跑回归、构建下表的产物、验证更新签名，并生成 `latest.json` 和 `SHA256SUMS.txt`。审阅 `verified-release-assets` 后，从运行摘要记下产物 ID。产物保留 14 天。
+3. 发布时，在同一个提交上取消勾选 `verify_only`，将已审阅的产物 ID 填入 `verified_artifact_id`。工作流会在需要时创建标签。也可为该提交推送带附注的 `vMAJOR.MINOR.PATCH` 标签，附注写为 `verified-artifact: ID`。两种方式都会核实产物来源和校验和，再发布这套文件。附件齐全后，GitHub Release 才公开并成为 Latest，发行页显示 `docs/releases/` 的发行说明及下载说明。已有 Release 或不高于当前稳定版的版本会被拒绝。 [发布工作流](../.github/workflows/release.yml)
 4. 核对 GitHub 的发行说明和附件，并确认 Latest 的 `latest.json` 指向对应标签。将要校验的文件与 `SHA256SUMS.txt` 下载到同一目录，用 `shasum -a 256 -c --ignore-missing SHA256SUMS.txt` 核对。首次安装及跨版本升级都使用临时笔记库，检查打开、新建、编辑、保存和重启后读取。
 
 | 平台 | 下载安装 | 应用内更新 |

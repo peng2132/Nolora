@@ -9,20 +9,23 @@ const fold = (text: string) => text.normalize('NFC').toLowerCase();
 const fixed = /^(?:[a-z][a-z\d+.-]*:|\/\/|\/|#)/i;
 const decode = (part: string) => { try { return decodeURIComponent(part); } catch { return part; } };
 
-/** The library path a relative link in the note at `source` points to, or null for addresses and anchors. */
-export function linkedPath(source: string, written: string): string | null {
+function relativeLinkPath(source: string, written: string): string | null {
   const raw = written.replace(/^<|>$/g, '').split(/[#?]/)[0];
   if (!raw || fixed.test(written.replace(/^</, ''))) return null;
   const parts = folderName(source).split('/').filter(Boolean);
   for (const part of raw.split('/')) {
     if (part === '..') { if (!parts.pop()) return null; } else if (part && part !== '.') parts.push(decode(part));
   }
-  return parts.join('/').normalize('NFC');
+  return parts.join('/');
 }
 
+/** The library path a relative link in the note at `source` points to, or null for addresses and anchors. */
+export const linkedPath = (source: string, written: string) => relativeLinkPath(source, written)?.normalize('NFC') ?? null;
+
 interface Context {
-  /** Folded old path → new path, with and without `.md`. */
-  paths: Map<string, string>;
+  /** An exact unmoved/ambiguous path blocks case-insensitive fallback. */
+  paths: Map<string, string | null>;
+  foldedPaths: Map<string, string | null>;
   /** Folded old name → new wiki name, for notes whose name changed and was unique. */
   names: Map<string, string>;
 }
@@ -32,45 +35,58 @@ export function relinkContext(before: Note[], moves: Moves): Context {
   const count = (list: string[]) => list.reduce((map, name) => map.set(name, (map.get(name) ?? 0) + 1), new Map<string, number>());
   const oldNames = count(before.map(note => fold(noteName(note.path))));
   const newNames = count(before.map(note => fold(noteName(moves.get(note.path) ?? note.path))));
-  const paths = new Map<string, string>();
+  const paths = new Map<string, string | null>();
+  const foldedPaths = new Map<string, string | null>();
   const names = new Map<string, string>();
+  const catalog = new Set([...before.map(note => note.path), ...moves.keys()]);
+  const index = (map: Map<string, string | null>, from: string, to: string | null) =>
+    map.set(from, map.has(from) ? null : to);
+  for (const path of catalog) {
+    const target = moves.get(path) ?? null;
+    for (const [from, to] of [[path, target], [path.replace(/\.md$/i, ''), target?.replace(/\.md$/i, '') ?? null]] as const) {
+      index(paths, from, to);
+      index(foldedPaths, fold(from), to);
+    }
+  }
   for (const [from, to] of moves) {
-    paths.set(fold(from), to);
-    paths.set(fold(from.replace(/\.md$/i, '')), to.replace(/\.md$/i, ''));
     const oldName = fold(noteName(from)), newName = noteName(to);
     // `[[旧名]]` meant this note only while no other note had that name.
     if (oldName !== fold(newName) && oldNames.get(oldName) === 1) {
       names.set(oldName, newNames.get(fold(newName)) === 1 ? newName : to.replace(/\.md$/i, ''));
     }
   }
-  return { paths, names };
+  return { paths, foldedPaths, names };
 }
+
+const movedPath = (target: string, context: Context) => context.paths.has(target)
+  ? context.paths.get(target) : context.foldedPaths.get(fold(target));
 
 function relative(source: string, target: string) {
   const from = folderName(source).split('/').filter(Boolean), to = target.split('/');
   let shared = 0;
-  while (shared < from.length && shared < to.length - 1 && fold(from[shared]) === fold(to[shared])) shared++;
+  while (shared < from.length && shared < to.length - 1 && from[shared] === to[shared]) shared++;
   return [...Array<string>(from.length - shared).fill('..'), ...to.slice(shared)];
 }
 
 function rewritePath(source: string, written: string, context: Context) {
-  const target = linkedPath(source, written);
-  const moved = target && context.paths.get(fold(target));
+  const target = relativeLinkPath(source, written);
+  const moved = target && movedPath(target, context);
   if (!moved) return null;
   const wrapped = written.startsWith('<') && written.endsWith('>');
   const raw = wrapped ? written.slice(1, -1) : written;
   const cut = raw.search(/[#?]/);
   const tail = cut < 0 ? '' : raw.slice(cut);
   const encoded = /%[0-9a-f]{2}/i.test(raw);
-  const parts = relative(source, moved).map(part => !wrapped && (encoded || /[\s()<>%]/.test(part)) ? encodeURIComponent(part) : part);
+  const parts = relative(source, moved).map(part => /[#?%<>]/.test(part) || (!wrapped && (encoded || /[\s()]/.test(part)))
+    ? encodeURIComponent(part).replace(/[()]/g, char => char === '(' ? '%28' : '%29') : part);
   const next = parts.join('/') + tail;
   return wrapped ? '<' + next + '>' : next;
 }
 
 function rewriteWiki(written: string, context: Context) {
-  const name = written.trim();
-  if (name.includes('/')) return context.paths.get(fold(name.replace(/\.md$/i, ''))) ?? null;
-  return context.names.get(fold(name)) ?? null;
+  const name = written.trim().split('/').map(decode).join('/');
+  const changed = name.includes('/') ? movedPath(name.replace(/\.md$/i, ''), context) : context.names.get(fold(name));
+  return changed?.replace(/[#?%[\]|]/g, char => encodeURIComponent(char)) ?? null;
 }
 
 /** The edits that point the links in `text` (the note at `source`) at the moved notes' new places. */

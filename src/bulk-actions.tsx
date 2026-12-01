@@ -7,6 +7,8 @@ import type { Moves } from './relink-notes';
 import { fileName, folderName, type Note } from './types';
 import { Modal } from './ui';
 
+export type MoveBatch = { moves: Moves; warnings: string[] };
+
 /**
  * 移动到… / 移到废纸篓… / 收藏 for several notes at once. Each note goes through the same path as
  * when it is handled alone, one after another, and one toast sums up.
@@ -15,7 +17,7 @@ export function useBulkActions({ vaultName, folders, target, move, trash, favori
   vaultName: string; folders: string[];
   /** The current record of a note, or null when it is gone. */
   target: (path: string) => NoteTarget | null;
-  move: (target: NoteTarget, folder: string, moves: Moves) => Promise<boolean>;
+  move: (target: NoteTarget, folder: string, batch: MoveBatch) => Promise<boolean>;
   trash: (target: NoteTarget) => Promise<boolean>;
   favorite: (path: string) => Promise<boolean>;
   favorites: () => string[];
@@ -47,11 +49,11 @@ export function useBulkActions({ vaultName, folders, target, move, trash, favori
   async function moveAll(paths: string[], folder: string) {
     setMoving(null);
     const before = catalog();
-    const moves: Moves = new Map();
-    const { done, failed, skipped } = await each(paths, note => folderName(note.path) === folder ? Promise.resolve(null) : move(note, folder, moves));
+    const batch: MoveBatch = { moves: new Map(), warnings: [] };
+    const { done, failed, skipped } = await each(paths, note => folderName(note.path) === folder ? Promise.resolve(null) : move(note, folder, batch));
     notify([t('bulk.moved', { count: done, path: folder || vaultName }), failedText(failed),
-      skipped ? t('bulk.alreadyHere', { count: skipped }) : ''].filter(Boolean).join(' '));
-    if (moves.size) offerRelink(before, moves);
+      skipped ? t('bulk.alreadyHere', { count: skipped }) : '', ...new Set(batch.warnings)].filter(Boolean).join(' '));
+    if (batch.moves.size) offerRelink(before, batch.moves);
   }
 
   async function trashAll(paths: string[]) {

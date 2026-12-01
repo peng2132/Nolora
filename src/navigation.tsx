@@ -793,7 +793,11 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
     return () => observer.disconnect();
   }, [visible]);
   // Rows that left the list (moved, deleted) leave the selection too.
-  const present = useMemo(() => new Set(sorted.map(note => note.path)), [sorted]);
+  const present = useMemo(() => new Set(notes.map(note => note.path)), [notes]);
+  useEffect(() => {
+    setSelection(previous => previous.every(path => present.has(path)) ? previous : previous.filter(path => present.has(path)));
+    if (anchor.current && !present.has(anchor.current)) anchor.current = null;
+  }, [present]);
   const chosen = useMemo(() => selection.filter(path => present.has(path)), [selection, present]);
   const choice = useMemo(() => new Set(chosen), [chosen]);
   if (!visible) return null;

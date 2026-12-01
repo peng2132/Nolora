@@ -19,7 +19,8 @@ export function lineDiff(before: string, after: string): { lines: DiffLine[]; ap
   let approximate = false;
   if (x.length * y.length > budget) {
     approximate = true;
-    lines.push(...x.map(text => ({ kind: 'remove' as const, text })), ...y.map(text => ({ kind: 'add' as const, text })));
+    for (const text of x) lines.push({ kind: 'remove', text });
+    for (const text of y) lines.push({ kind: 'add', text });
   } else {
     // table[i][j]: the common length of x[i..] and y[j..], in one flat array.
     const width = y.length + 1;
@@ -37,7 +38,7 @@ export function lineDiff(before: string, after: string): { lines: DiffLine[]; ap
       else lines.push({ kind: 'remove', text: x[i++] });
     }
   }
-  lines.push(...a.slice(a.length - tail).map(text => ({ kind: 'same' as const, text })));
+  for (let i = a.length - tail; i < a.length; i++) lines.push({ kind: 'same', text: a[i] });
   return { lines, approximate };
 }
 

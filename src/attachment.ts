@@ -57,12 +57,10 @@ export function refreshAttachments(session: string, paths: string[]) {
     try { return names.has(basename(decodeURIComponent(path.replace(/%(?![\da-f]{2})/gi, '%25')))); }
     catch { return names.has(basename(path)); }
   };
-  // Named watcher events also cover atomic replacements preserving file size and timestamp.
-  if (names.size) {
-    for (const key of new Set([...urlCache.keys(), ...inflight.keys()])) {
-      const [id, , target] = key.split('\0');
-      if (id === session && changed(target)) drop(key);
-    }
+  // Invalidate even when a replacement preserved the size and timestamp.
+  for (const key of new Set([...urlCache.keys(), ...inflight.keys()])) {
+    const [id, , target] = key.split('\0');
+    if (id === session && changed(target)) drop(key);
   }
   for (const listener of listeners) listener(changed);
 }
