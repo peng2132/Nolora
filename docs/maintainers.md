@@ -4,7 +4,7 @@
 
 ## CI 与主分支
 
-[回归测试工作流](../.github/workflows/regression.yml) 在 PR 和 `main` 更新时运行，也能手动运行。Ubuntu 检查前端构建、单测和 Chromium 交互。macOS 和 Linux 跑 Rust 回归，macOS 还跑原生输入桥和图标测试。Windows 检查应用与测试代码能否编译。`Nolora CI` 汇总这些结果。
+[回归测试工作流](../.github/workflows/regression.yml) 在 PR 和 `main` 更新时运行，也能手动运行。Ubuntu 检查前端构建、单测和 Chromium 交互。macOS 和 Linux 跑完整的 Rust 测试，macOS 还跑原生输入桥和图标测试。Windows 运行新建和保存笔记、恢复草稿、处理外部修改以及保留旧编码原稿的 Rust 回归测试。`Nolora CI` 汇总这些结果。
 
 1. 回归工作流和它使用的测试文件进入 `main` 后，先验证一次 PR 的 `Nolora CI` 通过。
 2. 在 GitHub 的 `Settings → Rules → Rulesets` 导入 [主分支规则](../.github/rulesets/main.json)。确认目标是 `main`，必过检查来自 GitHub Actions，然后启用。规则要求通过 PR 合并、解决审阅讨论，禁止强推或删除 `main`。当前不设独立审批人数，`CODEOWNERS` 用于指派审阅。

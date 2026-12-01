@@ -502,7 +502,7 @@ impl Documents {
         );
         match verify(&parent, &draft.latest.path, &pending)? {
             Verification::Applied => {
-                files::sync_file(&files::open_file(&parent, target)?)?;
+                files::sync_saved_file(&parent, target)?;
                 files::sync_dir(&parent)?;
                 self.flushed.insert(pending.id);
                 let _ = self.history.record_save(&draft.latest.path, &encoded);
@@ -569,10 +569,7 @@ impl Documents {
     fn finalize(&mut self, parent: &Dir, draft: &mut Draft, pending: Pending) -> Result<()> {
         // A save that returned in this process already flushed the file and its directory.
         if !self.flushed.remove(&pending.id) {
-            files::sync_file(&files::open_file(
-                parent,
-                files::basename(&draft.latest.path),
-            )?)?;
+            files::sync_saved_file(parent, files::basename(&draft.latest.path))?;
             files::sync_dir(parent)?;
         }
         draft.latest.base_revision = Some(pending.after.clone());

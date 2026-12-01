@@ -13,4 +13,4 @@ For a local diff or PR, read the [root rules](AGENTS.md), then follow its links 
 
 Order findings by impact. Give the file and line, the conditions that trigger each issue, and its user-visible effect. Include reproduction or test evidence when available.
 
-Record existing CI failures with the verification results and group failures with the same cause. Distinguish checks that ran from checks still needed. The Windows Rust CI step checks compilation. Browser tests use a stand-in for IPC. See the [test guide](tests/README.en.md) for native test coverage. If there are no concrete findings, state the review scope and any behavior still to verify.
+Record existing CI failures with the verification results and group failures with the same cause. Distinguish checks that ran from checks still needed. Windows CI runs the Rust save and recovery regressions. Browser tests use a stand-in for IPC. See the [test guide](tests/README.en.md) for native test coverage. If there are no concrete findings, state the review scope and any behavior still to verify.

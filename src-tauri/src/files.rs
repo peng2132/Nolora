@@ -145,9 +145,14 @@ pub fn normal_metadata(dir: &Dir, name: &str) -> io::Result<Metadata> {
 }
 
 pub fn open_file(dir: &Dir, name: &str) -> io::Result<File> {
-    normal_metadata(dir, name)?;
     let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
+    options.read(true);
+    open_regular_file(dir, name, options)
+}
+
+fn open_regular_file(dir: &Dir, name: &str, mut options: OpenOptions) -> io::Result<File> {
+    normal_metadata(dir, name)?;
+    options.follow(FollowSymlinks::No);
     #[cfg(unix)]
     {
         use cap_std::fs::OpenOptionsExt;
@@ -212,6 +217,15 @@ pub fn sync_file(file: &File) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+pub fn sync_saved_file(dir: &Dir, name: &str) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    // On Windows, FlushFileBuffers requires a handle opened with GENERIC_WRITE.
+    #[cfg(windows)]
+    options.write(true);
+    sync_file(&open_regular_file(dir, name, options)?)
 }
 
 /// Hands what a file owns besides its bytes to the file about to replace it: extended
