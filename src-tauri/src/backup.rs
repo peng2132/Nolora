@@ -1524,6 +1524,8 @@ mod persistence_invariants {
         let zip = run.path().join("snapshot.zip");
         assert!(vault.backup_can_share_reads(&zip));
         assert!(!vault.backup_can_share_reads(&vault.root_path.join("snapshot.md")));
+        let preferences = run.path().join("data/libraries").join(vault.id.to_string()).join("preferences.json");
+        assert!(!vault.backup_can_share_reads(&preferences));
         let navigation = vault.preferences.lock().unwrap().clone();
         let guard = vault.documents.read().unwrap();
         assert!(vault.documents.try_write().is_err());

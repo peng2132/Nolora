@@ -428,12 +428,13 @@ impl Vault {
 
     pub(crate) fn backup_can_share_reads(&self, dest: &Path) -> bool {
         let Ok(root) = fs::canonicalize(&self.root_path) else { return false };
-        let Some(parent) = dest.parent().and_then(|dir| fs::canonicalize(dir).ok()) else { return false };
-        if parent.starts_with(&root) { return false; }
+        let Some(destination_dir) = dest.parent().and_then(|dir| fs::canonicalize(dir).ok()) else { return false };
+        if destination_dir.starts_with(&root) { return false; }
         let mut path = self.metadata.as_path();
         loop {
             match fs::canonicalize(path) {
-                Ok(parent) => return !parent.starts_with(&root) && !root.starts_with(&parent),
+                Ok(parent) => return !parent.starts_with(&root) && !root.starts_with(&parent)
+                    && !destination_dir.starts_with(parent),
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                     let Some(parent) = path.parent() else { return false };
                     path = parent;

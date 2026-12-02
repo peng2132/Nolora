@@ -174,16 +174,23 @@ test('Windows keeps long library names clear of the actions and distinguishes th
     await page.getByRole('menu').waitFor();
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: '全部笔记', exact: true }).click();
+    const frames = [];
     for (const colorScheme of ['light', 'dark']) {
       await page.emulateMedia({ colorScheme });
       await page.locator('html[data-theme="' + colorScheme + '"]').waitFor();
-      const surface = selector => page.locator(selector).evaluate(el => getComputedStyle(el).backgroundColor);
-      assert.equal(await surface('.sidebar'), await surface('.workspace-toolbar'));
-      assert.notEqual(await surface('.sidebar-scroll'), await surface('.note-rows'));
-      assert.notEqual(await surface('.note-rows'), await surface('.cm-editor'));
+      const [sidebar, toolbar, navigation, notes, editor] = await page.evaluate(async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return ['.sidebar', '.workspace-toolbar', '.sidebar-scroll', '.note-rows', '.cm-editor']
+          .map(selector => getComputedStyle(document.querySelector(selector)).backgroundColor);
+      });
+      assert.equal(sidebar, toolbar);
+      assert.notEqual(navigation, notes);
+      assert.notEqual(notes, editor);
+      frames.push(sidebar);
       assert.equal(await page.locator('.cm-scroller').evaluate(el => getComputedStyle(el).fontSize), '19px');
       assert.match(await library.evaluate(el => getComputedStyle(el).fontFamily), /Segoe UI Variable/);
     }
+    assert.notEqual(frames[0], frames[1]);
     await page.emulateMedia({ forcedColors: 'active' });
     const selected = page.locator('.note-rows .note-row.active');
     assert.equal(await selected.evaluate(el => getComputedStyle(el).outlineStyle), 'solid');
