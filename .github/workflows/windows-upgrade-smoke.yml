@@ -75,8 +75,8 @@ jobs:
             $install = Start-Process $package.FullName -ArgumentList '/S' -Wait -PassThru
             $shell = New-Object -ComObject WScript.Shell
             $programs = [Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('CommonPrograms')
-            $link = Get-ChildItem -Path $programs -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue |
-              Where-Object { (Split-Path -Leaf ($shell.CreateShortcut($_.FullName).TargetPath)) -ieq 'Nolora.exe' } |
+            $link = Get-ChildItem -Path $programs -Filter 'Nolora*.lnk' -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { [IO.Path]::GetFileName($shell.CreateShortcut($_.FullName).TargetPath) -ieq 'Nolora.exe' } |
               Select-Object -First 1
             if (!$link) { throw 'Default installation did not create a Start shortcut for Nolora.exe.' }
             $app = $shell.CreateShortcut($link.FullName).TargetPath
