@@ -24,15 +24,3 @@ jobs:
       - run: node scripts/published-site-downloads.mjs
         env:
           INSTALLER_SHA256: ${{ inputs.sha256 }}
-      - name: Compare installed shell icons at Windows small and large system sizes
-        shell: pwsh
-        run: |
-          $package = Join-Path $env:RUNNER_TEMP 'Nolora_0.1.6_x64-setup.exe'
-          $folder = Join-Path $env:RUNNER_TEMP 'IconCheck'
-          $install = Start-Process $package -ArgumentList '/S', "/D=$folder" -Wait -PassThru
-          if ($install.ExitCode -notin @(0,3010)) { throw 'Install failed.' }
-          ./scripts/windows-shell-icons.ps1 -App (Join-Path $folder 'Nolora.exe') -OutputFile "$env:RUNNER_TEMP/shell-icons.png"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: installed-shell-icons
-          path: ${{ runner.temp }}/shell-icons.png

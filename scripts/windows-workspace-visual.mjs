@@ -57,6 +57,8 @@ try {
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
   await capture('tabs-dark');
   await promisify(execFile)('pwsh.exe',['-NoProfile','-File','scripts/capture-taskbar.ps1','-OutputFile',join(output,'taskbar.png')]);
+  const icons = await promisify(execFile)('pwsh.exe',['-NoProfile','-File','scripts/windows-shell-icons.ps1','-App',VISUAL_APP,'-OutputFile',join(output,'shell-icons.png')],{timeout:30000});
+  console.log('Compared installed icons with the Windows shell.', icons.stdout.trim());
 } finally {
   await browser?.close().catch(()=>{});
   proc.kill();
