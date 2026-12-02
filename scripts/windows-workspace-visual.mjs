@@ -31,7 +31,13 @@ try {
     if (!browser) await delay(400);
   }
   assert.ok(browser);
-  const page=browser.contexts().flatMap(context=>context.pages()).find(p=>/tauri\.localhost/.test(p.url()));
+  let page;
+  const attached=Date.now()+30000;
+  while (!page && Date.now()<attached) {
+    page=browser.contexts().flatMap(context=>context.pages()).find(p=>/tauri\.localhost/.test(p.url()));
+    if (!page) await delay(250);
+  }
+  assert.ok(page,'The app target must attach to the Edge automation session.');
   page.setDefaultTimeout(15000);
   await page.locator('.cm-content').waitFor();
   await page.waitForFunction(()=>document.documentElement.lang==='zh-CN');
