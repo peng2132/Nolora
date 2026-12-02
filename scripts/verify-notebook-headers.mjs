@@ -67,7 +67,11 @@ try {
   for (const colorScheme of ['light','dark']) {
     await page.emulateMedia({colorScheme});
     await page.locator('html.windows-native-root[data-theme="' + colorScheme + '"]').waitFor();
-    await page.evaluate(() => document.fonts.ready);
+    await page.evaluate(async () => {
+      await document.fonts.ready;
+      await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+      await Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {})));
+    });
     await page.screenshot({path:join(output, colorScheme + '-workspace.png')});
   }
   const create = page.locator('.list-header').getByRole('button', { name:'新建笔记', exact:true });
@@ -91,6 +95,16 @@ try {
     if (!saved) await delay(250);
   }
   assert.ok(saved,'Typing and saving must reach a real Markdown file.');
+  const savedTitle = await page.locator('.note-rows .note-row.active').getAttribute('title');
+  await page.locator('.note-rows .note-row').filter({hasText:'书目摘录'}).click();
+  await page.waitForFunction(() => document.querySelector('.cm-content')?.cmTile.root.view.state.doc.toString().includes('一些摘录'));
+  await page.locator('.note-rows .note-row').filter({hasText:'未命名'}).click();
+  await page.waitForFunction(() => document.querySelector('.cm-content')?.cmTile.root.view.state.doc.toString().includes('合成笔记保存验证'));
+  assert.equal(await page.locator('.note-rows .note-row.active').getAttribute('title'), savedTitle);
+  await page.emulateMedia({forcedColors:'active'});
+  const active = page.locator('.note-rows .note-row.active');
+  assert.equal(await active.evaluate(el => getComputedStyle(el).outlineStyle),'solid');
+  await page.screenshot({path:join(output,'high-contrast.png'),animations:'disabled'});
   assert.deepEqual(errors,[]);
   console.log('Verified library and list menus, sorting, closing and reopening the list, both color schemes, and a newly saved Markdown file.');
 } catch (error) {
