@@ -6,6 +6,11 @@ on:
         description: Verified release run containing the signed Apple Silicon DMG
         required: true
         type: string
+      version:
+        description: Expected installer version
+        required: true
+        type: string
+        default: '0.1.7'
 permissions:
   actions: read
   contents: read
@@ -13,6 +18,8 @@ jobs:
   open:
     runs-on: macos-15
     timeout-minutes: 7
+    env:
+      EXPECTED_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -32,7 +39,7 @@ jobs:
           ditto "$RUNNER_TEMP/mounted-app/Nolora.app" "$RUNNER_TEMP/launch-check/Nolora.app"
           hdiutil detach "$RUNNER_TEMP/mounted-app"
           app="$RUNNER_TEMP/launch-check/Nolora.app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = '0.1.7'
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = "$EXPECTED_VERSION"
           codesign --verify --deep --strict "$app"
           xcrun stapler validate "$app"
           library="$RUNNER_TEMP/mac-notebook"
