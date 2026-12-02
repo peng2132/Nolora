@@ -54,6 +54,9 @@ jobs:
           $app = Join-Path $folder Nolora.exe
           if ($install.ExitCode -notin @(0,3010) -or (Get-Item $app).VersionInfo.ProductVersion -ne $env:TEST_VERSION) { throw 'Incorrect installed version.' }
           "VISUAL_APP=$app" >> $env:GITHUB_ENV
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $policy -Force | Out-Null
+          New-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -Value '--remote-debugging-port=39148' -PropertyType String -Force | Out-Null
       - run: node scripts/windows-workspace-visual.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: '!cancelled()'
@@ -61,3 +64,9 @@ jobs:
           name: native-windows-11-zh-${{ inputs.version }}
           path: ${{ runner.temp }}/native-view/*.png
           if-no-files-found: warn
+      - name: Clear Nolora WebView2 settings on the disposable runner
+        if: always()
+        shell: pwsh
+        run: |
+          $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          if (Test-Path $policy) { Remove-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -ErrorAction SilentlyContinue }

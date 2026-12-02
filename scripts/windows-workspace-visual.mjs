@@ -22,12 +22,16 @@ await Promise.all([
 const proc=spawn(VISUAL_APP,[],{stdio:'ignore',env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=39148'}});
 let browser;
 try {
-  const url='http://127.0.0.1:39148', deadline=Date.now()+50000;
+  const url='http://127.0.0.1:39148', deadline=Date.now()+90000;
   while(Date.now()<deadline && !browser) {
-    try { browser=await chromium.connectOverCDP(url,{timeout:1500}); } catch { await delay(400); }
+    try {
+      const targets=await (await fetch(url+'/json/list',{signal:AbortSignal.timeout(1500)})).json();
+      if (targets.some(t=>t.type==='page' && /tauri\.localhost/.test(t.url))) browser=await chromium.connectOverCDP(url,{timeout:10000});
+    } catch {}
+    if (!browser) await delay(400);
   }
   assert.ok(browser);
-  const page=browser.contexts()[0].pages()[0];
+  const page=browser.contexts().flatMap(context=>context.pages()).find(p=>/tauri\.localhost/.test(p.url()));
   page.setDefaultTimeout(15000);
   await page.locator('.cm-content').waitFor();
   await page.waitForFunction(()=>document.documentElement.lang==='zh-CN');
