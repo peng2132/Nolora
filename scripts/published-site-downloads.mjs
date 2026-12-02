@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
+import { copyFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { chromium } from 'playwright';
 
 assert.equal(process.platform, 'win32');
@@ -26,6 +28,7 @@ try {
     for await (const chunk of createReadStream(await download.path())) digest.update(chunk);
     assert.equal(digest.digest('hex'), sha256);
     assert.equal(page.url(), site);
+    await copyFile(await download.path(), join(process.env.RUNNER_TEMP, name));
     console.log((await link.innerText()).trim(), 'downloaded', name, sha256);
   }
   await context.close();
