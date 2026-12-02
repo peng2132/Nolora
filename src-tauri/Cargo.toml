@@ -23,7 +23,7 @@ grep-regex = "0.1"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 keyring = { version = "3", features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 libc = "0.2"
-notify = "8"
+notify = "9"
 oxideav-avif = "0.0.18"
 percent-encoding = "2"
 pulldown-cmark = "0.13"
