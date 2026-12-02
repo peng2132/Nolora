@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { join, win32 } from 'node:path';
@@ -39,6 +39,10 @@ try {
   page.setDefaultTimeout(15000);
   await page.locator('.cm-content').waitFor();
   await page.waitForFunction(()=>document.documentElement.lang==='zh-CN');
+  if (process.env.TEST_VERSION) {
+    const info = await page.evaluate(() => window.__TAURI_INTERNALS__.invoke('update_info'));
+    assert.equal(info.version, process.env.TEST_VERSION);
+  }
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   const showSidebar = async () => {
@@ -73,6 +77,10 @@ try {
       await Promise.all(document.getAnimations().filter(a => a instanceof CSSTransition).map(a => a.finished.catch(() => {})));
     });
     await page.screenshot({path:join(output, colorScheme + '-workspace.png')});
+  }
+  if (process.env.CAPTURE_SHELL_ICONS === '1') {
+    execFileSync('pwsh.exe', ['-NoProfile', '-File', 'scripts/capture-taskbar.ps1', '-OutputFile', join(output,'taskbar.png')], { timeout: 30000 });
+    execFileSync('pwsh.exe', ['-NoProfile', '-File', 'scripts/windows-shell-icons.ps1', '-App', VISUAL_APP, '-OutputFile', join(output,'shell-icons.png')], { timeout: 30000 });
   }
   const create = page.locator('.list-header').getByRole('button', { name:'新建笔记', exact:true });
   await create.click();

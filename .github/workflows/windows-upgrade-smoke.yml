@@ -7,18 +7,23 @@ on:
         description: Only run the Windows desktop check
         type: boolean
         default: false
+      linux_update:
+        description: Exercise only the published Linux in-app upgrade from 0.1.7
+        type: boolean
+        default: false
       release_run:
         description: Run containing a signed Windows package (empty for public baseline)
         type: string
       version:
         description: Version to inspect
         type: choice
-        options: ['0.1.5', '0.1.6', '0.1.7']
+        options: ['0.1.5', '0.1.6', '0.1.7', '0.1.8']
 permissions:
   actions: read
   contents: read
 jobs:
   capture:
+    if: ${{ !inputs.linux_update }}
     runs-on: windows-11-arm
     timeout-minutes: 12
     env:
@@ -62,6 +67,12 @@ jobs:
           New-Item $policy -Force | Out-Null
           New-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -Value '--remote-debugging-port=39148' -PropertyType String -Force | Out-Null
       - run: node scripts/windows-workspace-visual.mjs
+        if: inputs.version != '0.1.8'
+      - name: Exercise the notebook headers and compare installed shell icons
+        if: inputs.version == '0.1.8'
+        env:
+          CAPTURE_SHELL_ICONS: '1'
+        run: node scripts/verify-notebook-headers.mjs
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: '!cancelled()'
         with:
@@ -75,7 +86,7 @@ jobs:
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           if (Test-Path $policy) { Remove-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -ErrorAction SilentlyContinue }
   launcher:
-    if: inputs.release_run != '' && !inputs.icons_only
+    if: inputs.release_run != '' && !inputs.icons_only && !inputs.linux_update
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -125,7 +136,7 @@ jobs:
           name: linux-launcher
           path: ${{ runner.temp }}/launcher/out/linux-launcher.png
   appimage:
-    if: inputs.release_run != '' && !inputs.icons_only
+    if: inputs.release_run != '' && !inputs.icons_only && !inputs.linux_update
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
@@ -147,3 +158,24 @@ jobs:
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 update -qq
           sudo apt-get -o Acquire::Retries=1 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20 install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 webkit2gtk-driver xvfb
       - run: xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash scripts/linux-save-smoke.sh
+  linux_update:
+    if: inputs.linux_update
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        installer: [deb, AppImage]
+    env:
+      TEST_INSTALLER: ${{ matrix.installer }}
+      TEST_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install the desktop testing environment
+        run: |
+          sudo apt-get -o Acquire::Retries=2 update -qq
+          sudo apt-get -o Acquire::Retries=2 install -y libwebkit2gtk-4.1-0 libayatana-appindicator3-1 libxdo3 webkit2gtk-driver xvfb
+      - name: Install the prior release and apply the update through the app
+        run: xvfb-run -a -s '-screen 0 1440x900x24' dbus-run-session -- bash scripts/linux-public-update.sh
