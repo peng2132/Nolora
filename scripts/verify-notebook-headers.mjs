@@ -73,8 +73,15 @@ try {
   const create = page.locator('.list-header').getByRole('button', { name:'新建笔记', exact:true });
   await create.click();
   const editor = page.locator('.cm-content');
-  await editor.waitFor(); await editor.click();
+  await page.locator('.note-rows .note-row.active[title="未命名.md"]').waitFor();
+  await page.waitForFunction(() => {
+    const editable = document.querySelector('.cm-content[contenteditable=true]');
+    return editable && !editable.cmTile.root.view.state.doc.toString().includes('雨声渐停');
+  });
+  await editor.focus();
+  await page.keyboard.press('Control+End');
   await page.keyboard.insertText('合成笔记保存验证');
+  await page.waitForFunction(() => document.querySelector('.cm-content').cmTile.root.view.state.doc.toString().includes('合成笔记保存验证'));
   await page.keyboard.press('Control+s');
   let saved;
   for (let attempt=0;attempt<40 && !saved;attempt++) {
