@@ -2,6 +2,11 @@ name: Published website downloads on Windows
 on:
   workflow_dispatch:
     inputs:
+      inspect_install:
+        description: Observe the installer launched from the browser download
+        required: false
+        type: boolean
+        default: false
       sha256:
         description: SHA-256 of the reviewed Windows installer
         required: true
@@ -24,3 +29,8 @@ jobs:
       - run: node scripts/published-site-downloads.mjs
         env:
           INSTALLER_SHA256: ${{ inputs.sha256 }}
+          RETAIN_DOWNLOAD: ${{ inputs.inspect_install }}
+      - if: inputs.inspect_install
+        name: Observe the shell opening the downloaded installer
+        shell: pwsh
+        run: ./scripts/observe-downloaded-setup.ps1
