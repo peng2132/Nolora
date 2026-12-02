@@ -1,0 +1,58 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { randomUUID } from 'node:crypto';
+import { mkdir, realpath, writeFile } from 'node:fs/promises';
+import { join, win32 } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+const { APPDATA, RUNNER_TEMP, VISUAL_APP, TEST_VERSION }=process.env;
+assert.ok(process.env.GITHUB_ACTIONS==='true' && process.platform==='win32' && VISUAL_APP && APPDATA && RUNNER_TEMP);
+const appData=join(APPDATA,'app.nolora.desktop'), id=randomUUID(), data=join(appData,'libraries',id);
+const folder=join(RUNNER_TEMP,'读书手记'), output=join(RUNNER_TEMP,'native-view');
+await Promise.all([mkdir(join(folder,'读书笔记'),{recursive:true}), mkdir(data,{recursive:true}), mkdir(output,{recursive:true})]);
+const path=await realpath(folder), first='读书笔记/雨天读书.md', second='读书笔记/书目摘录.md';
+await Promise.all([
+  writeFile(join(folder,first),'# 雨天读书\n\n雨声渐停，窗边的书翻到了新的一页。\n\n## 这一周的阅读\n\n- 上午整理了散文摘录\n- 下午补写两条读书札记\n'),
+  writeFile(join(folder,second),'# 书目摘录\n\n一些摘录。\n'),
+  writeFile(join(appData,'language.json'),JSON.stringify('zh-CN')),
+  writeFile(join(appData,'libraries.json'),JSON.stringify({active:id,locations:[{id,identity:win32.toNamespacedPath(path).toLowerCase(),path}]})),
+  writeFile(join(data,'preferences.json'),JSON.stringify({recent:[first],favorites:[],lastPath:first,draftId:null})),
+]);
+const proc=spawn(VISUAL_APP,[],{stdio:'ignore',env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=39148'}});
+let browser;
+try {
+  const url='http://127.0.0.1:39148', deadline=Date.now()+50000;
+  while(Date.now()<deadline && !browser) {
+    try { browser=await chromium.connectOverCDP(url,{timeout:1500}); } catch { await delay(400); }
+  }
+  assert.ok(browser);
+  const page=browser.contexts()[0].pages()[0];
+  page.setDefaultTimeout(15000);
+  await page.locator('.cm-content').waitFor();
+  await page.waitForFunction(()=>document.documentElement.lang==='zh-CN');
+  assert.equal((await page.evaluate(()=>window.__TAURI_INTERNALS__.invoke('update_info'))).version,TEST_VERSION);
+  console.log('Windows client size and scale',await page.evaluate(()=>[innerWidth,innerHeight,devicePixelRatio]));
+  async function capture(name) {
+    await page.mouse.move(0,0);
+    await page.evaluate(async()=>{await document.fonts.ready;await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));});
+    await promisify(execFile)('pwsh.exe',['-NoProfile','-File','scripts/capture-window.ps1','-OutputFile',join(output,name+'.png')]);
+  }
+  await page.emulateMedia({colorScheme:'light'});
+  await capture('editor');
+  await page.keyboard.press('Control+w');
+  await page.locator('.empty-document-actions').waitFor();
+  await capture('empty');
+  await page.evaluate(({id,first,second})=>localStorage.setItem('nolora.tabs.'+id,JSON.stringify([{path:first},{path:second}])),{id,first,second});
+  await page.reload();
+  await page.getByRole('tablist').waitFor();
+  await page.getByRole('tablist').getByTitle(first,{exact:true}).click();
+  await page.locator('.cm-content').waitFor();
+  await capture('tabs-light');
+  await page.emulateMedia({colorScheme:'dark'});
+  await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
+  await capture('tabs-dark');
+} finally {
+  await browser?.close().catch(()=>{});
+  proc.kill();
+}
