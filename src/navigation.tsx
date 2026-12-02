@@ -1,8 +1,8 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { ArrowDownAZ, ArrowDownWideNarrow, ChevronDown, ChevronRight } from 'lucide-react';
+import { ArrowDownAZ, ArrowDownWideNarrow, BookMarked, ChevronDown, ChevronRight, PanelLeftClose, Plus } from 'lucide-react';
 import { shapeOf, useSortedNotes } from './catalog';
-import { mac, modifier } from './desktop';
+import { mac, modifier, windowsNative } from './desktop';
 import { exampleSession } from './examples';
 import { formatDate, formatNumber, t } from './i18n';
 import { useLocale } from './i18n/use-locale';
@@ -13,7 +13,8 @@ import {
 } from './icons';
 import { draggedNote, NoteActions, noteDropTarget, startNoteDrag, useBusy, useSpringOpen, type NoteActionOptions } from './note-actions';
 import { isStrings, useStored } from './persisted';
-import { ContextMenu, ContextMenuContent, IconButton, Menu, MenuContent, MenuItem, Modal, openContextFromKeyboard } from './ui';
+import { ContextMenu, ContextMenuContent, IconButton, Menu, MenuContent, MenuItem, openContextFromKeyboard } from './ui';
+import { FolderPicker } from './folder-picker';
 import { fileName, folderName, joinPath, noteName, type Note, type Scope, type Vault } from './types';
 
 const mainScopes = [
@@ -577,6 +578,20 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
     onRevealVault,
   };
   const dragTarget = folderDrag?.target;
+  const librarySwitcher = <Menu.Root open={libraryMenu} onOpenChange={setLibraryMenu}>
+    <Menu.Trigger asChild><button type="button" className="workspace-trigger" aria-label={vaultName} data-folder-root
+      data-folder-receiving={dragTarget?.path === '' || undefined}
+      onKeyDown={openContextFromKeyboard} onContextMenu={event => {
+        event.preventDefault();
+        setLibraryMenu(true);
+      }} {...dropProps('')}>
+      {windowsNative && <BookMarked className="library-mark" aria-hidden="true" />}
+      <span className="library-name">{vaultName}</span><ChevronDown />
+    </button></Menu.Trigger>
+    <MenuContent align="start" side={windowsNative ? 'bottom' : 'top'}>
+      <LibraryActions options={actions} onOpenVault={onOpenVault} onRevealVault={onRevealVault} onDrafts={onDrafts} onExample={onExample} />
+    </MenuContent>
+  </Menu.Root>;
 
   return <>
     {navigationVisible && <aside id="library-navigation" className={'sidebar' + (open ? ' sidebar-open' : '')}
@@ -585,6 +600,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       inert={open && drawerState === 'closed'}
       aria-label={t('nav.libraryNavigation')}>
       <header className="sidebar-top" data-tauri-drag-region="deep" onContextMenu={event => event.preventDefault()}>
+        {windowsNative && librarySwitcher}
         <div className="sidebar-top-actions">
           <Menu.Root>
             <Menu.Trigger asChild>
@@ -627,6 +643,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
               </button>
             </nav>
             <div className="sidebar-divider" role="separator" />
+            {windowsNative && vault && <div className="sidebar-section-label">{t('nav.files')}</div>}
             <div className="folder-tree">{rows('')}
               {noteRows(rootNotes)}
               {rootNotes.length > 80 && <button type="button" className="text-button tree-more"
@@ -648,21 +665,9 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       }}>
         {isExample && <button className="open-vault" type="button" onClick={onOpenVault}><FolderOpenIcon size={16} />{t('library.openFolder')}</button>}
         <div className="sidebar-footer-row">
-          <Menu.Root open={libraryMenu} onOpenChange={setLibraryMenu}>
-            <Menu.Trigger asChild><button type="button" className="workspace-trigger" aria-label={vaultName} data-folder-root
-              data-folder-receiving={dragTarget?.path === '' || undefined}
-              onKeyDown={openContextFromKeyboard} onContextMenu={event => {
-                event.preventDefault();
-                setLibraryMenu(true);
-              }} {...dropProps('')}>
-              <span>{vaultName}</span><ChevronDown />
-            </button></Menu.Trigger>
-            <MenuContent align="start" side="top">
-              <LibraryActions options={actions} onOpenVault={onOpenVault} onRevealVault={onRevealVault} onDrafts={onDrafts} onExample={onExample} />
-            </MenuContent>
-          </Menu.Root>
+          {!windowsNative && librarySwitcher}
           <IconButton className="sidebar-settings" label={t('settings.title')} shortcut={modifier + ' ,'}
-            onClick={onSettings}><SettingsIcon /></IconButton>
+            onClick={onSettings}><SettingsIcon />{windowsNative && <span>{t('settings.title')}</span>}</IconButton>
         </div>
       </div>
     </aside>}
@@ -675,24 +680,13 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
           : t('folder.dropRoot')
         : t('folder.dropUnavailable')}</small></div>
     </div>, document.body)}
-    {moveFolderFrom !== null && <Modal open onOpenChange={value => { if (!value) setMoveFolderFrom(null); }}
-      title={t('note.moveTo')} description={moveFolderFrom}>
-      <div className="dialog-list folder-choices">
-        {['', ...[...folders].sort(compareTitles)].map(path => {
-          const here = path === folderName(moveFolderFrom);
-          if (path === moveFolderFrom || path.startsWith(moveFolderFrom + '/')) return null;
-          return <button type="button" key={path || '/'} disabled={here || !validFolderParent(moveFolderFrom, path)}
-            title={path || vaultName} aria-label={path || undefined} aria-current={here ? 'true' : undefined}
-            style={{ paddingInlineStart: 10 + (path ? path.split('/').length : 0) * 14 }}
-            onClick={() => {
-              setMoveFolderFrom(null);
-              placeFolder(moveFolderFrom, { path, position: 'inside' });
-            }}>
-            <FolderIcon size={17} />{path ? fileName(path) : vaultName}{here && <small>{t('app.currentLocation')}</small>}
-          </button>;
-        })}
-      </div>
-    </Modal>}
+    {moveFolderFrom !== null && <FolderPicker title={t('note.moveTo')} description={moveFolderFrom} root={vaultName}
+      folders={folders.filter(path => path !== moveFolderFrom && !path.startsWith(moveFolderFrom + '/'))}
+      current={folderName(moveFolderFrom)} unavailable={path => !validFolderParent(moveFolderFrom, path)}
+      onClose={() => setMoveFolderFrom(null)} onPick={path => {
+        setMoveFolderFrom(null);
+        placeFolder(moveFolderFrom, { path, position: 'inside' });
+      }} />}
   </>;
 });
 
@@ -872,22 +866,33 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
       </div>
       <div className="list-actions">
         <Menu.Root>
-          <Menu.Trigger asChild><IconButton label={t('nav.sort')}><ArrowDownWideNarrow size={17} /></IconButton></Menu.Trigger>
+          <Menu.Trigger asChild><IconButton label={t(windowsNative ? 'nav.listOptions' : 'nav.sort')}>
+            {windowsNative ? <MoreIcon /> : <ArrowDownWideNarrow size={17} />}
+          </IconButton></Menu.Trigger>
           <MenuContent>
+            {windowsNative && <Menu.Label className="menu-label">{t('nav.sort')}</Menu.Label>}
             <MenuItem icon={<RecentNotesIcon size={16} />} selected={sort === 'date'} onSelect={() => setSort('date')}>{t('nav.sortModified')}</MenuItem>
             <MenuItem icon={<ArrowDownAZ size={16} />} selected={sort === 'name'} onSelect={() => setSort('name')}>{t('nav.sortTitle')}</MenuItem>
+            {windowsNative && onClose && <>
+              <Menu.Separator className="menu-separator" />
+              <MenuItem icon={<PanelLeftClose />} onSelect={onClose}>{t('nav.closeList')}</MenuItem>
+            </>}
           </MenuContent>
         </Menu.Root>
-        <IconButton label={t('note.new')} shortcut={modifier + ' N'} className="new-note" onClick={onNew}><NewNoteIcon /></IconButton>
-        {templates.length > 0 && <Menu.Root>
-          <Menu.Trigger asChild><IconButton label={t('note.fromTemplateAction')} className="new-note-more"><ChevronDown size={14} /></IconButton></Menu.Trigger>
-          <MenuContent>
-            <div className="menu-label">{t('note.fromTemplate')}</div>
-            {templates.map(template => <MenuItem key={template.path} icon={<NewNoteIcon size={16} />}
-              onSelect={() => onTemplate(template.path)}>{noteName(template.path)}</MenuItem>)}
-          </MenuContent>
-        </Menu.Root>}
-        {onClose && <IconButton label={t('nav.closeList')} onClick={onClose}><CloseIcon size={15} /></IconButton>}
+        <div className="list-create">
+          <IconButton label={t('note.new')} shortcut={modifier + ' N'} className="new-note" onClick={onNew}>
+            {windowsNative ? <><Plus /><span>{t('note.newShort')}</span></> : <NewNoteIcon />}
+          </IconButton>
+          {templates.length > 0 && <Menu.Root>
+            <Menu.Trigger asChild><IconButton label={t('note.fromTemplateAction')} className="new-note-more"><ChevronDown size={14} /></IconButton></Menu.Trigger>
+            <MenuContent>
+              <div className="menu-label">{t('note.fromTemplate')}</div>
+              {templates.map(template => <MenuItem key={template.path} icon={<NewNoteIcon size={16} />}
+                onSelect={() => onTemplate(template.path)}>{noteName(template.path)}</MenuItem>)}
+            </MenuContent>
+          </Menu.Root>}
+        </div>
+        {!windowsNative && onClose && <IconButton label={t('nav.closeList')} onClick={onClose}><CloseIcon size={15} /></IconButton>}
       </div>
     </header>
     {chosen.length > 0 && <div className="selection-bar" role="toolbar" aria-label={t('nav.actionsForSelectedNotes')}>

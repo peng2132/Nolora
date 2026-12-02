@@ -27,6 +27,7 @@ export function backupConfig(vaultId: string): BackupConfig {
   if (!config) {
     try { config = { ...defaultBackup, ...JSON.parse(localStorage.getItem(keyOf(vaultId)) ?? '{}') as Partial<BackupConfig> }; }
     catch { config = defaultBackup; }
+    if (!config.dir && config.enabled) config = { ...config, enabled: false };
     cache.set(vaultId, config);
   }
   return config;

@@ -1,6 +1,6 @@
 import { t } from './i18n';
 import { useLocale } from './i18n/use-locale';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { isolateHistory } from '@codemirror/commands';
 import { StateField, type EditorState, type Extension } from '@codemirror/state';
 import { Decoration, EditorView, WidgetType, type DecorationSet } from '@codemirror/view';
@@ -113,6 +113,9 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
   const [draft, setDraft] = useState('');
   const [chosen, setChosen] = useState(0);
   const input = useRef<HTMLInputElement>(null);
+  const group = useRef<HTMLDivElement>(null);
+  const listId = useId();
+  const [focusedTag, setFocusedTag] = useState('');
 
   useEffect(() => {
     const editor = view();
@@ -144,6 +147,34 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
     return score < 0 || shown.includes(tag) ? [] : [{ tag, count, score }];
   }).sort((a, b) => a.score - b.score || b.count - a.count).slice(0, 8), [adding, known, term, shown]);
 
+  const focusTag = shown.includes(focusedTag) ? focusedTag : shown[0];
+  const value = cleanTag(draft);
+  const canCreate = !!value && !suggestions.some(item => item.tag.normalize('NFC').toLowerCase() === term)
+    && !shown.some(tag => tag.normalize('NFC').toLowerCase() === term);
+  const count = suggestions.length + Number(canCreate);
+  const active = Math.min(chosen, count - 1);
+
+  function moveFocus(event: KeyboardEvent<HTMLButtonElement>, tag: string) {
+    const index = shown.indexOf(tag);
+    const buttons = group.current?.querySelectorAll<HTMLButtonElement>('.tag-chip-name');
+    if (!buttons) return;
+    switch (event.key) {
+      case 'ArrowRight': buttons[(index + 1) % shown.length]?.focus(); break;
+      case 'ArrowLeft': buttons[(index + shown.length - 1) % shown.length]?.focus(); break;
+      case 'Home': buttons[0]?.focus(); break;
+      case 'End': buttons[shown.length - 1]?.focus(); break;
+      case 'Delete':
+      case 'Backspace':
+        if (!writable || !listed.includes(tag)) return;
+        (buttons[index + 1] ?? buttons[index - 1] ?? group.current?.querySelector<HTMLButtonElement>('.tag-add-button'))?.focus();
+        write(tags => tags.filter(item => item !== tag));
+        break;
+      default: return;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
   function write(change: (tags: string[]) => string[]) {
     const editor = view();
     if (!editor || editor.state.readOnly || editor.composing) return;
@@ -169,11 +200,11 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      if (suggestions.length) setChosen((chosen + (event.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length);
+      if (count) setChosen((active + (event.key === 'ArrowDown' ? 1 : count - 1)) % count);
     } else if (event.key === 'Enter' || event.key === ',' || event.key === '，') {
       event.preventDefault();
-      add(suggestions[chosen] && (event.key === 'Enter' && (!term || suggestions[chosen].tag.toLowerCase().startsWith(term)))
-        ? suggestions[chosen].tag : draft);
+      if (event.key !== 'Enter') add(draft);
+      else if (active >= 0) add(suggestions[active]?.tag ?? value);
     } else if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -186,22 +217,31 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
   }
 
   if (!shown.length && !writable) return null;
-  return <div className="note-tags" role="group" aria-label={t('common.tags')}>
+  return <div ref={group} className="note-tags" role="group" aria-label={t('common.tags')}>
     {shown.map(tag => <span key={tag} className="tag tag-chip">
-      <button type="button" className="tag-chip-name" onClick={() => onOpenTag(tag)} title={t('tags.showNotesTagged', { value: tag })}>
+      <button type="button" className="tag-chip-name" tabIndex={focusTag === tag ? 0 : -1}
+        onFocus={() => setFocusedTag(tag)} onKeyDown={event => moveFocus(event, tag)}
+        aria-keyshortcuts={writable && listed.includes(tag) ? 'Delete Backspace' : undefined} onClick={() => onOpenTag(tag)} title={t('tags.showNotesTagged', { value: tag })}>
         <TagIcon size={12} />{tag}
       </button>
-      {writable && listed.includes(tag) && <button type="button" className="tag-chip-remove" aria-label={t('graph.removeTag', { value: tag })}
+      {writable && listed.includes(tag) && <button type="button" className="tag-chip-remove" tabIndex={focusTag === tag ? 0 : -1} aria-label={t('graph.removeTag', { value: tag })}
         onClick={() => write(tags => tags.filter(item => item !== tag))}><CloseIcon size={11} /></button>}
     </span>)}
     {writable && (adding ? <span className="tag-add">
       <input ref={input} autoFocus value={draft} placeholder={t('tags.addTag')} aria-label={t('tags.addTag')} maxLength={60}
-        role="combobox" aria-expanded={suggestions.length > 0} aria-autocomplete="list"
+        role="combobox" aria-expanded={count > 0} aria-autocomplete="list" aria-controls={count ? listId : undefined}
+        aria-activedescendant={active >= 0 ? listId + '-' + active : undefined}
         onChange={event => { setDraft(event.target.value); setChosen(0); }} onKeyDown={keydown}
-        onBlur={() => { if (draft.trim()) add(draft); setAdding(false); }} />
-      {suggestions.length > 0 && <span className="tag-suggestions" role="listbox">
-        {suggestions.map((item, index) => <button type="button" key={item.tag} role="option" aria-selected={index === chosen}
-          onMouseDown={event => { event.preventDefault(); add(item.tag); }}>#{item.tag}<small>{item.count}</small></button>)}
+        onBlur={() => { setAdding(false); setDraft(''); setChosen(0); }} />
+      {count > 0 && <span id={listId} className="tag-suggestions" role="listbox" aria-label={t('common.tags')}>
+        {suggestions.map((item, index) => <button type="button" tabIndex={-1} key={item.tag} role="option"
+          id={listId + '-' + index} aria-selected={index === active} onPointerMove={() => setChosen(index)}
+          onMouseDown={event => event.preventDefault()} onClick={() => add(item.tag)}>#{item.tag}<small>{item.count}</small></button>)}
+        {canCreate && <button type="button" tabIndex={-1} role="option" id={listId + '-' + suggestions.length}
+          aria-selected={active === suggestions.length} onPointerMove={() => setChosen(suggestions.length)}
+          onMouseDown={event => event.preventDefault()} onClick={() => add(value)}>
+          <Plus size={13} />{t('tags.createNamed', { value })}
+        </button>}
       </span>}
     </span> : <button type="button" className="tag-add-button" aria-label={t('tags.addTag')} onClick={() => setAdding(true)}>
       <Plus size={12} />{shown.length ? '' : t('tags.addTag')}

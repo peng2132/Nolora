@@ -9,7 +9,7 @@ const budget = 4_000_000;
  * first, so editing one paragraph of a long note stays cheap.
  */
 export function lineDiff(before: string, after: string): { lines: DiffLine[]; approximate: boolean } {
-  const a = before.split('\n'), b = after.split('\n');
+  const a = before ? before.split('\n') : [], b = after ? after.split('\n') : [];
   let head = 0;
   while (head < a.length && head < b.length && a[head] === b[head]) head++;
   let tail = 0;

@@ -45,6 +45,13 @@ export function shortcutCommand(event: KeyboardEvent): ShellCommand | null {
 
 const keys = (...parts: string[]) => [modifier, ...parts].join(' ');
 
+export function commandKeys(command: ShellCommand) {
+  const binding = bindings.find(item => item.command === command);
+  if (!binding) return '';
+  const key = binding.key.toUpperCase();
+  return mac ? keys(...(binding.shift ? ['⇧', key] : [key])) : (binding.shift ? 'Ctrl+Shift+' : 'Ctrl+') + key;
+}
+
 /** Every shortcut, for the list in Settings. */
 export const shortcutGroups = (): { name: string; items: [label: string, keys: string][] }[] => [
   { name: t('shortcuts.navigation'), items: [

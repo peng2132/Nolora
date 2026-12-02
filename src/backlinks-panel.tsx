@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { backlinksTo } from './catalog';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
-import { wikiName } from './link-complete';
+import { nameCounts, wikiName } from './link-complete';
 import { editStoredNote } from './note-edits';
 import { linkedPath } from './relink-notes';
 import { noteName, problem, type Match, type Note } from './types';
@@ -66,10 +66,10 @@ export function BacklinksPanel({ session, path, notes, title, writable, onOpen, 
 
   useEffect(() => {
     let live = true;
-    const unique = notes.filter(note => fold(noteName(note.path)) === fold(noteName(path))).length === 1;
+    const unique = nameCounts(notes).get(fold(noteName(path))) === 1;
     void (async () => {
       for (const note of linking.slice(0, shown)) {
-        const key = session + '\0' + note.path + '\0' + (note.revision ?? '') + '\0' + path;
+        const key = session + '\0' + note.path + '\0' + (note.revision ?? '') + '\0' + path + '\0' + unique;
         let found = contexts.get(key);
         if (!found) {
           try { found = linkingLines(await readText(session, note.path), note.path, path, unique); }

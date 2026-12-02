@@ -19,12 +19,20 @@ export interface RelationLayout {
 }
 
 export function neighborLists(data: Relations) {
-  const neighbors = data.nodes.map(() => new Set<number>());
-  for (const [source, target] of data.edges) {
-    neighbors[source].add(target);
-    neighbors[target].add(source);
-  }
-  return neighbors;
+  const adjacent = data.nodes.map(() => new Set<number>());
+  const outgoing = data.nodes.map(() => [] as number[]);
+  data.edges.forEach(([source, target], index) => {
+    adjacent[source].add(target);
+    adjacent[target].add(source);
+    outgoing[source].push(index);
+  });
+  const byPath = new Map<string, number>();
+  const roots = data.nodes.map((note, i) => {
+    if (!byPath.has(note.path)) byPath.set(note.path, i);
+    return folderName(note.path).split('/')[0];
+  });
+  const groups = new Map([...new Set(roots.filter(Boolean))].sort().map((folder, i) => [folder, i + 1]));
+  return { adjacent, outgoing, byPath, groupIds: roots.map(root => groups.get(root) ?? 0) };
 }
 
 export function sameRelations(before: Relations | null, after: Relations) {
@@ -36,16 +44,14 @@ export function sameRelations(before: Relations | null, after: Relations) {
 export type RelationPlot = ReturnType<typeof relationPlot>;
 
 export function relationPlot(data: Relations, neighbors: ReturnType<typeof neighborLists>, centerPath: string | null, depth: number, isolated: boolean) {
-  const roots = data.nodes.map(note => folderName(note.path).split('/')[0]);
-  const groups = new Map([...new Set(roots.filter(Boolean))].sort().map((folder, index) => [folder, index + 1]));
-  const center = centerPath === null ? -1 : data.nodes.findIndex(node => node.path === centerPath);
+  const center = centerPath === null ? -1 : neighbors.byPath.get(centerPath) ?? -1;
   const included = new Set<number>();
   if (center !== -1) {
     included.add(center);
     let frontier = [center];
     for (let level = 0; level < depth && frontier.length; level++) {
       const next: number[] = [];
-      for (const node of frontier) for (const neighbor of neighbors[node]) {
+      for (const node of frontier) for (const neighbor of neighbors.adjacent[node]) {
         if (!included.has(neighbor)) {
           included.add(neighbor);
           next.push(neighbor);
@@ -55,20 +61,26 @@ export function relationPlot(data: Relations, neighbors: ReturnType<typeof neigh
     }
   }
   const remap = new Map<number, number>();
-  const nodes = data.nodes.flatMap((note, i) => {
-    if (centerPath !== null ? !included.has(i) : !isolated && !neighbors[i].size) return [];
+  const local = centerPath === null ? null : [...included].sort((a, b) => a - b);
+  const nodes = [];
+  for (const i of local ?? data.nodes.keys()) {
+    if (local === null && !isolated && !neighbors.adjacent[i].size) continue;
+    const note = data.nodes[i];
     const title = note.title || noteName(note.path);
     const chars = Array.from(title);
-    remap.set(i, remap.size);
-    const group = groups.get(roots[i]) ?? 0;
-    return [{ ...note, title, label: chars.length > 23 ? chars.slice(0, 23).join('') + '…' : title,
+    remap.set(i, nodes.length);
+    const group = neighbors.groupIds[i];
+    nodes.push({ ...note, title, label: chars.length > 23 ? chars.slice(0, 23).join('') + '…' : title,
       search: (title + '\n' + note.path).normalize('NFC').toLowerCase(),
-      group, color: group ? 1 + (group - 1) % 5 : 0 }];
-  });
+      group, color: group ? 1 + (group - 1) % 5 : 0 });
+  }
   const edges: Relations['edges'] = [];
   const incoming = new Uint32Array(nodes.length);
   const connected = nodes.map(() => new Set<number>());
-  for (const [from, to] of data.edges) {
+  // Keep host edge order, including incoming links and duplicate edges.
+  const edgeIndices = local === null ? data.edges.keys() : local.flatMap(i => neighbors.outgoing[i]).sort((a, b) => a - b);
+  for (const index of edgeIndices) {
+    const [from, to] = data.edges[index];
     const source = remap.get(from);
     const target = remap.get(to);
     if (source === undefined || target === undefined) continue;

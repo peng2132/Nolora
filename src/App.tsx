@@ -1,6 +1,7 @@
 import { startTransition, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { openSearchPanel } from '@codemirror/search';
+import { syntaxTree } from '@codemirror/language';
 import { isolateHistory, redo, redoDepth, undo, undoDepth } from '@codemirror/commands';
 import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
@@ -29,8 +30,9 @@ import { useDesktopUpdate } from './desktop-update';
 import { UpdateCard, UpdateDetails } from './update-prompt';
 import { deferredView } from './deferred-view';
 import { t } from './i18n';
-import { applyMarkdown, Editor, finishImageUpload, insertImageUploadPlaceholder, placeOf, restorePlace } from './editor';
+import { applyMarkdown, Editor, emphasisAt, finishImageUpload, insertImageUploadPlaceholder, placeOf, restorePlace } from './editor';
 import { exampleSession, exampleWorkspace } from './examples';
+import { FolderPicker } from './folder-picker';
 import { InsertMenu } from './insert-menu';
 import { usePresence } from './motion';
 import { useNavHistory, type Place } from './nav-history';
@@ -74,7 +76,6 @@ const SearchDialog = deferredView(() => import('./search-dialog').then(module =>
 const SettingsDialog = deferredView(() => import('./settings').then(module => module.SettingsDialog));
 
 const formatGroups = [
-  [['bold', 'editor.bold', Bold, 'B'], ['italic', 'editor.italic', Italic, 'I']],
   [['list', 'editor.list', List, ''], ['task', 'block.todo', ListChecks, ''], ['quote', 'block.quote', Quote, '']],
   [['code', 'editor.inlineCode', Code, ''], ['link', 'common.link', LinkIcon, '']],
 ] as const;
@@ -96,6 +97,35 @@ function useEvent<Args extends unknown[], Result>(handler: (...args: Args) => Re
   const latest = useRef(handler);
   latest.current = handler;
   return useCallback((...args: Args) => latest.current(...args), []);
+}
+
+const emphasisButtons = [
+  ['bold', 'editor.bold', Bold, 'B'], ['italic', 'editor.italic', Italic, 'I'],
+] as const;
+
+function EmphasisButtons({ view, disabled }: { view: () => EditorView | null; disabled: boolean }) {
+  const [bold, setBold] = useState(false);
+  const [italic, setItalic] = useState(false);
+  useEffect(() => {
+    const editor = view();
+    if (!editor) return;
+    const read = () => {
+      const { state } = editor;
+      setBold(state.selection.ranges.every(range => emphasisAt(state, range, 'bold')));
+      setItalic(state.selection.ranges.every(range => emphasisAt(state, range, 'italic')));
+    };
+    read();
+    return watchEditor(editor, update => {
+      if (update.selectionSet || update.docChanged || syntaxTree(update.startState) !== syntaxTree(update.state)) read();
+    });
+  }, [view]);
+  return <div className="format-group">
+    <Toolbar.Separator className="format-divider" />
+    {emphasisButtons.map(([kind, label, Icon, shortcut]) => <Toolbar.Button key={kind} asChild disabled={disabled}>
+      <IconButton label={t(label)} aria-pressed={kind === 'bold' ? bold : italic} shortcut={modifier + ' ' + shortcut}
+        onMouseDown={event => event.preventDefault()} onClick={() => applyMarkdown(view(), kind)}><Icon size={16} /></IconButton>
+    </Toolbar.Button>)}
+  </div>;
 }
 
 function NoteWordCount({ view, text, mode }: { view: () => EditorView | null; text: string; mode: View }) {
@@ -1302,7 +1332,6 @@ export default function App() {
   const onNotify = useEvent((text: string) => notify(text));
   const onSaveNote = useEvent(saveNote);
   const onEditorLink = useEvent((target: string, wiki: boolean) => void follow(target, wiki).catch(error => notify(problem(error).message)));
-  const moveTargets = useMemo(() => ['', ...[...catalog.folders].sort((a, b) => a.localeCompare(b, 'zh-CN'))], [catalog.folders]);
 
   const formTitle = form?.kind === 'folder' ? t('note.newFolder') : form?.kind === 'rename-folder' ? t('folder.rename')
     : form?.kind === 'rename' ? t('note.renameFile') : form?.kind === 'copy' ? t('note.duplicate') : t('note.new');
@@ -1504,6 +1533,7 @@ export default function App() {
                   <Toolbar.Separator className="format-divider" />
                   <BlockTypeMenu key={buffer.loaded!.version} view={() => buffer.active.current?.view ?? null} disabled={busy || !doc?.writable} />
                 </div>
+                <EmphasisButtons key={buffer.loaded!.version} view={getEditorView} disabled={busy || !doc?.writable} />
                 {formatGroups.map(group => <div className="format-group" key={group[0][0]}>
                   <Toolbar.Separator className="format-divider" />
                   {group.map(([kind, label, Icon, key]) => <Toolbar.Button key={kind} asChild disabled={busy}>
@@ -1580,6 +1610,7 @@ export default function App() {
       <IconButton label={t('app.dismissNotification')} onClick={() => setMessage('')}><CloseIcon size={16} /></IconButton>
     </div>}
     {session && (search || searchMounted) && <SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
+      canCreate={!!vault?.writable && !busy} hasDocument={!!doc} canExport={!!doc && !exporting && !busy} onCommand={command}
       initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} generation={catalog.generation} />}
     <Modal open={!!form} onOpenChange={value => { if (!value && !busy) setForm(null); }} title={formTitle}
       icon={folderForm ? <FolderIcon /> : renameForm ? <EditIcon /> : <NoteIcon />}
@@ -1618,17 +1649,9 @@ export default function App() {
         <button className="button destructive" disabled={busy} onClick={() => void removeNote()}>
           {remove?.kind === 'discard' ? t('note.discardEdits') : remove?.kind === 'overwrite' ? t('note.overwriteDisk') : t('note.trash')}</button></div>
     </Modal>
-    <Modal open={!!moving} onOpenChange={value => { if (!value && !busy) setMoving(null); }} title={t('note.moveTo')}
-      description={moving ? moving.path : undefined}>
-      <div className="dialog-list folder-choices">{moving && moveTargets.map(folder => {
-        const here = folderName(moving.path) === folder;
-        return <button key={folder || '/'} disabled={busy || here} aria-current={here ? 'true' : undefined}
-          style={{ paddingInlineStart: 10 + (folder ? folder.split('/').length : 0) * 14 }}
-          onClick={() => void moveNote(moving, folder)}>
-          <FolderIcon size={17} />{folder ? fileName(folder) : vault?.name ?? t('library.name')}{here && <small>{t('app.currentLocation')}</small>}
-        </button>;
-      })}</div>
-    </Modal>
+    {moving && <FolderPicker title={t('note.moveTo')} description={moving.path} folders={catalog.folders}
+      root={vault?.name ?? t('library.name')} current={folderName(moving.path)} busy={busy}
+      onPick={folder => void moveNote(moving, folder)} onClose={() => setMoving(null)} />}
     <Modal open={!!recover && recover.session === session} onOpenChange={value => { if (!value) setRecover(null); }} title={t('note.recoverDrafts')}>
       {recover?.drafts.length ? <div className="dialog-list">{recover.drafts.map(draft => <button key={draft.id}
         onClick={() => {

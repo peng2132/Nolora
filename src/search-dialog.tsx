@@ -1,10 +1,11 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowDown, ArrowUp, CornerDownLeft, LoaderCircle } from 'lucide-react';
+import { ArrowDown, ArrowUp, CalendarDays, CornerDownLeft, FileCode, FilePlus2, FolderOpen, History, ListTree, LoaderCircle, Printer, Settings2 } from 'lucide-react';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
 import { CloseIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
-import { t } from './i18n';
+import { t, type MessageKey } from './i18n';
+import { commandKeys, type ShellCommand } from './shell-commands';
 import { frontmatterEnd } from './live-markdown';
 import { useSlidingIndicator } from './motion';
 import { literalSearch, searchRange } from './search-match';
@@ -87,12 +88,15 @@ function localMatches(index: { note: Note; name: string; title: string; tags: st
   return { names: ranks.flat().slice(0, nameLimit), tags, nameCount, tagCount };
 }
 
-export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing, generation }: {
+export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing, generation, canCreate, hasDocument, canExport, onCommand }: {
   open: boolean; onOpenChange: (value: boolean) => void; session: string; notes: Note[]; preferences: Preferences;
+  canCreate: boolean; hasDocument: boolean; canExport: boolean; onCommand: (action: ShellCommand) => void;
   initialMode: SearchScope; onSelect: (match: Match, query: string) => void; indexing: boolean; generation?: number;
 }) {
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState(initialMode);
+  const [actionTab, setActionTab] = useState(false);
+  const pendingCommand = useRef<ShellCommand | null>(null);
   const [results, setResults] = useState<Match[]>([]);
   const [position, setPosition] = useState(0);
   const [scrollRow, setScrollRow] = useState(0);
@@ -107,8 +111,19 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   generationRef.current = generation;
   const input = useRef<HTMLInputElement>(null);
   const tabsRef = useRef<HTMLDivElement>(null);
-  const tabIndicator = useSlidingIndicator(tabsRef, 'button[aria-pressed="true"]', [mode, open]);
-  const term = query.trim().normalize('NFC');
+  const prefixed = mode === 'all' && /^[>＞]/.test(query.trimStart());
+  const actionMode = actionTab || prefixed;
+  const actionTerm = query.trim().replace(/^[>＞]\s*/, '').normalize('NFC');
+  const commands: [ShellCommand, MessageKey, typeof CalendarDays, boolean][] = [
+    ['daily-note', 'shortcuts.openTodayNote', CalendarDays, canCreate], ['new-note', 'note.new', FilePlus2, canCreate],
+    ['history', 'note.history', History, hasDocument && session !== exampleSession],
+    ['export-pdf', 'search.exportPdf', Printer, canExport], ['export-html', 'search.exportHtml', FileCode, canExport],
+    ['outline', 'editor.outline', ListTree, hasDocument], ['open-vault', 'library.openFolder', FolderOpen, true],
+    ['settings', 'shortcuts.openSettings', Settings2, true],
+  ];
+  const actions = actionMode ? commands.filter(([, label, , available]) => available && t(label).toLowerCase().includes(actionTerm.toLowerCase())) : [];
+  const tabIndicator = useSlidingIndicator(tabsRef, 'button[aria-pressed="true"]', [mode, actionMode, open]);
+  const term = actionMode ? '' : query.trim().normalize('NFC');
   const localTerm = useDeferredValue(open && mode === 'all' ? term : '');
   const localReady = session === exampleSession || verified?.session === session && verified.term === localTerm;
   const displayNotes = mode === 'all' && localReady && verified?.source === notes ? verified.rows ?? notes : notes;
@@ -120,6 +135,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   useEffect(() => {
     if (!open) return;
     setMode(initialMode);
+    setActionTab(false);
     setQuery('');
     setPosition(0);
   }, [open, initialMode]);
@@ -214,7 +230,8 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     status.indexing ? t('search.indexingTags') : '',
     status.skipped ? t('search.skippedFiles', { count: status.skipped }) : '',
   ].filter(Boolean).join(' · ');
-  const current = Math.min(position, Math.max(0, items.length - 1));
+  const count = actionMode ? actions.length : items.length;
+  const current = Math.min(position, Math.max(0, count - 1));
   const windowStart = Math.max(0, scrollRow - overscanRows);
   const windowEnd = scrollRow + viewportRows + overscanRows;
 
@@ -231,19 +248,25 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     onSelect(match, match.group === 'body' ? term : '');
   }
 
+  function chooseAction(id: ShellCommand) {
+    pendingCommand.current = id;
+    onOpenChange(false);
+  }
+
   function keydown(event: KeyboardEvent) {
     if (event.target !== input.current && !(event.target instanceof Element && event.target.closest('[role="option"]'))) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-    if (!items.length) return;
+    if (!count) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
-      const next = event.key === 'ArrowDown' ? (current + 1) % items.length : (current + items.length - 1) % items.length;
+      const next = event.key === 'ArrowDown' ? (current + 1) % count : (current + count - 1) % count;
       // The active option stays mounted even when the arrow key jumps across the list.
       flushSync(() => setPosition(next));
       document.getElementById('search-option-' + next)?.scrollIntoView({ block: 'nearest' });
     } else if (event.key === 'Enter') {
       event.preventDefault();
-      choose(items[current] ?? items[0]);
+      if (actionMode) chooseAction(actions[current][0]);
+      else choose(items[current]);
     }
   }
 
@@ -271,15 +294,22 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   return <Dialog.Root open={open} onOpenChange={onOpenChange}>
     <Dialog.Portal><Dialog.Overlay className="modal-overlay" />
       <Dialog.Content className="modal search-dialog" aria-describedby={undefined}
+        onCloseAutoFocus={event => {
+          if (!pendingCommand.current) return;
+          event.preventDefault();
+          const action = pendingCommand.current;
+          pendingCommand.current = null;
+          onCommand(action);
+        }}
         onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus(); }} onKeyDown={keydown}>
-        <Dialog.Title className="sr-only">{t('search.notes')}</Dialog.Title>
+        <Dialog.Title className="sr-only">{t(actionMode ? 'search.actions' : 'search.notes')}</Dialog.Title>
         <div className="search-input-row">
           <SearchIcon size={22} />
-          <input ref={input} aria-label={t('search.notes')} role="combobox" autoComplete="off" maxLength={240}
+          <input ref={input} aria-label={t(actionMode ? 'search.actions' : 'search.notes')} role="combobox" autoComplete="off" maxLength={240}
             aria-controls="note-search-results" aria-expanded="true" aria-autocomplete="list"
-            aria-activedescendant={items[current] ? 'search-option-' + current : undefined}
-            placeholder={t(placeholders[mode])}
-            value={query} onChange={event => setQuery(event.target.value)} />
+            aria-activedescendant={count ? 'search-option-' + current : undefined}
+            placeholder={t(actionMode ? 'search.actionPlaceholder' : placeholders[mode])}
+            value={query} onChange={event => { setQuery(event.target.value); setPosition(0); }} />
           {query && <IconButton label={t('search.clear')} onClick={() => { setQuery(''); input.current?.focus(); }}><CloseIcon size={17} /></IconButton>}
           <Dialog.Close asChild><button type="button" className="key-close" aria-label={t('search.close')}>Esc</button></Dialog.Close>
         </div>
@@ -288,12 +318,24 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
           <span className="sliding-indicator search-tab-pill" aria-hidden="true"
             data-ready={tabIndicator.ready || undefined} data-animated={tabIndicator.animated || undefined}
             style={tabIndicator.style} />
-          {(Object.keys(modes) as SearchScope[]).map(value => <button type="button" key={value} aria-pressed={mode === value}
-            onClick={() => { setMode(value); input.current?.focus(); }}>{t(modes[value])}</button>)}
+          {(Object.keys(modes) as SearchScope[]).map(value => <button type="button" key={value} aria-pressed={!actionMode && mode === value}
+            onClick={() => {
+              if (actionMode) setQuery(actionTerm);
+              setMode(value); setActionTab(false); setPosition(0); input.current?.focus();
+            }}>{t(modes[value])}</button>)}
+          <button type="button" aria-pressed={actionMode} onClick={() => { setActionTab(true); setPosition(0); input.current?.focus(); }}>
+            {t('search.actions')}
+          </button>
         </div>
         <div id="note-search-results" className="search-results" role="listbox" aria-label={t('search.results')} ref={resultsRef}
           onScroll={event => setScrollRow(Math.floor(event.currentTarget.scrollTop / resultRowHeight))}>
-          {groups.map(({ group, from, to }) => {
+          {actionMode ? actions.map(([id, label, Icon], index) => <div key={id} role="option" aria-selected={current === index}
+            id={'search-option-' + index} className={'search-result search-action' + (current === index ? ' current' : '')}
+            onMouseMove={() => setPosition(index)} onMouseDown={event => event.preventDefault()} onClick={() => chooseAction(id)}>
+            <span className="result-icon"><Icon size={17} /></span>
+            <span className="result-text"><strong>{t(label)}</strong></span>
+            {commandKeys(id) && <kbd>{commandKeys(id)}</kbd>}
+          </div>) : groups.map(({ group, from, to }) => {
             const label = heading(group);
             const start = Math.max(from, windowStart), end = Math.min(to, windowEnd);
             const indices = Array.from({ length: Math.max(0, end - start) }, (_, i) => i + start);
@@ -315,14 +357,14 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
               {next < to && <div aria-hidden="true" style={{ height: (to - next) * resultRowHeight }} />}
             </Fragment>;
           })}
-          {!items.length && <div className="search-empty">{running ? <><LoaderCircle size={14} className="spin" /><span>{t('search.searching')}</span></> : term ? t('search.noMatchingNotes') : t('search.enterKeyword')}</div>}
+          {!count && <div className="search-empty">{actionMode ? t('search.noActions') : running ? <><LoaderCircle size={14} className="spin" /><span>{t('search.searching')}</span></> : term ? t('search.noMatchingNotes') : t('search.enterKeyword')}</div>}
         </div>
         <div className="search-footer">
           <span><kbd><ArrowUp size={11} /></kbd><kbd><ArrowDown size={11} /></kbd> {t('common.select')}</span>
-          <span><kbd><CornerDownLeft size={11} /></kbd> {t('common.open')}</span>
+          <span><kbd><CornerDownLeft size={11} /></kbd> {t(actionMode ? 'search.runAction' : 'common.open')}</span>
           <span className="search-total" aria-live="polite">
-            {running && <><LoaderCircle size={12} className="spin" /> {t('search.searching')}</>}
-            {!running && (statusText || (term ? t(mode === 'all' ? 'note.count' : 'search.resultCount', { count: total }) : ''))}
+            {!actionMode && running && <><LoaderCircle size={12} className="spin" /> {t('search.searching')}</>}
+            {!actionMode && !running && (statusText || (term ? t(mode === 'all' ? 'note.count' : 'search.resultCount', { count: total }) : mode === 'all' && t('search.actionHint')))}
           </span>
         </div>
       </Dialog.Content>

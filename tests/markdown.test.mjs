@@ -96,6 +96,8 @@ test('M04 · math ranges ignore code and escaped dollars and keep exact Unicode 
 });
 
 test('M05 · version diff replays both documents and keeps duplicate and empty lines', () => {
+  assert.deepEqual(lineDiff('', 'one').lines, [{ kind: 'add', text: 'one' }]);
+  assert.deepEqual(lineDiff('one', '').lines, [{ kind: 'remove', text: 'one' }]);
   check(fc.property(plain, plain, plain, plain, (prefix, a, b, suffix) => {
     const before = [...prefix, ...a, ...suffix].join('\n');
     const after = [...prefix, ...b, ...suffix].join('\n');

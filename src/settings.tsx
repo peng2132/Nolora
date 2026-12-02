@@ -3,15 +3,15 @@ import {
   Check, CloudUpload, Eye, EyeOff, HardDrive,
   Keyboard, LoaderCircle, Monitor, Moon, Palette as PaletteIcon, RefreshCw, Sun,
 } from 'lucide-react';
-import { desktop, mac, modifier, native } from './desktop';
+import { desktop, mac, modifier, native, windowsNative } from './desktop';
 import { releasesUrl, type DesktopUpdate } from './desktop-update';
 import { UpdateActions } from './update-prompt';
 import { exampleSession } from './examples';
 import { CopyIcon, EditIcon, RevealIcon } from './icons';
 import { formatMessage, formatNumber, isLocale, languages, t, type MessageKey } from './i18n';
 import {
-  customPresets, defaultImageBedConfig, flushImageBedConfig, previewImageTarget, testImageBedConfig,
-  type CustomUploadMode, type ImageBedConfig, type ImageBedProvider,
+  customPresets, defaultImageBedConfig, flushImageBedConfig, imageHostProblems, previewImageTarget, testImageBedConfig,
+  type CustomUploadMode, type HostField, type ImageBedConfig, type ImageBedProvider,
 } from './image-bed';
 import { BackupSettings } from './backup-settings';
 import { shortcutGroups } from './shell-commands';
@@ -99,6 +99,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   const [showGithubToken, setShowGithubToken] = useState(false);
   const [testingUpload, setTestingUpload] = useState(false);
   const [testResult, setTestResult] = useState<{ ok: boolean; text: string } | null>(null);
+  const [checkedFields, setCheckedFields] = useState<Partial<Record<HostField, boolean>>>({});
   const [showHeaders, setShowHeaders] = useState(false);
   const [pendingPreset, setPendingPreset] = useState<string | null>(null);
   const [endpointHint, setEndpointHint] = useState<MessageKey>();
@@ -111,6 +112,18 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
 
   const isExample = !native || !session || session === exampleSession;
   const bed = settings.imageBed;
+  const problems = open && section === 'imageBed' ? imageHostProblems(bed) : {};
+  function issue(field: HostField) {
+    return { field, text: problems[field], visible: !!(checkedFields[field] && problems[field]) };
+  }
+  function control(field: HostField) {
+    const error = issue(field);
+    return {
+      id: 'host-input-' + field, 'aria-invalid': error.visible || undefined,
+      'aria-describedby': error.visible ? 'host-error-' + field : undefined,
+      onBlur: () => setCheckedFields(previous => previous[field] ? previous : { ...previous, [field]: true }),
+    };
+  }
   const orphans = orphanScan?.session === session ? orphanScan?.paths : null;
 
   // Closing the dialog hides revealed secrets again, drops pending confirmations and
@@ -120,6 +133,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     setShowS3Secret(false);
     setShowGithubToken(false);
     setShowHeaders(false);
+    setCheckedFields({});
     setPendingPreset(null);
     setConfirmReset(false);
     flushImageBedConfig();
@@ -164,6 +178,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     if (!preset) return;
     setPendingPreset(null);
     setEndpointHint(preset.endpointHint);
+    setCheckedFields({});
     patchCustom(preset.patch);
   }
 
@@ -171,6 +186,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
     const fresh = defaultImageBedConfig();
     edited();
     setEndpointHint(undefined);
+    setCheckedFields({});
     settings.setImageBed(prev => {
       if (prev.provider === 'picgo') return { ...prev, picgo: fresh.picgo };
       if (prev.provider === 's3') return { ...prev, s3: fresh.s3 };
@@ -181,6 +197,12 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
   }
 
   async function runTestUpload() {
+    const invalid = Object.keys(problems) as HostField[];
+    if (invalid.length) {
+      setCheckedFields(Object.fromEntries(invalid.map(field => [field, true])));
+      document.getElementById('host-input-' + invalid[0])?.focus();
+      return;
+    }
     const run = ++testRun.current;
     setTestingUpload(true);
     setTestResult(null);
@@ -368,14 +390,17 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
         <div key={section} className="settings-scroll" onScroll={event => setScrolled(event.currentTarget.scrollTop > 0)}>
           <div className="settings-content-inner">
             {section === 'appearance' && <div className="mac-group">
-              <div className="mac-row">
+              <div className="mac-row appearance-theme">
                 <span className="mac-row-label">{t('settings.theme')}</span>
-                <div className="settings-options" role="radiogroup" aria-label={t('settings.theme')}
+                <div className={windowsNative ? 'windows-theme-options' : 'settings-options'} role="radiogroup" aria-label={t('settings.theme')}
                   style={{ '--seg-index': Math.max(0, modes.findIndex(([value]) => value === settings.theme)), '--seg-count': modes.length } as CSSProperties}>
                   {modes.map(([value, label, Icon]) => <label key={value}>
                     <input type="radio" className="sr-only" name="appearance" checked={settings.theme === value}
                       onChange={() => settings.setTheme(value)} />
-                    <span><Icon />{t(label)}</span>
+                    <span>{windowsNative && <span className="theme-preview" aria-hidden="true">
+                      <i data-scheme={value === 'dark' ? 'dark' : 'light'} />
+                      {value === 'system' && <i data-scheme="dark" />}
+                    </span>}<Icon />{t(label)}</span>
                   </label>)}
                 </div>
               </div>
@@ -424,7 +449,7 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                 {imageBedProviders.map(item => (
                   <button type="button" key={item.id} className="mac-row settings-choice"
                     role="radio" aria-checked={bed.provider === item.id}
-                    onClick={() => patchBed({ provider: item.id })}>
+                    onClick={() => { if (bed.provider !== item.id) setCheckedFields({}); patchBed({ provider: item.id }); }}>
                     <span className="mac-row-label">{t(item.name)}<small>{t(item.hint)}</small></span>
                     <Check className="settings-choice-check" aria-hidden="true" />
                   </button>
@@ -457,8 +482,8 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
 
               {bed.provider === 'picgo' && <>
                 <div className="mac-group settings-form">
-                  <Field label={t('settings.picgoServerUrl')}>
-                    <input className="mac-row-input" type="url" value={bed.picgo.endpoint} placeholder="http://127.0.0.1:36677/upload"
+                  <Field issue={issue('endpoint')} label={t('settings.picgoServerUrl')}>
+                    <input {...control('endpoint')} className="mac-row-input" type="url" value={bed.picgo.endpoint} placeholder="http://127.0.0.1:36677/upload"
                       onChange={event => patchBed({ picgo: { endpoint: event.currentTarget.value } })} />
                   </Field>
                 </div>
@@ -468,12 +493,12 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
               </>}
 
               {bed.provider === 's3' && <div className="mac-group settings-form">
-                <Field label={t('imageHosting.endpoint')}>
-                  <input className="mac-row-input" type="text" value={bed.s3.endpoint} placeholder="https://xxx.r2.cloudflarestorage.com"
+                <Field issue={issue('endpoint')} label={t('imageHosting.endpoint')}>
+                  <input {...control('endpoint')} className="mac-row-input" type="text" value={bed.s3.endpoint} placeholder="https://xxx.r2.cloudflarestorage.com"
                     onChange={event => patchS3({ endpoint: event.target.value })} />
                 </Field>
-                <Field label={t('settings.bucketName')}>
-                  <input className="mac-row-input" type="text" value={bed.s3.bucket} placeholder="my-notes-images"
+                <Field issue={issue('bucket')} label={t('settings.bucketName')}>
+                  <input {...control('bucket')} className="mac-row-input" type="text" value={bed.s3.bucket} placeholder="my-notes-images"
                     onChange={event => patchS3({ bucket: event.target.value })} />
                 </Field>
                 <Field label={t('settings.region')}>
@@ -484,13 +509,13 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                   <input className="mac-row-input" type="text" value={bed.s3.pathPrefix} placeholder="nolora/{year}/{month}"
                     onChange={event => patchS3({ pathPrefix: event.target.value })} />
                 </Field>
-                <Field label="AccessKey ID">
-                  <input className="mac-row-input" type="text" value={bed.s3.accessKeyId} placeholder={t('settings.enterAccessKeyId')} autoComplete="off" spellCheck={false}
+                <Field issue={issue('accessKeyId')} label="AccessKey ID">
+                  <input {...control('accessKeyId')} className="mac-row-input" type="text" value={bed.s3.accessKeyId} placeholder={t('settings.enterAccessKeyId')} autoComplete="off" spellCheck={false}
                     onChange={event => patchS3({ accessKeyId: event.target.value })} />
                 </Field>
-                <Field label="SecretAccessKey">
+                <Field issue={issue('secretAccessKey')} label="SecretAccessKey">
                   <div className="settings-secret-input">
-                    <input className="mac-row-input" type={showS3Secret ? 'text' : 'password'} value={bed.s3.secretAccessKey} placeholder={t('settings.enterSecretAccessKey')} autoComplete="off" spellCheck={false}
+                    <input {...control('secretAccessKey')} className="mac-row-input" type={showS3Secret ? 'text' : 'password'} value={bed.s3.secretAccessKey} placeholder={t('settings.enterSecretAccessKey')} autoComplete="off" spellCheck={false}
                       onChange={event => patchS3({ secretAccessKey: event.target.value })} />
                     <button type="button" aria-label={showS3Secret ? t('settings.hideSecretKey') : t('settings.showSecretKey')} onClick={() => setShowS3Secret(v => !v)}>
                       {showS3Secret ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -506,8 +531,8 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
               </div>}
 
               {bed.provider === 'github' && <div className="mac-group settings-form">
-                <Field label={t('settings.repositoryOwnerRepo')}>
-                  <input className="mac-row-input" type="text" value={bed.github.repo} placeholder="username/note-images"
+                <Field issue={issue('repo')} label={t('settings.repositoryOwnerRepo')}>
+                  <input {...control('repo')} className="mac-row-input" type="text" value={bed.github.repo} placeholder="username/note-images"
                     onChange={event => patchGithub({ repo: event.target.value })} />
                 </Field>
                 <Field label={t('settings.branch')}>
@@ -518,9 +543,9 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                   <input className="mac-row-input" type="text" value={bed.github.pathPrefix} placeholder="images/{year}/{month}"
                     onChange={event => patchGithub({ pathPrefix: event.target.value })} />
                 </Field>
-                <Field label={t('imageHosting.personalAccessToken')}>
+                <Field issue={issue('token')} label={t('imageHosting.personalAccessToken')}>
                   <div className="settings-secret-input">
-                    <input className="mac-row-input" type={showGithubToken ? 'text' : 'password'} value={bed.github.token} placeholder="ghp_... / github_pat_..." autoComplete="off" spellCheck={false}
+                    <input {...control('token')} className="mac-row-input" type={showGithubToken ? 'text' : 'password'} value={bed.github.token} placeholder="ghp_... / github_pat_..." autoComplete="off" spellCheck={false}
                       onChange={event => patchGithub({ token: event.target.value })} />
                     <button type="button" aria-label={showGithubToken ? t('settings.hideToken') : t('settings.showToken')} onClick={() => setShowGithubToken(v => !v)}>
                       {showGithubToken ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -549,8 +574,8 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                       ))}
                     </span>
                   </div>
-                  <Field label={t('settings.uploadApiUrl')}>
-                    <input className="mac-row-input" type="url" value={bed.custom.endpoint} placeholder={endpointHint ? t(endpointHint) : 'https://api.example.com/upload'}
+                  <Field issue={issue('endpoint')} label={t('settings.uploadApiUrl')}>
+                    <input {...control('endpoint')} className="mac-row-input" type="url" value={bed.custom.endpoint} placeholder={endpointHint ? t(endpointHint) : 'https://api.example.com/upload'}
                       onChange={event => patchCustom({ endpoint: event.target.value })} />
                   </Field>
                   <Field label={t('settings.requestMethod')}>
@@ -576,18 +601,18 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
                     <input className="mac-row-input" type="text" value={bed.custom.responseUrlPath} placeholder="data.links.url"
                       onChange={event => patchCustom({ responseUrlPath: event.target.value })} />
                   </Field>
-                  <Field stack label={<>{t('settings.customRequestHeadersJson')}
+                  <Field issue={issue('headersJson')} stack label={<>{t('settings.customRequestHeadersJson')}
                     {!emptyJson(bed.custom.headersJson) && <button type="button" className="text-button settings-reveal"
                       aria-pressed={showHeaders} onClick={event => { event.preventDefault(); setShowHeaders(value => !value); }}>
                       {showHeaders ? <EyeOff size={12} /> : <Eye size={12} />}{showHeaders ? t('settings.hide') : t('common.show')}
                     </button>}</>}>
                     {/* Request headers usually carry the token, so they are masked like the other secrets. */}
-                    <textarea rows={3} spellCheck={false} autoComplete="off" value={bed.custom.headersJson} placeholder='{"Authorization": "Bearer ..."}'
+                    <textarea {...control('headersJson')} rows={3} spellCheck={false} autoComplete="off" value={bed.custom.headersJson} placeholder='{"Authorization": "Bearer ..."}'
                       className={'mac-row-input' + (!showHeaders && !emptyJson(bed.custom.headersJson) ? ' is-masked' : '')}
                       onChange={event => patchCustom({ headersJson: event.target.value })} />
                   </Field>
-                  <Field stack label={t('settings.extraFormOrJsonFields')}>
-                    <textarea className="mac-row-input" rows={3} spellCheck={false} value={bed.custom.extraFieldsJson} placeholder="{}"
+                  <Field issue={issue('extraFieldsJson')} stack label={t('settings.extraFormOrJsonFields')}>
+                    <textarea {...control('extraFieldsJson')} className="mac-row-input" rows={3} spellCheck={false} value={bed.custom.extraFieldsJson} placeholder="{}"
                       onChange={event => patchCustom({ extraFieldsJson: event.target.value })} />
                   </Field>
                   <Field stack label={t('settings.customUrlPrefixForRelativePathsOptional')}>
@@ -702,11 +727,14 @@ export function SettingsDialog({ open, onOpenChange, settings, vault, session, o
 }
 
 /** A labelled control on one row. `stack` puts the control under its label, for values that need the full width. */
-function Field({ label, hint, stack, children }: { label: ReactNode; hint?: string; stack?: boolean; children: ReactNode }) {
-  return <label className={stack ? 'mac-row mac-row-stack' : 'mac-row'}>
+function Field({ label, hint, stack, issue, children }: {
+  label: ReactNode; hint?: string; stack?: boolean; issue?: { field: HostField; text?: string; visible: boolean }; children: ReactNode;
+}) {
+  return <><label className={stack ? 'mac-row mac-row-stack' : 'mac-row'} htmlFor={issue && 'host-input-' + issue.field}>
     <span className="mac-row-label">{label}{hint && <small>{hint}</small>}</span>
     {children}
-  </label>;
+  </label>{issue?.text && <p id={'host-error-' + issue.field} className="settings-field-error" role={issue.visible ? 'alert' : undefined}
+    aria-hidden={issue.visible ? undefined : true}>{issue.text}</p>}</>;
 }
 
 function SoftwareUpdates({ updater, showDetails }: { updater: DesktopUpdate | null; showDetails: (opener: HTMLButtonElement) => void }) {

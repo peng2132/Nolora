@@ -5,7 +5,7 @@ import { markdown } from '@codemirror/lang-markdown';
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting, syntaxTree } from '@codemirror/language';
 import { search } from '@codemirror/search';
 import {
-  Annotation, Compartment, EditorSelection, EditorState, Transaction, type Extension,
+  Annotation, Compartment, EditorSelection, EditorState, StateField, Transaction, type Extension,
 } from '@codemirror/state';
 import { EditorView, drawSelection, highlightActiveLine, keymap } from '@codemirror/view';
 import type { SyntaxNode } from '@lezer/common';
@@ -307,7 +307,7 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
           : EditorSelection.single(startAt),
         extensions: [
           history({ joinToEvent: (transaction, adjacent) => adjacent || transaction.annotation(blockWrite) === true }),
-          indentOnInput(), bracketMatching(), uploadField,
+          indentOnInput(), bracketMatching(), uploadField, pendingEmphasis,
           markdown({ extensions: [GFM, wikiLinks] }),
           language.current.of(editorLanguage()),
           syntaxHighlighting(highlighting), search({ top: true, createPanel: createNoteSearchPanel }),
@@ -520,28 +520,79 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
 
 type Format = 'bold' | 'italic' | 'strike' | 'heading' | 'list' | 'task' | 'quote' | 'code' | 'link';
 
+// Empty delimiter pairs become Markdown emphasis only after the first character is typed.
+const formatAtCaret = Annotation.define<boolean>();
+const pendingEmphasis = StateField.define<boolean>({
+  create: () => false,
+  update: (active, tr) => tr.annotation(formatAtCaret) ?? (tr.docChanged || tr.selection ? false : active),
+});
+
+function adjacentEmphasis(state: EditorState, range: { from: number; to: number }, kind: 'bold' | 'italic') {
+  let before = 0, after = 0;
+  while (before < 3 && range.from > before && state.sliceDoc(range.from - before - 1, range.from - before) === '*') before++;
+  while (after < 3 && state.sliceDoc(range.to + after, range.to + after + 1) === '*') after++;
+  const stars = Math.min(before, after), size = kind === 'bold' ? 2 : 1;
+  if (kind === 'bold' ? stars < 2 : stars % 2 !== 1) return null;
+  return { container: null, start: { from: range.from - size, to: range.from }, end: { from: range.to, to: range.to + size } };
+}
+
+/** The enclosing Markdown delimiter pair, including nested asterisks and underscores. */
+export function emphasisAt(state: EditorState, range: { from: number; to: number }, kind: 'bold' | 'italic') {
+  if (range.from === range.to && state.field(pendingEmphasis, false) && !insideCode(state, range.from)) {
+    const empty = adjacentEmphasis(state, range, kind);
+    if (empty) return empty;
+  }
+  const name = kind === 'bold' ? 'StrongEmphasis' : 'Emphasis';
+  for (let node: SyntaxNode | null = syntaxTree(state).resolveInner(range.from, 1); node; node = node.parent) {
+    if (node.name !== name) continue;
+    const start = node.firstChild, end = node.lastChild;
+    if (!start || !end || start.to > range.from || range.to > end.from) continue;
+    // In ***text*** either style can be split as the innermost delimiter.
+    const inner = start.nextSibling;
+    if (inner?.name === 'StrongEmphasis' && inner.from === start.to && inner.to === end.from
+      && inner.firstChild && inner.lastChild && inner.firstChild.to <= range.from && range.to <= inner.lastChild.from
+      && state.sliceDoc(start.from, inner.firstChild.to) === state.sliceDoc(start.from, start.to).repeat(3)) {
+      return { container: inner, start: { from: inner.firstChild.to - 1, to: inner.firstChild.to }, end: { from: inner.lastChild.from, to: inner.lastChild.from + 1 } };
+    }
+    return { container: node, start, end };
+  }
+  return null;
+}
+
 export function applyMarkdown(view: EditorView | null, kind: Format) {
   if (!view || view.composing || view.state.readOnly) return;
   const { state } = view;
   if (kind === 'bold' || kind === 'italic') {
-    // `*` and `**` nest, so count the asterisks around the selection instead of comparing text:
-    // one or three mean italic is on, two or three mean bold is on.
     const size = kind === 'bold' ? 2 : 1;
+    const marker = '*'.repeat(size);
     view.dispatch(state.changeByRange(range => {
-      let before = 0, after = 0;
-      while (before < 3 && range.from - before > 0 && state.sliceDoc(range.from - before - 1, range.from - before) === '*') before++;
-      while (after < 3 && state.sliceDoc(range.to + after, range.to + after + 1) === '*') after++;
-      const stars = Math.min(before, after);
-      const on = kind === 'bold' ? stars >= 2 : stars % 2 === 1;
-      const marker = '*'.repeat(size);
-      return on ? {
-        changes: [{ from: range.from - size, to: range.from }, { from: range.to, to: range.to + size }],
-        range: EditorSelection.range(range.from - size, range.to - size),
-      } : {
+      const pair = emphasisAt(state, range, kind) ?? adjacentEmphasis(state, range, kind);
+      if (pair) {
+        const opening = { from: pair.start.from, to: pair.start.to }, closing = { from: pair.end.from, to: pair.end.to };
+        // Keep the rest of a formatted run when only part of its text was selected.
+        if (!range.empty && (range.from > opening.to || range.to < closing.from)) {
+          // A cut through a link or another inline token must leave that token intact.
+          const first = pair.container?.childAfter(range.from), last = pair.container?.childBefore(range.to);
+          const leftEdge = first && first.from < range.from ? first.from : range.from;
+          const rightEdge = last && last.to > range.to ? last.to : range.to;
+          const left = state.sliceDoc(opening.to, leftEdge).trimEnd();
+          const right = state.sliceDoc(rightEdge, closing.from).trimStart();
+          const from = opening.to + left.length, to = closing.from - right.length;
+          const changes = state.changes([
+            { ...opening, insert: left ? marker : '' }, ...(left ? [{ from, insert: marker }] : []),
+            ...(right ? [{ from: to, insert: marker }] : []), { ...closing, insert: right ? marker : '' },
+          ]);
+          const start = changes.mapPos(range.from, 1);
+          return { changes, range: EditorSelection.range(start + range.anchor - range.from, start + range.head - range.from) };
+        }
+        const changes = state.changes([opening, closing]);
+        return { changes, range: range.map(changes) };
+      }
+      return {
         changes: [{ from: range.from, insert: marker }, { from: range.to, insert: marker }],
-        range: EditorSelection.range(range.from + size, range.to + size),
+        range: EditorSelection.range(range.anchor + size, range.head + size),
       };
-    }));
+    }), { annotations: formatAtCaret.of(state.selection.ranges.every(range => range.empty)) });
     view.focus();
     return;
   }

@@ -33,7 +33,7 @@ export const note = (path, title = path.replace(/.*\/|\.md$/g, '')) => ({
 // The desktop IPC is the only replaced boundary. React, Radix, CodeMirror and the search worker are real.
 function installHost(spec) {
   const sessionId = 'regression-vault';
-  const defaultPath = spec.notes[0].path;
+  const defaultPath = spec.notes[0]?.path ?? null;
   const preferences = { recent: [], favorites: [], folderOrder: [], lastPath: defaultPath, draftId: null };
   const notes = spec.notes.map(item => ({ ...item }));
   const folders = [...spec.folders];
@@ -44,8 +44,8 @@ function installHost(spec) {
     writable: true, recovered: false, problem: null,
   });
   const workspace = () => ({
-    vault: { vaultId: 'fixture', sessionId, name: 'Regression fixture', path: '/fixture', writable: true, preferences },
-    document: documentAt(defaultPath), notice: null,
+    vault: { vaultId: 'fixture', sessionId, name: spec.vaultName ?? 'Regression fixture', path: '/fixture', writable: true, preferences },
+    document: defaultPath ? documentAt(defaultPath) : null, notice: null,
   });
   const callbacks = new Map();
   const events = new Map();
@@ -189,7 +189,7 @@ export async function withPage(spec, run) {
   }, spec.languages);
   try {
     await page.goto(origin);
-    await page.locator(spec.firstLaunch ? '.library-welcome button' : '.cm-content').waitFor();
+    await page.locator(spec.firstLaunch ? '.library-welcome button' : spec.notes?.length === 0 ? '.empty-document' : '.cm-content').waitFor();
     await run(page, requests);
     assert.deepEqual(await page.evaluate(() => window.fixture.unexpected), []);
     assert.deepEqual(errors, []);

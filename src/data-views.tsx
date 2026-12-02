@@ -1,6 +1,6 @@
-import { memo, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, ImageIcon, Inbox, Plus, Trash2, X } from 'lucide-react';
+import { CalendarDays, ChartNoAxesColumn, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, ExternalLink, ImageIcon, Inbox, Plus, Trash2, X } from 'lucide-react';
 import { BlockImage } from './block-image';
 import { useCommitOnSave, type BlockImages } from './block-workspace';
 import { CellView, composing, FieldIcon, Rating, Tag } from './data-cells';
@@ -30,6 +30,72 @@ function Paged<T>({ items, step, children }: { items: T[]; step: number; childre
       {t('data.showMoreRecords', { count: Math.min(step * 2, rest) })}<span>{t('data.moreRecords', { count: rest })}</span>
     </button>}
   </>;
+}
+
+type MonthlyProps = { fields: DataField[]; initialField?: string; primary: DataField; rows: DataRecord[]; onExpand(id: string): void };
+
+function MonthlyRows({ fields, initialField, primary, rows, onExpand }: MonthlyProps) {
+  const [selected, setSelected] = useState(initialField ?? fields[0].id);
+  const [expanded, setExpanded] = useState<string | null>(null);
+  const field = fields.find(item => item.id === selected) ?? fields[0];
+  const months = useMemo(() => {
+    const groups = new Map<string, DataRecord[]>();
+    for (const record of rows) {
+      const date = record.values[field.id];
+      const month = validDate(date) ? date.slice(0, 7) : '';
+      const list = groups.get(month);
+      if (list) list.push(record);
+      else groups.set(month, [record]);
+    }
+    return [...groups].sort(([a], [b]) => b.localeCompare(a));
+  }, [rows, field.id]);
+  const peak = months.reduce((largest, [, items]) => Math.max(largest, items.length), 1);
+  return <>
+    <div className="monthly-heading"><h3>{t('data.monthlyReport')}</h3>
+      {fields.length > 1 ? <select className="block-control" aria-label={t('data.dateField')} value={field.id}
+        onChange={event => { setSelected(event.target.value); setExpanded(null); }}>
+        {fields.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+      </select> : <span>{field.name}</span>}
+    </div>
+    <div className="monthly-groups">
+      {months.map(([month, items]) => {
+        const label = month ? formatDate(new Date(month + '-01T12:00:00Z'), { year: 'numeric', month: 'short', timeZone: 'UTC' }) : t('data.noDateScheduled');
+        return <div key={month} className="monthly-group">
+          <button type="button" className="monthly-bucket" aria-expanded={expanded === month}
+            aria-label={t('data.recordsOnDate', { date: label, count: items.length })} onClick={() => setExpanded(expanded === month ? null : month)}>
+            <ChevronRight size={13} /><span>{label}</span>
+            <span className="monthly-track" aria-hidden="true"><i style={{ width: items.length / peak * 100 + '%' }} /></span>
+            <strong>{formatNumber(items.length)}</strong>
+          </button>
+          {expanded === month && <div className="monthly-records">
+            <Paged items={items} step={30}>{item => <button type="button" key={item.id} onClick={() => onExpand(item.id)}>
+              <span>{cellText(primary, item.values[primary.id]) || t('data.untitledRecord')}</span>
+              {month && <small>{String(item.values[field.id]).slice(5)}</small>}
+            </button>}</Paged>
+          </div>}
+        </div>;
+      })}
+      {!months.length && <p>{t('data.noMatchingRecords')}</p>}
+    </div>
+  </>;
+}
+
+export function MonthlyReport(props: MonthlyProps) {
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const openingRecord = useRef(false);
+  return <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Trigger asChild><button ref={trigger} type="button" className="data-tool"><ChartNoAxesColumn size={15} />{t('data.monthlyReport')}</button></Popover.Trigger>
+    <Popover.Portal><Popover.Content align="end" sideOffset={6} collisionPadding={12} aria-label={t('data.monthlyReport')} className="popover data-tool-panel monthly-report"
+      onCloseAutoFocus={event => {
+        if (!openingRecord.current) return;
+        openingRecord.current = false;
+        const title = trigger.current?.closest('.data-workspace')?.querySelector<HTMLElement>('.record-drawer .record-title');
+        if (title) { event.preventDefault(); title.focus(); }
+      }}>
+      <MonthlyRows {...props} onExpand={id => { openingRecord.current = true; setOpen(false); props.onExpand(id); }} />
+    </Popover.Content></Popover.Portal>
+  </Popover.Root>;
 }
 
 /** Memoised on stable props (field list, record, callbacks taking the id), so an edit re-renders one card, not the board. */

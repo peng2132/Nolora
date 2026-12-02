@@ -239,14 +239,15 @@ fn verified_index(
     let mut visible = 0;
     let mut replaced = Vec::new();
     let mut skipped = 0;
+    let mut bytes = Vec::new();
     let failures = library::walk_versions(&vault.root, workers, &live, |_| {}, |dir, path, version, reliable| {
         let stable = version.can_reuse();
         stable_versions &= reliable && stable;
         let previous = current.paths.get(path).map(|&at| (at, &current.notes[at]));
-        let note = library::read_indexed_note(dir, path, version, previous.map(|(_, note)| note));
+        let note = library::read_indexed_note(dir, path, version, previous.map(|(_, note)| note), &mut bytes);
         skipped += u32::from(note.revision.is_none());
         if let Some((at, old)) = previous {
-            if old.version == Some(version) && **old == *note {
+            if old.version == Some(version) && (Arc::ptr_eq(old, &note) || **old == *note) {
                 seen[at] = true;
                 visible += 1;
                 return;
@@ -598,6 +599,14 @@ fn scan_note(
         Ok(text) => text,
         Err(_) => Cow::Owned(crate::documents::decode_any(bytes)?.0),
     };
+    // Queries are newline-free literals. A miss anywhere in already normalized
+    // text also misses every line. Bound the probe to keep cancellation responsive.
+    if text.len() <= 64 * 1024 && !matcher.is_match(text.as_bytes()).map_err(io::Error::other)?
+        && (text.is_ascii() || is_nfc(&text))
+    {
+        if !live() { return Err(io::Error::from(io::ErrorKind::Interrupted).into()); }
+        return Ok(BodyMatches { lines: Vec::new(), front_matter_lines: 0 });
+    }
     Ok(search_lines(&text, matcher, limit, live)?)
 }
 

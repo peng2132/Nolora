@@ -210,7 +210,7 @@ proptest! {
         {
             let mut catalog = vault.catalog.lock().unwrap();
             catalog.notes = Arc::new(vec![library::read_indexed_note(
-                &vault.root, name, library::file_version(&vault.root, name).unwrap(), None,
+                &vault.root, name, library::file_version(&vault.root, name).unwrap(), None, &mut Vec::new(),
             )]);
             catalog.generation = 41;
             catalog.indexing = false;

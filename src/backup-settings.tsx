@@ -1,11 +1,38 @@
-import { useState } from 'react';
-import { ArchiveRestore, LoaderCircle, RefreshCw } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ArchiveRestore, Check, CircleCheck, Copy, LoaderCircle, RefreshCw } from 'lucide-react';
 import { FolderOpenIcon } from './icons';
 import { backupNow, updateBackup, useBackupConfig } from './backups';
 import { desktop } from './desktop';
 import { formatDate, t } from './i18n';
 import { ToggleRow } from './style-controls';
 import { problem, type Vault } from './types';
+
+function CopyPathButton({ path, report }: { path: string; report(message: string): void }) {
+  const [copied, setCopied] = useState(false);
+  const attempt = useRef(0);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => { attempt.current++; window.clearTimeout(timer.current); }, []);
+
+  async function copy() {
+    const id = ++attempt.current;
+    window.clearTimeout(timer.current);
+    try {
+      await desktop.copyText(path);
+      if (id !== attempt.current) return;
+      report('');
+      setCopied(true);
+      timer.current = window.setTimeout(() => setCopied(false), 1800);
+    } catch (error) {
+      if (id !== attempt.current) return;
+      setCopied(false);
+      report(problem(error).message);
+    }
+  }
+  return <button type="button" className="button copy-restored-path" data-copied={copied} onClick={() => void copy()}>
+    {copied ? <Check size={14} /> : <Copy size={14} />}
+    <span><span aria-hidden={copied}>{t('common.copyPath')}</span><span aria-hidden={!copied}>{t('code.copied')}</span></span>
+  </button>;
+}
 
 /** 自动备份 and 从备份恢复, in Settings → 存储与备份. */
 export function BackupSettings({ vault, session, disabled, flush, notify, onOpenRestored }: {
@@ -14,14 +41,17 @@ export function BackupSettings({ vault, session, disabled, flush, notify, onOpen
 }) {
   const config = useBackupConfig(vault.vaultId);
   const [busy, setBusy] = useState(false);
+  const [picking, setPicking] = useState(false);
   const [restored, setRestored] = useState<{ path: string; files: number } | null>(null);
   const [note, setNote] = useState('');
 
-  async function pick() {
+  async function pick(enable = false) {
+    setPicking(true);
     try {
       const dir = await desktop.pickBackupDir();
-      if (dir) updateBackup(vault.vaultId, { dir, failed: 0, error: '' });
+      if (dir) updateBackup(vault.vaultId, { dir, failed: 0, error: '', ...(enable ? { enabled: true } : {}) });
     } catch (error) { setNote(problem(error).message); }
+    finally { setPicking(false); }
   }
 
   async function now() {
@@ -50,16 +80,16 @@ export function BackupSettings({ vault, session, disabled, flush, notify, onOpen
   return <>
     <h4 className="mac-section-title">{t('backup.automaticBackups')}</h4>
     <div className="mac-group">
-      <ToggleRow label={t('backup.backUpEntireLibraryZipOnSchedule')} checked={config.enabled} disabled={disabled}
+      <ToggleRow label={t('backup.backUpEntireLibraryZipOnSchedule')} checked={config.enabled} disabled={disabled || picking}
         onChange={enabled => {
-          updateBackup(vault.vaultId, { enabled });
-          if (enabled && !config.dir) void pick();
+          if (enabled && !config.dir) void pick(true);
+          else updateBackup(vault.vaultId, { enabled });
         }} />
       <div className="mac-row">
         {config.dir
           ? <code className="settings-path" title={config.dir}>{config.dir}</code>
           : <span className="mac-row-label mac-row-empty">{t('backup.noBackupFolderSelected')}</span>}
-        <button type="button" className="button" disabled={disabled} onClick={() => void pick()}><FolderOpenIcon size={13} />{t('backup.choose')}</button>
+        <button type="button" className="button" disabled={disabled || picking} onClick={() => void pick()}><FolderOpenIcon size={13} />{t('backup.choose')}</button>
       </div>
       <label className="mac-row">
         <span className="mac-row-label">{t('backup.frequency')}</span>
@@ -88,11 +118,11 @@ export function BackupSettings({ vault, session, disabled, flush, notify, onOpen
         {busy ? <LoaderCircle size={14} className="spin" /> : <RefreshCw size={14} />}{t('backup.backUpNow')}
       </button>
     </div>
-    {restored && <div className="settings-confirm" role="status">
-      <strong>{t('backup.restoredFiles', { count: restored.files, path: restored.path })}</strong>
+    {restored && <div className="settings-confirm restored-backup" role="status">
+      <strong><CircleCheck size={16} /><span>{t('backup.restoredFiles', { count: restored.files, path: restored.path })}</span></strong>
       <p className="settings-note-tip">{t('backup.restoredFilesInNewFolderYourCurrent')}</p>
       <div className="settings-actions">
-        <button type="button" className="button" onClick={() => void desktop.copyText(restored.path)}>{t('common.copyPath')}</button>
+        <CopyPathButton key={restored.path} path={restored.path} report={setNote} />
         {onOpenRestored && <button type="button" className="button primary" onClick={() => { const path = restored.path; setRestored(null); onOpenRestored(path); }}>{t('backup.openAsLibrary')}</button>}
       </div>
     </div>}

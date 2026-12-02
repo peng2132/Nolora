@@ -1,9 +1,11 @@
 import { t } from './i18n';
 import { useMemo, useRef, useState } from 'react';
+import * as Popover from '@radix-ui/react-popover';
+import * as Toolbar from '@radix-ui/react-toolbar';
 import { Check, GripVertical, Plus, Trash2, TriangleAlert } from 'lucide-react';
 import { composing, FieldIcon, Tag } from './data-cells';
 import { checkFormula, fieldReference, functionHelp } from './data-formula';
-import { fieldTypes, hasOptions, manyOptions, option, optionColors, type DataField, type FieldType, type SelectOption } from './data-model';
+import { fieldTypes, hasOptions, manyOptions, option, optionColors, type DataField, type FieldType, type OptionColor, type SelectOption } from './data-model';
 import { modifier } from './desktop';
 import { IconButton } from './ui';
 
@@ -43,6 +45,29 @@ export function pickAt(field: DataField, query: string, index: number): SelectOp
   const options = (field.options ?? []).filter(item => item.name.toLowerCase().includes(term.toLowerCase()));
   if (index < options.length) return options[index] ?? null;
   return term && !(field.options ?? []).some(item => item.name === term) ? term : null;
+}
+
+function OptionColorPicker({ item, onPick }: { item: SelectOption; onPick(color: OptionColor): void }) {
+  const [open, setOpen] = useState(false);
+  const selected = useRef<HTMLButtonElement>(null);
+  return <Popover.Root open={open} onOpenChange={setOpen}>
+    <Popover.Trigger asChild>
+      <button type="button" className="field-color-trigger" aria-label={[item.name, t('data.changeColor'), t(`color.${item.color}`)].join(' · ')}>
+        <span className="field-option-color" data-color={item.color} />
+      </button>
+    </Popover.Trigger>
+    <Popover.Portal><Popover.Content className="field-color-palette" aria-label={t('data.changeColor')} sideOffset={5} collisionPadding={8}
+      onOpenAutoFocus={event => { event.preventDefault(); selected.current?.focus(); }}
+      onKeyDown={event => { if (event.key === 'Escape') event.stopPropagation(); }}>
+      <Toolbar.Root aria-label={t('data.changeColor')} loop>
+        {optionColors.map(color => <Toolbar.Button key={color} type="button" className="field-color-choice" title={t(`color.${color}`)}
+          aria-label={t(`color.${color}`)} aria-pressed={item.color === color} ref={item.color === color ? selected : undefined}
+          onClick={() => { onPick(color); setOpen(false); }}>
+          <span className="field-option-color" data-color={color}>{item.color === color && <Check size={12} strokeWidth={3} />}</span>
+        </Toolbar.Button>)}
+      </Toolbar.Root>
+    </Popover.Content></Popover.Portal>
+  </Popover.Root>;
 }
 
 const typeOrder: FieldType[] = ['text', 'number', 'select', 'multi', 'person', 'date', 'checkbox', 'url', 'rating', 'progress', 'image', 'formula'];
@@ -182,9 +207,7 @@ export function FieldEditor({ field, primary, fields = [], suggest, loss, onSave
           }}>
           <span className="field-option-grip" draggable onDragStart={event => { event.dataTransfer.effectAllowed = 'move'; setDragging(index); }}
             onDragEnd={() => setDragging(null)} aria-hidden="true"><GripVertical size={14} /></span>
-          <button type="button" className="field-option-color" data-color={item.color} aria-label={t('data.changeColor')}
-            onClick={() => setOptions(options.map(entry => entry.id === item.id
-              ? { ...entry, color: optionColors[(optionColors.indexOf(entry.color) + 1) % optionColors.length] } : entry))} />
+          <OptionColorPicker item={item} onPick={color => setOptions(options.map(entry => entry.id === item.id ? { ...entry, color } : entry))} />
           <input value={item.name} maxLength={40} aria-label={t('data.option', { value: (index + 1) })}
             onChange={event => setOptions(options.map(entry => entry.id === item.id ? { ...entry, name: event.target.value } : entry))} />
           <IconButton label={t('data.removeOption')} onClick={() => setOptions(options.filter(entry => entry.id !== item.id))}><Trash2 size={13} /></IconButton>

@@ -1,10 +1,10 @@
 import { useState } from 'react';
-import { Folder } from 'lucide-react';
+import { FolderPicker } from './folder-picker';
 import { t } from './i18n';
 import type { BulkAction } from './navigation';
 import type { NoteTarget } from './note-actions';
 import type { Moves } from './relink-notes';
-import { fileName, folderName, type Note } from './types';
+import { folderName, type Note } from './types';
 import { Modal } from './ui';
 
 export type MoveBatch = { moves: Moves; warnings: string[] };
@@ -76,17 +76,11 @@ export function useBulkActions({ vaultName, folders, target, move, trash, favori
     else void favoriteAll(paths);
   }
 
-  const targets = ['', ...[...folders].sort((a, b) => a.localeCompare(b, 'zh-CN'))];
+  const firstFolder = moving?.length ? folderName(moving[0]) : undefined;
+  const current = moving?.every(path => folderName(path) === firstFolder) ? firstFolder : undefined;
   const dialogs = <>
-    <Modal open={!!moving} onOpenChange={value => { if (!value) setMoving(null); }} title={t('bulk.moveTo', { count: moving?.length ?? 0 })}>
-      <div className="dialog-list folder-choices">{moving && targets.map(folder => {
-        const all = moving.every(path => folderName(path) === folder);
-        return <button key={folder || '/'} disabled={working || all} style={{ paddingInlineStart: 10 + (folder ? folder.split('/').length : 0) * 14 }}
-          onClick={() => void moveAll(moving, folder)}>
-          <Folder size={17} />{folder ? fileName(folder) : vaultName}{all && <small>{t('app.currentLocation')}</small>}
-        </button>;
-      })}</div>
-    </Modal>
+    {moving && <FolderPicker title={t('bulk.moveTo', { count: moving.length })} folders={folders} root={vaultName}
+      current={current} busy={working} onPick={folder => void moveAll(moving, folder)} onClose={() => setMoving(null)} />}
     <Modal open={!!trashing} onOpenChange={value => { if (!value) setTrashing(null); }} title={t('note.trash')}
       description={trashing ? t('bulk.confirmTrash', { count: trashing.length }) : undefined}>
       <div className="dialog-actions"><button className="button" onClick={() => setTrashing(null)}>{t('common.cancel')}</button>

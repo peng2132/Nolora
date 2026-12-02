@@ -243,7 +243,7 @@ test('UI16 · a revision-only update preserves ties after changing sort', async 
       sessionId: 'regression-vault', generation: 2, index: 1, note: { ...second, revision: 'new' },
     }), second);
     await layoutTick(page);
-    const sort = page.getByRole('button', { name: 'Sort', exact: true });
+    const sort = page.locator('.list-header').getByRole('button', { name: /^(Sort|List options)$/ });
     for (const label of ['By note name', 'By last modified']) {
       await sort.click();
       await page.getByRole('menuitem', { name: label }).click();
@@ -296,6 +296,110 @@ const openStorage = async page => {
   await page.locator('.sidebar-settings').click();
   await page.getByRole('button', { name: 'Storage & backup' }).click();
 };
+
+test('Ctrl+K finds available actions, leaves IME confirmation alone and opens the chosen dialog', async () => {
+  await withPage({ platform: 'Win32', locale: 'zh-CN' }, async page => {
+    await intercept(page, [{ command: 'list_versions', result: [] }]);
+    await page.keyboard.press('Control+k');
+    const box = page.getByRole('combobox');
+    const palette = page.locator('.search-dialog');
+    await palette.getByRole('button', { name: '全部', pressed: true }).waitFor();
+    await box.fill('＞导出');
+    assert.deepEqual(await palette.getByRole('option').allInnerTexts(), ['导出为 PDF', '导出为 HTML']);
+    await box.press('ArrowDown');
+    assert.equal(await palette.getByRole('option', { selected: true }).textContent(), '导出为 HTML');
+    await box.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    assert.equal(await palette.isVisible(), true);
+    await box.fill('>历史');
+    await box.press('Enter');
+    await page.getByRole('dialog', { name: '历史版本' }).waitFor();
+    assert.equal((await calls(page, 'start_search')).length, 0);
+    await page.keyboard.press('Escape');
+    await page.keyboard.press('Control+k');
+    await palette.getByRole('button', { name: '全部', pressed: true }).waitFor();
+    await palette.getByRole('button', { name: '操作' }).click();
+    await palette.getByRole('option', { name: /今天的日记/ }).getByText('Ctrl+Shift+D').waitFor();
+    await box.fill('nothing matches this');
+    await palette.getByText('没有匹配的操作').waitFor();
+    await box.fill('Startup');
+    await palette.getByRole('button', { name: '标题', exact: true }).click();
+    await palette.getByRole('option', { name: /Startup/ }).click();
+    assert.ok(await editor(page).isVisible());
+  });
+});
+
+test('An empty library offers only applicable commands and reaching settings works from the keyboard', async () => {
+  await withPage({ platform: 'Win32', notes: [] }, async page => {
+    await page.keyboard.press('Control+k');
+    const box = page.getByRole('combobox');
+    await box.fill('>');
+    await page.getByRole('option', { name: /New note/ }).waitFor();
+    assert.equal(await page.getByRole('option', { name: /export|history/i }).count(), 0);
+    await box.fill('>settings');
+    await box.press('Enter');
+    await page.locator('.settings-modal').waitFor();
+  });
+});
+
+test('History previews exact restore counts, waits for a selected version and restores in one undo', async () => {
+  const current = '# River\nToday\nEnd', earlier = '# River\nMorning\nEvening\nEnd';
+  await withPage({ platform: 'Win32', documents: { 'Startup.md': current } }, async page => {
+    await intercept(page, [
+      { command: 'list_versions', result: ['current', 'earlier'].map((id, i) => ({ id, time: 1796000000000 - i * 80000, kind: 'save', bytes: 40 })) },
+      { command: 'read_version', where: { id: 'current' }, result: current },
+      { command: 'read_version', where: { id: 'earlier' }, hold: true },
+    ]);
+    await shell(page, 'history');
+    const modal = page.locator('.history-modal');
+    const action = modal.getByRole('button', { name: 'Restore this version' });
+    await modal.getByText('Identical to current content').waitFor();
+    assert.equal(await action.isDisabled(), true);
+    await modal.getByRole('option').last().click();
+    assert.equal(await action.isDisabled(), true);
+    await settle(page, 'read_version', earlier);
+    await modal.getByText('Restoring adds 2 lines and removes 1 line.').waitFor();
+    await action.click();
+    await waitingForText(page, earlier);
+    await waitForCall(page, 'save_doc');
+    assert.equal((await calls(page, 'save_doc')).at(-1).args.snapshot.text, earlier);
+    await editor(page).press('Control+z');
+    await waitingForText(page, current);
+  });
+});
+
+test('Grouped version differences explain the replacement without claiming precise line counts', async () => {
+  const lines = word => Array.from({ length: 2020 }, (_, i) => word + i).join('\n');
+  await withPage({ documents: { 'Startup.md': lines('before') } }, async page => {
+    await intercept(page, [{ command: 'list_versions', result: [{ id: 'v', time: 42, kind: 'save', bytes: 20000 }] },
+      { command: 'read_version', result: lines('after') }]);
+    await shell(page, 'history');
+    await page.getByText('Restoring replaces the highlighted passages below.').waitFor();
+    assert.equal(await page.locator('.history-modal .diff-add').count(), 2020);
+  });
+});
+
+test('Restored path confirmation follows successful clipboard writes, handles retries and keeps its width', async () => {
+  await withPage({ notes: [] }, async page => {
+    const path = 'D:\\Notes\\Restored', command = 'plugin:clipboard-manager|write_text';
+    await intercept(page, [{ command: 'vault_stats', result: stats('/fixture') }, { command: 'restore_backup', result: { path, files: 4 } }, { command, hold: true }]);
+    await openStorage(page);
+    await page.getByRole('button', { name: 'Restore from backup…' }).click();
+    const button = page.locator('.settings-confirm').getByRole('button', { name: 'Copy path' });
+    const before = (await button.boundingBox()).width;
+    await button.click();
+    await waitForCall(page, command, 'text', path);
+    assert.equal(await page.getByRole('button', { name: 'Copied' }).count(), 0);
+    await settle(page, command, null, 'Clipboard busy');
+    await page.locator('.settings-storage-status').getByText(/Clipboard busy/).waitFor();
+    await button.click();
+    await settle(page, command);
+    const copied = page.getByRole('button', { name: 'Copied', exact: true });
+    await copied.waitFor();
+    assert.equal((await copied.boundingBox()).width, before);
+    assert.equal(await page.locator('.settings-storage-status').count(), 0);
+    await button.waitFor();
+  });
+});
 
 test('UI28 · a stale orphan scan cannot become a confirmation in a different library', async () => {
   await withPage({}, async page => {
@@ -408,5 +512,143 @@ test('MOD07 · recreated paths do not inherit previous multi-selection', async (
     }), note('B.md'));
     await row.waitFor();
     assert.notEqual(await row.getAttribute('aria-pressed'), 'true');
+  });
+});
+
+test('Moving notes searches full paths and commits only the chosen destination', async () => {
+  const from = 'Inbox/Weekly.md', to = 'Work/Archive/Weekly.md', other = 'Work/Archive/Other.md', text = '# Weekly\n';
+  await withPage({ platform: 'Win32', folders: ['Inbox', 'Home', 'Home/Archive', 'Work', 'Work/Archive'],
+    notes: [note(from), note('Inbox/Other.md')], documents: { [from]: text } }, async page => {
+    await intercept(page, [
+      { command: 'move_doc', where: { to }, result: documentAt(to, text) },
+      { command: 'move_doc', where: { to: other }, result: documentAt(other, 'Test body\n') },
+    ]);
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    const rows = page.locator('.note-rows');
+    await rows.getByRole('button', { name: /Weekly/ }).first().click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Move to…' }).click();
+    const search = page.getByRole('combobox', { name: 'Search folders' });
+    assert.ok(await search.evaluate(el => el === document.activeElement));
+    assert.ok(await page.getByRole('option', { name: 'Inbox', exact: true }).isDisabled());
+    await search.fill('archive');
+    assert.equal(await page.getByRole('option').count(), 2);
+    await search.press('ArrowDown');
+    assert.equal(await page.getByRole('option', { selected: true }).getAttribute('aria-label'), 'Work/Archive');
+    await search.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    assert.equal((await calls(page, 'move_doc')).length, 0);
+    await search.press('Enter');
+    await waitForCall(page, 'move_doc', 'to', to);
+    await search.waitFor({ state: 'hidden' });
+    assert.equal(await docText(page), text);
+
+    await rows.locator('.note-row[title="Inbox/Other.md"]').click({ modifiers: ['Shift'] });
+    const moveSelection = page.locator('.selection-bar').getByRole('button', { name: 'Move to…' });
+    await moveSelection.click();
+    await page.getByRole('dialog', { name: 'Choose a folder for 2 notes' }).waitFor();
+    await search.fill('missing folder');
+    await page.getByText('No matching folders').waitFor();
+    await search.press('Escape');
+    assert.equal((await calls(page, 'move_doc')).length, 1);
+    await moveSelection.click();
+    await search.fill('Work\\Archive');
+    await search.press('Enter');
+    await waitForCall(page, 'move_doc', 'to', other);
+    assert.deepEqual((await calls(page, 'move_doc')).map(call => call.args.to), [to, other]);
+  });
+});
+
+test('The folder picker excludes descendants and disables collisions', async () => {
+  await withPage({ platform: 'Win32', folders: ['Source', 'Source/Inner', 'Full', 'Full/Source', 'Empty'] }, async page => {
+    await page.locator('[data-folder-path="Source"] > .folder-row .folder-link').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Move to', exact: true }).click();
+    assert.equal(await page.getByRole('option', { name: 'Source/Inner' }).count(), 0);
+    assert.ok(await page.getByRole('option', { name: 'Full', exact: true }).isDisabled());
+    await page.getByRole('combobox').fill('Empty');
+    await page.getByRole('option', { name: 'Empty', exact: true }).click();
+    await waitForCall(page, 'change_folder', 'to', 'Empty/Source');
+  });
+});
+
+test('Large folder pickers keep the active option mounted through scrolling, filtering and keyboard wrap', async () => {
+  const paths = Array.from({ length: 3000 }, (_, i) => 'Destinations/D' + String(i).padStart(4, '0'));
+  const last = paths.at(-1);
+  await withPage({ platform: 'Win32', folders: ['Source', 'Destinations', ...paths] }, async page => {
+    await page.locator('[data-folder-path="Source"] > .folder-row .folder-link').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Move to', exact: true }).click();
+    const field = page.getByRole('combobox');
+    const list = page.locator('.folder-choices');
+    const selected = list.locator('[aria-selected="true"]');
+    assert.ok(await list.getByRole('option').count() < 100);
+    await field.press('ArrowUp');
+    await page.waitForFunction(path => {
+      const field = document.querySelector('.folder-search input');
+      const item = document.getElementById(field.getAttribute('aria-activedescendant'));
+      const bounds = document.querySelector('.folder-choices').getBoundingClientRect();
+      return item?.getAttribute('aria-label') === path && item.getBoundingClientRect().bottom <= bounds.bottom + 1;
+    }, last);
+    assert.equal(await selected.getAttribute('aria-posinset'), await selected.getAttribute('aria-setsize'));
+    await field.press('ArrowDown');
+    assert.equal(await selected.getAttribute('aria-label'), 'Destinations');
+    await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await list.getByRole('option', { name: last, exact: true }).waitFor();
+    assert.ok(await list.getByRole('option').count() < 100);
+    await field.fill('D2999');
+    assert.equal(await selected.getAttribute('aria-setsize'), '1');
+    await field.press('Enter');
+    await waitForCall(page, 'change_folder', 'to', last + '/Source');
+  });
+});
+
+test('Automatic backup only turns on after a directory is chosen, including legacy settings', async () => {
+  await withPage({ notes: [], storage: { 'nolora.backup.fixture': JSON.stringify({ enabled: true, dir: '' }) } }, async page => {
+    await intercept(page, [{ command: 'vault_stats', result: stats('/fixture') }, { command: 'pick_backup_dir', hold: true }]);
+    await openStorage(page);
+    const toggle = page.getByRole('switch', { name: /ZIP on a schedule/ });
+    assert.equal(await toggle.isChecked(), false);
+    await page.getByText('ZIP on a schedule', { exact: false }).click();
+    await waitForCall(page, 'pick_backup_dir');
+    assert.equal(await toggle.isChecked(), false);
+    await settle(page, 'pick_backup_dir', null);
+    await page.getByRole('switch', { name: /ZIP on a schedule/, disabled: false }).waitFor();
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.press('Space');
+    await page.waitForFunction(() => window.fixture.calls.filter(v => v.command === 'pick_backup_dir').length === 2);
+    await settle(page, 'pick_backup_dir', '/fixture/Backups');
+    await page.waitForFunction(() => JSON.parse(localStorage.getItem('nolora.backup.fixture')).dir === '/fixture/Backups');
+    assert.ok(await toggle.isChecked());
+    await toggle.press('Space');
+    assert.equal(await toggle.isChecked(), false);
+  });
+});
+
+test('Image hosting identifies the invalid field before sending a test upload', async () => {
+  await withPage({}, async page => {
+    await page.locator('.sidebar-settings').click();
+    await page.getByRole('button', { name: 'Image hosting', exact: true }).click();
+    await page.getByRole('radio', { name: /GitHub repository/ }).click();
+    const repo = page.getByPlaceholder('username/note-images');
+    await repo.fill('incomplete');
+    await repo.press('Tab');
+    await page.getByText('Enter the GitHub repository as owner/repo.').waitFor();
+    assert.equal(await repo.getAttribute('aria-invalid'), 'true');
+    await repo.fill('studio/notes');
+    assert.equal(await repo.getAttribute('aria-invalid'), null);
+    await page.getByRole('radio', { name: /Custom API/ }).click();
+    await page.locator('#host-input-endpoint').fill('https://example.invalid/upload');
+    const headers = page.locator('#host-input-headersJson');
+    await headers.fill('{');
+    await page.getByRole('button', { name: 'Test upload' }).click();
+    assert.ok(await headers.evaluate(el => el === document.activeElement && !!document.getElementById(el.getAttribute('aria-describedby'))));
+    await headers.fill('{}');
+    assert.equal(await headers.getAttribute('aria-invalid'), null);
+    await page.getByRole('radio', { name: /S3-compatible storage/ }).click();
+    const endpoint = page.locator('#host-input-endpoint');
+    await endpoint.fill('https://');
+    await endpoint.press('Tab');
+    await page.getByText('The S3 endpoint is invalid.').waitFor();
+    await endpoint.fill('ftp://storage.example');
+    assert.equal(await endpoint.getAttribute('aria-invalid'), 'true');
+    await endpoint.fill('storage.example:9000/images');
+    assert.equal(await endpoint.getAttribute('aria-invalid'), null);
   });
 });

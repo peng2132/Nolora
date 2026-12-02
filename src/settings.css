@@ -88,6 +88,11 @@ button.mac-row:focus-visible { outline-offset: -2px; border-radius: 9px; }
   transition: border-color var(--dur-micro) var(--ease-standard), box-shadow var(--dur-micro) var(--ease-standard);
 }
 .mac-row-input:focus { outline: 0; border-color: var(--focus-ring); box-shadow: 0 0 0 2px var(--accent-tint); }
+.mac-row-input[aria-invalid="true"] { border-color: var(--danger); }
+.settings-field-error { margin: 0; padding: 0 12px 8px; color: var(--danger); font-size: 12px; }
+/* Reserve a focused field's message so showing it on blur doesn't move the button being pressed. */
+.settings-field-error[aria-hidden="true"] { visibility: hidden; }
+.mac-row:not(:focus-within) + .settings-field-error[aria-hidden="true"] { display: none; }
 .mac-row-input[type="number"] { width: 84px; }
 textarea.mac-row-input { height: auto; padding: 6px 8px; resize: vertical; font: 11.5px/1.45 var(--mono); }
 textarea.mac-row-input.is-masked { -webkit-text-security: disc; }
@@ -141,6 +146,13 @@ textarea.mac-row-input.is-masked { -webkit-text-security: disc; }
   border: var(--hairline) solid color-mix(in srgb, var(--danger) 40%, var(--line)); background: color-mix(in srgb, var(--danger) 6%, var(--panel));
 }
 .settings-confirm > strong { font-weight: 600; color: var(--ink); }
+.settings-confirm.restored-backup { border-color: color-mix(in srgb, var(--action) 24%, var(--line)); background: color-mix(in srgb, var(--action) 5%, var(--panel)); }
+.restored-backup > strong { display: flex; align-items: baseline; gap: 7px; overflow-wrap: anywhere; }
+.restored-backup > strong svg { align-self: flex-start; margin-top: 2px; flex: none; color: var(--action); }
+.copy-restored-path > span { display: grid; }
+.copy-restored-path > span > span { grid-area: 1 / 1; }
+.copy-restored-path > span > [aria-hidden="true"] { visibility: hidden; }
+.copy-restored-path[data-copied="true"] { color: var(--action); }
 .settings-confirm .settings-note-tip { margin: 0; padding: 0; }
 .settings-confirm-list {
   margin: 0; padding: 6px 9px; max-height: 148px; overflow-y: auto; list-style: none;
