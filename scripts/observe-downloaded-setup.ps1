@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$package = Join-Path $env:RUNNER_TEMP 'Nolora_0.1.6_x64-setup.exe'
+$package = Join-Path $env:RUNNER_TEMP 'Nolora_0.1.7_x64-setup.exe'
 $folder = Join-Path $env:RUNNER_TEMP 'DownloadedSetup'
 $app = Join-Path $folder 'Nolora.exe'
 Write-Host "Windows Authenticode status: $((Get-AuthenticodeSignature $package).Status)"

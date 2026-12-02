@@ -32,9 +32,16 @@ jobs:
           ditto "$RUNNER_TEMP/mounted-app/Nolora.app" "$RUNNER_TEMP/launch-check/Nolora.app"
           hdiutil detach "$RUNNER_TEMP/mounted-app"
           app="$RUNNER_TEMP/launch-check/Nolora.app"
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = '0.1.6'
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = '0.1.7'
           codesign --verify --deep --strict "$app"
           xcrun stapler validate "$app"
+          library="$RUNNER_TEMP/mac-notebook"
+          catalog="$HOME/Library/Application Support/app.nolora.desktop"
+          mkdir -p "$library" "$catalog"
+          library=$(cd "$library" && pwd -P)
+          jq -n --arg id "$(uuidgen)" --arg path "$library" --arg identity "$(stat -f '%d:%i' "$library")" \
+            '{active:$id,locations:[{id:$id,path:$path,identity:$identity}]}' > "$catalog/libraries.json"
+          printf '"en"\n' > "$catalog/language.json"
           executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
           open -n "$app"
           for attempt in {1..60}; do
@@ -62,6 +69,59 @@ jobs:
           if screencapture -x "$RUNNER_TEMP/launch-check/mac-desktop.png"; then
             echo 'Captured the first-launch window and desktop.'
           fi
+      - name: Create, edit and reopen notes in the installed app
+        shell: bash
+        run: |
+          set -euo pipefail
+          export TEST_NOTEBOOK="$RUNNER_TEMP/mac-notebook"
+          swift - <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          import Foundation
+          let env = ProcessInfo.processInfo.environment
+          let notebook = URL(fileURLWithPath: env["TEST_NOTEBOOK"]!)
+          let appPath = URL(fileURLWithPath: env["RUNNER_TEMP"]!).appendingPathComponent("launch-check/Nolora.app")
+          func waitFor(_ label: String, _ test: () -> Bool) {
+              for _ in 0..<100 {
+                  if test() { return }
+                  RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
+              }
+              fatalError(label)
+          }
+          func files() -> [URL] {
+              (try! FileManager.default.contentsOfDirectory(at: notebook, includingPropertiesForKeys: nil)).filter { $0.pathExtension == "md" }
+          }
+          func app() -> NSRunningApplication? {
+              NSRunningApplication.runningApplications(withBundleIdentifier: "app.nolora.desktop").first
+          }
+          func press(_ code: CGKeyCode, into running: NSRunningApplication) {
+              running.activate(options: [.activateIgnoringOtherApps])
+              waitFor("Nolora must have keyboard focus") { running.isActive }
+              for down in [true, false] {
+                  let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+                  event.flags = .maskCommand
+                  event.post(tap: .cghidEventTap)
+              }
+          }
+          let first = app()!
+          press(45, into: first)  // Command-N
+          waitFor("The first new note must reach disk") { files().count == 1 }
+          Thread.sleep(forTimeInterval: 0.8)
+          let sample = "Synthetic macOS release note"
+          NSPasteboard.general.clearContents()
+          NSPasteboard.general.setString(sample, forType: .string)
+          press(9, into: first)  // Command-V
+          func saved() -> Bool { files().contains { (try? String(contentsOf: $0, encoding: .utf8))?.contains(sample) == true } }
+          waitFor("The editor must autosave the actual pasted text") { saved() }
+          first.terminate()
+          waitFor("The original process must exit") { first.isTerminated }
+          try NSWorkspace.shared.launchApplication(at: appPath, options: [.newInstance], configuration: [:])
+          waitFor("The signed app must reopen") { app()?.isActive == true }
+          Thread.sleep(forTimeInterval: 2)
+          press(45, into: app()!)
+          waitFor("The same library must remain active after a restart") { files().count == 2 && saved() }
+          print("Created and autosaved a note in the signed desktop app; reopened the library and added a second note.")
+          SWIFT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: macos-installed-ui

@@ -7,8 +7,8 @@ import { chromium } from 'playwright';
 
 assert.equal(process.platform, 'win32');
 const site = 'https://nolora.app/';
-const name = 'Nolora_0.1.6_x64-setup.exe';
-const url = 'https://github.com/peng2132/Nolora/releases/download/v0.1.6/' + name;
+const name = 'Nolora_0.1.7_x64-setup.exe';
+const url = 'https://github.com/peng2132/Nolora/releases/download/v0.1.7/' + name;
 const sha256 = process.env.INSTALLER_SHA256;
 assert.match(sha256, /^[a-f0-9]{64}$/);
 const browser = await chromium.launch({ channel: 'msedge' });
