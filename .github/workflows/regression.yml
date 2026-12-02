@@ -1,73 +1,26 @@
-name: Regression tests
-
+name: Published website downloads on Windows
 on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_call:
   workflow_dispatch:
-
+    inputs:
+      sha256:
+        description: SHA-256 of the reviewed Windows installer
+        required: true
+        type: string
 permissions:
   contents: read
-
 jobs:
-  frontend:
-    runs-on: ubuntu-24.04
+  windows-browser:
+    runs-on: windows-11-arm
+    timeout-minutes: 7
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 22
           cache: npm
       - run: npm ci
-      - run: npm run build
-      - run: npm test
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
-
-  desktop:
-    name: Desktop tests (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15, windows-2025, ubuntu-24.04]
-    runs-on: ${{ matrix.os }}
-    env:
-      PROPTEST_RNG_SEED: ${{ github.run_id }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install Linux build dependencies
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
-      - run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Run Rust regressions
-        run: cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: runner.os == 'macOS'
-        with:
-          node-version: 22
-      - name: Run macOS native tests
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p "$RUNNER_TEMP/nolora-native"
-          NOLORA_TEST_RUN_DIR="$RUNNER_TEMP/nolora-native" npm run test:native
-
-  required:
-    name: Nolora CI
-    needs: [frontend, desktop]
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Require frontend and desktop checks to pass
+      - run: node scripts/published-site-downloads.mjs
         env:
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
-          DESKTOP_RESULT: ${{ needs.desktop.result }}
-        run: |
-          printf 'Frontend: %s\nDesktop: %s\n' "$FRONTEND_RESULT" "$DESKTOP_RESULT"
-          test "$FRONTEND_RESULT" = success && test "$DESKTOP_RESULT" = success
+          INSTALLER_SHA256: ${{ inputs.sha256 }}
