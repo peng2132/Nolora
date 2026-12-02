@@ -8,9 +8,13 @@ on:
         type: boolean
         default: false
       linux_update:
-        description: Exercise only the published Linux in-app upgrade from 0.1.7
+        description: Exercise only the published Linux in-app upgrade
         type: boolean
         default: false
+      linux_from:
+        description: Earlier Linux release to install for the update test
+        type: choice
+        options: ['0.1.7', '0.1.6']
       release_run:
         description: Run containing a signed Windows package (empty for public baseline)
         type: string
@@ -169,6 +173,7 @@ jobs:
     env:
       TEST_INSTALLER: ${{ matrix.installer }}
       TEST_VERSION: ${{ inputs.version }}
+      TEST_FROM: ${{ inputs.linux_from }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

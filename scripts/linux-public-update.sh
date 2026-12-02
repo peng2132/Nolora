@@ -1,7 +1,7 @@
 set -euo pipefail
 
 test "${GITHUB_ACTIONS:-}" = true
-test "$TEST_VERSION" = 0.1.8
+test "$TEST_VERSION" != "$TEST_FROM"
 case "$TEST_INSTALLER" in deb|AppImage) ;; *) exit 2 ;; esac
 qa="$RUNNER_TEMP/nolora-public-upgrade"
 mkdir -p "$qa/library" "$qa/config" "$qa/data/app.nolora.desktop" "$qa/cache"
@@ -16,13 +16,13 @@ mkdir -p "$XDG_DATA_HOME/app.nolora.desktop/libraries/$note_id"
 printf '{"lastPath":"Upgrade.md","recent":["Upgrade.md"],"favorites":[],"draftId":null}\n' > "$XDG_DATA_HOME/app.nolora.desktop/libraries/$note_id/preferences.json"
 printf '"en"\n' > "$XDG_DATA_HOME/app.nolora.desktop/language.json"
 
-for version in 0.1.7 "$TEST_VERSION"; do
+for version in "$TEST_FROM" "$TEST_VERSION"; do
   file="Nolora_${version}_amd64.$TEST_INSTALLER"
   url="https://github.com/peng2132/Nolora/releases/download/v$version"
   curl -fsSL --retry 3 "$url/SHA256SUMS.txt" > "$qa/sums-$version"
   hash=$(awk -v key="$file" '$2 == key || $2 == "./"key {print $1}' "$qa/sums-$version")
   [[ "$hash" =~ ^[0-9a-f]{64}$ ]]
-  if test "$version" = 0.1.7; then
+  if test "$version" = "$TEST_FROM"; then
     old="$qa/$file"
     curl -fsSL --retry 3 "$url/$file" > "$old"
     echo "$hash  $old" | sha256sum -c -

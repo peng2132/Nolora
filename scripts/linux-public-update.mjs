@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
 
-const { GITHUB_ACTIONS, TEST_APP, TEST_NOTE, TEST_VERSION, TEST_INSTALLER, TEST_DEB_NAME, TEST_UPDATED_SHA } = process.env;
+const { GITHUB_ACTIONS, TEST_APP, TEST_NOTE, TEST_FROM, TEST_VERSION, TEST_INSTALLER, TEST_DEB_NAME, TEST_UPDATED_SHA } = process.env;
 const phase = process.argv[2];
 assert.ok(GITHUB_ACTIONS === 'true' && process.platform === 'linux' && ['defer','install','reopen'].includes(phase));
 const endpoint = 'http://127.0.0.1:39148';
@@ -56,7 +56,7 @@ try {
   await waitFor('the real note',async()=>(await text('.cm-content')).includes('Release verification note.'));
   await waitFor('first launch',()=>evaluate('return !document.documentElement.dataset.intro'));
   const version=await asynchronous("const cb=arguments[arguments.length-1]; window.__TAURI_INTERNALS__.invoke('update_info').then(info=>cb(info.version),()=>cb(null));");
-  assert.equal(version,phase==='reopen' ? TEST_VERSION : '0.1.7');
+  assert.equal(version,phase==='reopen' ? TEST_VERSION : TEST_FROM);
   if (phase === 'reopen') {
     const current=await text('.cm-content');
     assert.ok(current.includes(deferred) && current.includes(modified));
