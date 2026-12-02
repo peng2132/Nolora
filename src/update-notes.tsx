@@ -2,7 +2,6 @@ import { useMemo } from 'react';
 import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { useLocale } from './i18n/use-locale';
-import { t } from './i18n';
 
 /** Selects the language from the two release-note sections included in the update manifest. */
 function releaseNotes(body: string, chinese: boolean) {
@@ -24,6 +23,5 @@ export function UpdateNotes({ body }: { body: string }) {
     ALLOWED_TAGS: ['p', 'ul', 'ol', 'li', 'strong', 'em', 'code', 'pre', 'blockquote', 'h2', 'h3', 'h4', 'br', 'hr'],
     ALLOWED_ATTR: [],
   }), [body, locale]);
-  return <div className="update-notes-body" role="region" aria-label={t('update.releaseNotes')} tabIndex={0}
-    dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div className="update-notes-body" dangerouslySetInnerHTML={{ __html: html }} />;
 }

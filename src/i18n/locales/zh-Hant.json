@@ -440,7 +440,7 @@
   "editor.heading3": "標題 3",
   "editor.imageUploadIncompleteClickRemoveLine": "圖片尚未上傳完成。按一下即可移除這一行。",
   "editor.inlineCode": "行內程式碼",
-  "editor.insertBlock": "插入區塊",
+  "editor.insertBlock": "插入內容",
   "editor.insertImage": "插入圖片",
   "editor.invalidRegex": "正規表示式有誤",
   "editor.italic": "斜體",

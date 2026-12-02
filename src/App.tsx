@@ -7,7 +7,7 @@ import { EditorView } from '@codemirror/view';
 import * as Toolbar from '@radix-ui/react-toolbar';
 import {
   ArrowLeft, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Download, FileCode,
-  Globe, Image, ImagePlus, LoaderCircle, Maximize2, Minimize2,
+  Globe, Image, ImagePlus, Info, LoaderCircle, Maximize2, Minimize2,
   PanelRight, PanelTopClose, PanelTopOpen, Printer, Redo2, Settings2, Undo2,
   Bold, Italic, List, ListChecks, Quote, Code,
 } from 'lucide-react';
@@ -191,6 +191,7 @@ export default function App() {
   }, []);
   const toastTimer = useRef(0);
   const toastDue = useRef(0);
+  const toast = useRef<HTMLDivElement>(null);
   const refreshSequence = useRef(0);
   const catalogGeneration = useRef(0);
   const doc = buffer.loaded?.document;
@@ -236,7 +237,9 @@ export default function App() {
     setMessage(text);
     window.clearTimeout(toastTimer.current);
     toastDue.current = stay ? 0 : Math.min(12000, Math.max(action ? 8000 : 4300, 2200 + text.length * 170));
-    if (!stay) toastTimer.current = window.setTimeout(() => setMessage(''), toastDue.current);
+    if (!stay && !toast.current?.matches(':hover, :focus-within')) {
+      toastTimer.current = window.setTimeout(() => setMessage(''), toastDue.current);
+    }
   }
 
   function holdToast(held: boolean) {
@@ -1547,11 +1550,11 @@ export default function App() {
           <div className="empty-document-actions">
             {(sample || vault?.writable) && <button type="button" className="button" onClick={() => newNote()}>
               <NewNoteIcon size={15} />{t('note.new')}
-              {windowsNative && <kbd aria-hidden="true">Ctrl + N</kbd>}
+              {native && <kbd aria-hidden="true">{mac ? '⌘ N' : 'Ctrl + N'}</kbd>}
             </button>}
             {vault ? <button type="button" className="button" onClick={() => openSearch()}>
               <SearchIcon size={15} />{t('search.notes')}
-              {windowsNative && <kbd aria-hidden="true">Ctrl + K</kbd>}
+              {native && <kbd aria-hidden="true">{mac ? '⌘ K' : 'Ctrl + K'}</kbd>}
             </button> : <button type="button" className="button" onClick={() => void chooseVault()}>
               <FolderOpenIcon size={15} />{t('library.openFolder')}
             </button>}
@@ -1568,8 +1571,10 @@ export default function App() {
         onOpen={path => void openNote(path)} />}
       {dockUpdate && <div className="update-card-dock" inert={drawerOpen}>{updateCard}</div>}
     </div>
-    {toastPresence.mounted && <div className="toast" data-state={toastPresence.state} role="status"
-      onMouseEnter={() => holdToast(true)} onMouseLeave={() => holdToast(false)}>
+    {toastPresence.mounted && <div ref={toast} className="toast" data-state={toastPresence.state} role="status"
+      onMouseEnter={() => holdToast(true)} onMouseLeave={event => holdToast(event.currentTarget.matches(':focus-within'))}
+      onFocus={() => holdToast(true)} onBlur={event => holdToast(event.currentTarget.contains(event.relatedTarget) || event.currentTarget.matches(':hover'))}>
+      <Info className="toast-icon" size={16} aria-hidden="true" />
       <span>{message || toastText}</span>
       {toastAction && <button type="button" className="toast-action" onClick={() => { toastAction.run(); setMessage(''); }}>{toastAction.label}</button>}
       <IconButton label={t('app.dismissNotification')} onClick={() => setMessage('')}><CloseIcon size={16} /></IconButton>
@@ -1577,6 +1582,7 @@ export default function App() {
     {session && (search || searchMounted) && <SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
       initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} generation={catalog.generation} />}
     <Modal open={!!form} onOpenChange={value => { if (!value && !busy) setForm(null); }} title={formTitle}
+      icon={folderForm ? <FolderIcon /> : renameForm ? <EditIcon /> : <NoteIcon />}
       description={form?.kind === 'rename' ? form.target.path : form?.kind === 'rename-folder' ? form.path : form?.parent || undefined}
       onOpenAutoFocus={event => {
         if (!nameInput.current) return;
@@ -1596,13 +1602,14 @@ export default function App() {
           <button type="submit" className="button primary" disabled={busy || !name.trim()}>{renameForm || form?.kind === 'copy' ? t('common.save') : t('common.create')}</button></div>
       </form>
     </Modal>
-    <Modal open={!!blocked} onOpenChange={value => { if (!value) setBlocked(null); }} title={t('editor.saveIncomplete')} description={blocked?.text}>
+    <Modal open={!!blocked} onOpenChange={value => { if (!value) setBlocked(null); }} title={t('editor.saveIncomplete')} icon={<CircleAlert />} description={blocked?.text}>
       <div className="dialog-actions"><button className="button" onClick={() => setBlocked(null)}>{t('editor.continueEditing')}</button>
         <button className="button primary" disabled={busy} onClick={() => {
           if (blocked) void run(async () => { setBlocked(null); await blocked.next(); }, 'draft');
         }}>{t('note.keepDraft')}</button></div>
     </Modal>
     <Modal open={!!remove} onOpenChange={value => { if (!value && !busy) setRemove(null); }}
+      icon={<CircleAlert />}
       title={remove?.kind === 'discard' ? t('note.loadDiskVersion') : remove?.kind === 'overwrite' ? t('note.keepMyVersion') : t('note.trash')}
       description={remove?.kind === 'trash' ? t('note.confirmTrash', { path: remove.target.path })
         : remove?.kind === 'trash-folder' ? t('folder.confirmTrash', { path: remove.path })

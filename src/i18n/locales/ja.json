@@ -440,7 +440,7 @@
   "editor.heading3": "見出し 3",
   "editor.imageUploadIncompleteClickRemoveLine": "画像をアップロードできませんでした。クリックしてこの行を削除できます。",
   "editor.inlineCode": "インラインコード",
-  "editor.insertBlock": "ブロックを挿入",
+  "editor.insertBlock": "コンテンツを挿入",
   "editor.insertImage": "画像を挿入",
   "editor.invalidRegex": "無効な正規表現",
   "editor.italic": "斜体",

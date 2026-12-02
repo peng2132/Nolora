@@ -62,7 +62,7 @@ export function InsertMenu({ view, disabled, notify }: {
   }}>
     <Toolbar.Button asChild disabled={disabled}>
       <Popover.Trigger asChild>
-        <IconButton label={t('editor.insertBlock')}><Plus /></IconButton>
+        <IconButton label={t('editor.insertBlock')}><Plus aria-hidden="true" /></IconButton>
       </Popover.Trigger>
     </Toolbar.Button>
     <Popover.Portal>

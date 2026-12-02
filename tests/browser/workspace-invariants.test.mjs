@@ -178,6 +178,24 @@ test('UI11 · a tab closes after the user elects to keep the pending draft', asy
   });
 });
 
+test('Notifications remain available while a keyboard user is interacting with them', async () => {
+  await withPage({}, async page => {
+    await intercept(page, [{ command: 'plugin:clipboard-manager|write_text' }]);
+    await page.clock.install();
+    const more = page.getByRole('button', { name: 'More note actions' });
+    await more.click();
+    await page.getByRole('menuitem', { name: 'Copy Markdown link' }).click();
+    await page.waitForFunction(button => document.activeElement === button, await more.elementHandle());
+    const toast = page.locator('.toast');
+    await toast.getByRole('button').focus();
+    await page.clock.fastForward(20000);
+    assert.ok(await toast.isVisible());
+    await editor(page).focus();
+    await page.clock.fastForward(4000);
+    await toast.waitFor({ state: 'detached' });
+  });
+});
+
 test('UI13 · renaming a note saves its explicit self-link under the new name', async () => {
   const source = '# A\n\n[Back here](A.md#title) and [same](A#title)';
   await withPage({ notes: [{ ...note('A.md'), links: [{ wiki: false, target: 'A.md#title' }] }],
