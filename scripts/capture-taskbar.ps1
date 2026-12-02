@@ -21,3 +21,9 @@ try {
     $gfx.CopyFromScreen($rect.Left,$rect.Top,0,0,$bmp.Size)
     $bmp.Save($OutputFile,[Drawing.Imaging.ImageFormat]::Png)
 } finally { $gfx.Dispose(); $bmp.Dispose() }
+$file = Join-Path (Split-Path $OutputFile) 'explorer-taskbar.png'
+& (Join-Path $PSScriptRoot 'capture-window.ps1') -OutputFile $file -Window $bar
+Add-Type -AssemblyName UIAutomationClient
+$tree = [Windows.Automation.AutomationElement]::FromHandle($bar)
+$elements = $tree.FindAll([Windows.Automation.TreeScope]::Descendants, [Windows.Automation.Condition]::TrueCondition)
+$elements | ForEach-Object { if ($_.Current.Name) { Write-Output $_.Current.Name } }

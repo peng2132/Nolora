@@ -96,11 +96,15 @@ jobs:
             if test -f "$file"; then cp "$file" "$qa/share/applications/"; fi
           done
           test "$(ls "$qa/share/applications" | wc -l)" -ge 2
-          ln -s "$qa/package/usr/share/icons" "$qa/share/icons"
+          sudo cp -a "$qa/package/usr/share/icons/." /usr/share/icons/
+          ln -s /usr/share/icons "$qa/share/icons"
+          ln -s /usr/share/pixmaps "$qa/share/pixmaps"
+          ln -s /usr/share/rofi "$qa/share/rofi"
+          gtk-update-icon-cache -f -t /usr/share/icons/hicolor || sudo gtk-update-icon-cache -f -t /usr/share/icons/hicolor
           ls "$qa/share/applications"
           export VISUAL_QA_DIR="$qa" XDG_DATA_HOME="$qa/home" XDG_DATA_DIRS="$qa/share" PATH="$qa/package/usr/bin:$PATH" LC_ALL=C.UTF-8
           xvfb-run -a -s '-screen 0 1024x640x24' bash -eu -c '
-            rofi -show drun -show-icons -drun-match-fields name -theme-str "window {width: 60%;} element-icon {size: 40px;} listview {lines: 5;}" > "$VISUAL_QA_DIR/rofi.log" 2>&1 &
+            rofi -show drun -show-icons -icon-theme hicolor -drun-match-fields name -theme-str "window {width: 60%;} element-icon {size: 40px;} listview {lines: 5;}" > "$VISUAL_QA_DIR/rofi.log" 2>&1 &
             pid=$!
             for i in {1..40}; do if xwininfo -root -tree | grep -qi rofi; then break; fi; sleep 0.25; done
             kill -0 "$pid"
