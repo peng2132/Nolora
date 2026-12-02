@@ -777,16 +777,66 @@ function encodeS3Path(path: string): string {
     .join('/');
 }
 
+function httpEndpoint(value: string, message: MessageKey) {
+  const endpoint = value.trim();
+  try {
+    if (/^https?:\/\//i.test(endpoint) && new URL(endpoint).hostname) return endpoint;
+  } catch { /* Report a field-specific message below. */ }
+  throw new Error(t(message));
+}
+
+function s3Endpoint(value: string) {
+  const endpoint = value.trim();
+  try {
+    const url = new URL(endpoint.includes('://') ? endpoint : 'https://' + endpoint);
+    if (url.protocol === 'https:' || url.protocol === 'http:') return url;
+  } catch { /* Report the same message in settings and during upload. */ }
+  throw new Error(t('imageHosting.s3EndpointInvalid'));
+}
+
+function githubRepo(value: string) {
+  const repo = value.trim().replace(/^\/+|\/+$/g, '');
+  if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) throw new Error(t('imageHosting.enterGithubRepositoryAsOwnerRepo'));
+  return repo;
+}
+
+export type HostField = 'endpoint' | 'repo' | 'token' | 'bucket' | 'accessKeyId' | 'secretAccessKey' | 'headersJson' | 'extraFieldsJson';
+
+export function imageHostProblems(config: ImageBedConfig) {
+  const issues: Partial<Record<HostField, string>> = {};
+  function check(field: HostField, read: () => unknown) {
+    try { read(); } catch (error) { issues[field] = errorMessage(error); }
+  }
+  switch (config.provider) {
+    case 'picgo':
+      check('endpoint', () => httpEndpoint(config.picgo.endpoint, 'imageHosting.enterValidPicgoServerUrlSuchAs'));
+      break;
+    case 'github':
+      check('repo', () => githubRepo(config.github.repo));
+      if (!config.github.token.trim()) issues.token = t('imageHosting.enterGithubPersonalAccessToken');
+      break;
+    case 's3':
+      check('endpoint', () => s3Endpoint(config.s3.endpoint));
+      for (const key of ['bucket', 'accessKeyId', 'secretAccessKey'] as const) {
+        if (!config.s3[key].trim()) issues[key] = t('settings.fieldRequired');
+      }
+      break;
+    case 'custom':
+      check('endpoint', () => httpEndpoint(config.custom.endpoint, 'imageHosting.enterImageHostingApiUrlStartingHttp'));
+      check('headersJson', () => parseJsonObject(config.custom.headersJson, t('imageHosting.customRequestHeaders')));
+      check('extraFieldsJson', () => parseJsonObject(config.custom.extraFieldsJson, t('imageHosting.extraFields')));
+      break;
+  }
+  return issues;
+}
+
 async function uploadPicGo(
   config: ImageBedConfig,
   bytes: Uint8Array,
   filename: string,
   mime: string,
 ): Promise<string> {
-  const endpoint = config.picgo.endpoint.trim();
-  if (!/^https?:\/\//i.test(endpoint)) {
-    throw new Error(t('imageHosting.enterValidPicgoServerUrlSuchAs'));
-  }
+  const endpoint = httpEndpoint(config.picgo.endpoint, 'imageHosting.enterValidPicgoServerUrlSuchAs');
   const response = await defaultSendPicGoTemp(endpoint, filename, mime, bytes);
   if (response.status < 200 || response.status >= 300) {
     throw new Error(t('imageHosting.picgoReturnedHttp', { status: response.status, response: response.body.slice(0, 160) }));
@@ -818,13 +868,7 @@ async function uploadS3(
   if (!endpoint.trim() || !bucket.trim() || !accessKeyId.trim() || !secretAccessKey.trim()) {
     throw new Error(t('imageHosting.enterS3EndpointBucketAccessKeyId'));
   }
-  const rawEndpoint = endpoint.trim().replace(/\/+$/, '');
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(/^https?:\/\//i.test(rawEndpoint) ? rawEndpoint : `https://${rawEndpoint}`);
-  } catch {
-    throw new Error(t('imageHosting.s3EndpointInvalid'));
-  }
+  const parsedUrl = s3Endpoint(endpoint);
 
   const prefix = expandPathPrefix(pathPrefix);
   const rawKey = prefix ? `${prefix}/${filename}` : filename;
@@ -941,12 +985,9 @@ async function uploadGithub(
   bytes: Uint8Array,
   filename: string,
 ): Promise<ImageUploadResult> {
-  const repo = config.github.repo.trim().replace(/^\/+|\/+$/g, '');
+  const repo = githubRepo(config.github.repo);
   const branch = config.github.branch.trim() || 'main';
   const token = config.github.token.trim();
-  if (!/^[^/\s]+\/[^/\s]+$/.test(repo)) {
-    throw new Error(t('imageHosting.enterGithubRepositoryAsOwnerRepo'));
-  }
   if (!token) {
     throw new Error(t('imageHosting.enterGithubPersonalAccessToken'));
   }
@@ -1036,10 +1077,7 @@ async function uploadCustom(
   mime: string,
 ): Promise<string> {
   const { endpoint, method, uploadMode, fileField, headersJson, extraFieldsJson, responseUrlPath, urlPrefix } = config.custom;
-  const rawUrl = endpoint.trim();
-  if (!/^https?:\/\//i.test(rawUrl)) {
-    throw new Error(t('imageHosting.enterImageHostingApiUrlStartingHttp'));
-  }
+  const rawUrl = httpEndpoint(endpoint, 'imageHosting.enterImageHostingApiUrlStartingHttp');
   const resolvedUrl = rawUrl
     .replaceAll('{filename}', encodeURIComponent(filename))
     .replaceAll('{name}', encodeURIComponent(filename));

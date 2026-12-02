@@ -2898,6 +2898,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "cc",
+ "crc32fast",
  "encoding_rs",
  "fs2",
  "grep-matcher",

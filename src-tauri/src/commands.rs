@@ -146,7 +146,7 @@ impl Host {
         }
         vault.note_location();
         let recovery_notice = if vault.writable() {
-            let _documents = vault.documents.lock().unwrap();
+            let _documents = vault.documents.write().unwrap();
             vault.finish_relocation().err()
         } else {
             None
@@ -184,7 +184,7 @@ struct Workspace {
 fn workspace(vault: &Vault) -> Workspace {
     let info = vault.info();
     let result = info.preferences.last_path.as_ref().map(|path| {
-        vault.documents.lock().unwrap().read(
+        vault.documents.write().unwrap().read(
             &vault.root,
             path,
             vault.writable(),
@@ -353,17 +353,7 @@ async fn read_doc(
     peek: Option<bool>,
 ) -> Result<Document> {
     let vault = state.vault(session_id)?;
-    task(move || {
-        let mut docs = vault.documents.lock().unwrap();
-        vault.require_live()?;
-        let document = docs.read(&vault.root, &path, vault.writable(), draft_id)?;
-        // Reading a note to work on it in the background must not make it the one to reopen.
-        if peek != Some(true) {
-            let _ = vault.remember(&document);
-        }
-        Ok(document)
-    })
-    .await
+    task(move || vault.read_document(&path, draft_id, peek == Some(true))).await
 }
 
 #[tauri::command]
@@ -389,7 +379,7 @@ async fn checkpoint_draft(
 ) -> Result<()> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let docs = vault.documents.lock().unwrap();
+        let docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         docs.checkpoint(&vault.root, snapshot)
     })
@@ -405,7 +395,7 @@ async fn save_doc(
 ) -> Result<Commit> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let mut docs = vault.documents.lock().unwrap();
+        let mut docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         docs.save(&vault.root, &vault.root_path, snapshot, overwrite == Some(true))
     })
@@ -453,7 +443,7 @@ async fn confirm_save(
 ) -> Result<()> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let mut docs = vault.documents.lock().unwrap();
+        let mut docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         let path = docs.confirm(&vault.root, draft_id, commit_id)?;
         vault.refresh_notes([path]);
@@ -466,7 +456,7 @@ async fn confirm_save(
 async fn list_drafts(state: State<'_, Arc<Host>>, session_id: Uuid) -> Result<Vec<DraftInfo>> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let docs = vault.documents.lock().unwrap();
+        let docs = vault.documents.write().unwrap();
         docs.list_drafts(vault.writable())
     })
     .await
@@ -481,7 +471,7 @@ async fn resolve_draft(
 ) -> Result<()> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let mut docs = vault.documents.lock().unwrap();
+        let mut docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         docs.discard(draft_id, edit_seq)
     })
@@ -492,7 +482,7 @@ async fn resolve_draft(
 async fn create_folder(state: State<'_, Arc<Host>>, session_id: Uuid, path: String) -> Result<()> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let _docs = vault.documents.lock().unwrap();
+        let _docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         documents::create_folder(&vault.root, &path)?;
         vault.refresh();
@@ -509,7 +499,7 @@ async fn set_folder_order(
 ) -> Result<Vec<String>> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let _documents = vault.documents.lock().unwrap();
+        let _documents = vault.documents.write().unwrap();
         vault.require_writer()?;
         if order.len() < 2 {
             return Err(Error::new("path", "error.folderOrderScope"));
@@ -550,7 +540,7 @@ async fn change_folder(
 ) -> Result<FolderChange> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let docs = vault.documents.lock().unwrap();
+        let docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         files::validate_path(&path)?;
         docs.require_no_draft_in_folder(&vault.root, &path)?;
@@ -593,7 +583,7 @@ async fn rename_doc(
 ) -> Result<Document> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let docs = vault.documents.lock().unwrap();
+        let docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         docs.require_no_draft(&vault.root, &path)?;
         let mut document = documents::read_disk(&vault.root, &path, true)?;
@@ -621,7 +611,7 @@ async fn move_doc(
 ) -> Result<Document> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let docs = vault.documents.lock().unwrap();
+        let docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         docs.require_no_draft(&vault.root, &path)?;
         let mut document = documents::read_disk(&vault.root, &path, true)?;
@@ -648,7 +638,7 @@ async fn trash_doc(
 ) -> Result<()> {
     let vault = state.vault(session_id)?;
     task(move || {
-        let docs = vault.documents.lock().unwrap();
+        let docs = vault.documents.write().unwrap();
         vault.require_writer()?;
         docs.require_no_draft(&vault.root, &path)?;
         documents::trash(&vault.root, &vault.root_path, &path, &revision)?;
@@ -1332,7 +1322,7 @@ fn import_file_bytes(
 }
 
 fn store_asset(vault: &Vault, note_path: &str, bytes: &[u8], digest: &str, names: [String; 3]) -> Result<String> {
-    let _documents = vault.documents.lock().unwrap();
+    let _documents = vault.documents.write().unwrap();
     vault.require_writer()?;
     vault.root.create_dir_all("assets")?;
     let assets_dir = files::dir_at(&vault.root, "assets")?;

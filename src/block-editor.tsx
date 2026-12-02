@@ -1,6 +1,6 @@
 import { t } from './i18n';
 import { useLocale } from './i18n/use-locale';
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import * as Popover from '@radix-ui/react-popover';
 import {
   ArrowUpDown, CalendarDays, ChevronDown, Columns3, Eye, EyeOff, Filter, Image as ImageIcon, LayoutGrid, Plus, Rows3, Table2,
@@ -15,7 +15,7 @@ import {
   filterOperators, hasOptions, materialize, needsValue, newView, operatorsFor, passesFilters, prefillValues, rowHeights, uid, viewRecords, viewTypes,
   type DataBlock, type DataField, type DataRecord, type DataViewConfig, type FilterRule, type RowHeight, type ViewType,
 } from './data-model';
-import { DataCalendar, DataGallery, DataKanban, RecordDrawer } from './data-views';
+import { DataCalendar, DataGallery, DataKanban, MonthlyReport, RecordDrawer } from './data-views';
 import { ContextMenu, ContextMenuContent, Menu, MenuContent, MenuItem } from './ui';
 import './data.css';
 
@@ -382,6 +382,8 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
           }}>{t('data.newImageField')}</MenuItem>}
         </MenuContent>
       </Menu.Root>}
+      {dateFields.length > 0 && <MonthlyReport key={view.id} fields={dateFields} initialField={dateField?.id}
+        primary={draft.fields[0]} rows={rows} onExpand={openRecord} />}
       <label className="data-search">
         <SearchIcon size={14} />
         <input aria-label={t('data.searchRecords')} placeholder={t('data.search')} value={query} onChange={event => setQuery(event.target.value)}
@@ -389,6 +391,23 @@ export function DataEditor({ draft, setDraft, loadImage, pickImage }: BlockImage
         {query && <button type="button" aria-label={t('data.clearSearch')} onClick={() => setQuery('')}><CloseIcon size={13} /></button>}
       </label>
     </div>
+    {(view.filters.length > 0 || term.trim()) && <div className="data-filter-summary">
+      <div className="data-filter-chips">
+        {view.filters.map((rule, index) => {
+          const field = draft.fields.find(item => item.id === rule.field)!;
+          const value = hasOptions(field.type) ? field.options?.find(item => item.id === rule.value)?.name : rule.value;
+          const label = [field.name, filterOperators[rule.operator], needsValue(rule.operator) ? value || '…' : ''].filter(Boolean).join(' ');
+          return <Fragment key={index}>
+            {index > 0 && <span className="filter-join">{t(view.match === 'all' ? 'data.and' : 'data.or')}</span>}
+            <button type="button" className="data-filter-chip" aria-label={t('data.removeNamedFilter', { filter: label })} title={label}
+              onClick={() => updateView(current => ({ ...current, filters: current.filters.filter((_, at) => at !== index) }))}>
+              <span>{label}</span><CloseIcon size={12} />
+            </button>
+          </Fragment>;
+        })}
+      </div>
+      <span className="filter-record-count" role="status">{t('data.visibleRecordCount', { shown: rows.length, total: draft.records.length })}</span>
+    </div>}
     <div className={'data-stage' + (record ? ' with-drawer' : '')}>
       <div className="data-stage-main">
         <div key={view.id + ':' + view.type} className="data-view-stage">

@@ -136,6 +136,13 @@ impl Documents {
         self.writes.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn drafts_absent(&self) -> bool {
+        match fs::read_dir(&self.path) {
+            Ok(mut entries) => entries.next().is_none(),
+            Err(error) => error.kind() == ErrorKind::NotFound,
+        }
+    }
+
     fn recent_commit(&self, id: Uuid) -> Option<(&str, &Commit)> {
         self.confirmed.iter().rev().find(|(draft, _, _)| *draft == id)
             .map(|(_, path, commit)| (path.as_str(), commit))
@@ -804,10 +811,18 @@ fn decode_legacy(bytes: &[u8]) -> Option<String> {
 
 /// Decodes a note for reading: UTF-8 first, then the legacy Chinese encodings.
 pub fn decode_any(bytes: &[u8]) -> Result<(String, Format)> {
-    decode(bytes).or_else(|error| {
-        let text = decode_legacy(bytes).ok_or(error)?;
-        decode_text(&text, false)
-    })
+    decode_document(bytes).map(|(text, format, _)| (text, format))
+}
+
+fn decode_document(bytes: &[u8]) -> Result<(String, Format, bool)> {
+    match decode(bytes) {
+        Ok((text, format)) => Ok((text, format, false)),
+        Err(error) => {
+            let legacy = decode_legacy(bytes).ok_or(error)?;
+            let (text, format) = decode_text(&legacy, false)?;
+            Ok((text, format, true))
+        }
+    }
 }
 
 /// Text of a stored version. `encoding` names the one to read it in when the usual guess
@@ -830,6 +845,9 @@ pub fn decode(bytes: &[u8]) -> Result<(String, Format)> {
 }
 
 fn decode_text(raw: &str, bom: bool) -> Result<(String, Format)> {
+    if !raw.contains('\r') {
+        return Ok((raw.to_owned(), Format { bom, line_ending: LineEnding::Lf }));
+    }
     let mut crlf = 0;
     let mut lf = 0;
     let mut cr = 0;
@@ -848,10 +866,10 @@ fn decode_text(raw: &str, bom: bool) -> Result<(String, Format)> {
     } else {
         LineEnding::Lf
     };
-    Ok((
-        raw.replace("\r\n", "\n").replace('\r', "\n"),
-        Format { bom, line_ending },
-    ))
+    let normalized = if cr == 0 { raw.replace("\r\n", "\n") }
+        else if crlf == 0 { raw.replace('\r', "\n") }
+        else { raw.replace("\r\n", "\n").replace('\r', "\n") };
+    Ok((normalized, Format { bom, line_ending }))
 }
 
 pub fn encode(text: &str, format: Format) -> Vec<u8> {
@@ -871,8 +889,7 @@ pub fn read_disk(root: &Dir, path: &str, writable: bool) -> Result<Document> {
     let parent = files::note_parent(root, path)?;
     let target = files::basename(path);
     let bytes = files::read_bytes(&parent, target, DOCUMENT_LIMIT)?;
-    let legacy = decode(&bytes).is_err();
-    let (text, mut format) = decode_any(&bytes)?;
+    let (text, mut format, legacy) = decode_document(&bytes)?;
     // Neither case blocks editing: the next save writes one consistent form, and the notice says so.
     let mixed = format.line_ending == LineEnding::Mixed;
     let problem = if mixed {

@@ -1092,7 +1092,8 @@ function wrapRuns(
         }
         continue;
       }
-      const tokens = piece.match(/[A-Za-z0-9_.-]+|\s+|./gu) ?? [];
+      // Keep opening quotes with the next word and closing punctuation with the preceding one.
+      const tokens = piece.match(/\s+|[\p{Ps}\p{Pi}]*(?:[A-Za-z0-9_.-]+|[^\s])[\p{Pe}\p{Pf}、。，！？：；…]*/gu) ?? [];
       for (const token of tokens) {
         const w = ctx.measureText(token).width;
         if (current.length > 0 && lineWidth + w > maxWidth && !/^\s+$/.test(token)) {

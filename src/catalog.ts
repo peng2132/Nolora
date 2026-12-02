@@ -1,4 +1,5 @@
 import { useRef } from 'react';
+import { LruCache } from './lru';
 import { folderName, noteName, type Catalog, type CatalogPatch, type Note, type Scope } from './types';
 
 // An autosave changes one note's `modified` and `revision` and nothing else. The catalog array is
@@ -207,12 +208,18 @@ export function useSortedNotes(notes: Note[], sort: 'date' | 'name', keepOrder: 
   return sorted;
 }
 
+const backlinks = new WeakMap<Note[], LruCache<Note[]>>();
+
 /** Notes that link to `path`, by relative Markdown link or by a wiki link to its unique name. */
 export function backlinksTo(notes: Note[], path: string): Note[] {
+  let cache = backlinks.get(notes);
+  if (!cache) backlinks.set(notes, cache = new LruCache(32, 10_000));
+  const previous = cache.get(path);
+  if (previous) return previous.slice();
   const title = noteName(path).normalize('NFC');
   const target = path.normalize('NFC');
   const unique = notes.filter(note => noteName(note.path).normalize('NFC') === title).length === 1;
-  return notes.filter(note => note.path !== path && note.links.some(link => {
+  const sources = notes.filter(note => note.path !== path && note.links.some(link => {
     try {
       const raw = decodeURIComponent(link.target.split(/[?#]/, 1)[0]);
       if (!raw || /^(https?:|mailto:)/i.test(raw)) return false;
@@ -226,4 +233,6 @@ export function backlinksTo(notes: Note[], path: string): Note[] {
         (link.wiki && unique && !raw.includes('/') && noteName(raw).normalize('NFC') === title);
     } catch { return false; }
   }));
+  cache.set(path, sources.slice(), sources.length);
+  return sources;
 }

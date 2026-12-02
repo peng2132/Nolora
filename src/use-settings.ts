@@ -8,7 +8,7 @@ import type { Theme } from './types';
 
 const themeModes: readonly Theme[] = ['light', 'dark', 'system'];
 const documentWidths = ['compact', 'standard', 'wide'] as const;
-export const fontSizes = { min: 13, max: 22, initial: 15.5 } as const;
+export const fontSizes = { min: 13, max: 22, initial: windowsNative ? 17 : 15.5 } as const;
 export const lineHeights = { compact: 1.65, standard: 1.9, loose: 2.15 } as const;
 export const fontFamilies = {
   system: 'inherit',

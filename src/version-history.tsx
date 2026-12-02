@@ -49,7 +49,8 @@ export function VersionHistory({ open, onOpenChange, session, path, view, writab
   const [versions, setVersions] = useState<Version[] | null>(null);
   const [chosen, setChosen] = useState<Version | null>(null);
   const [encoding, setEncoding] = useState('');
-  const [text, setText] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState<{ version: Version; encoding: string; text: string } | null>(null);
+  const text = loaded && loaded.version === chosen && loaded.encoding === encoding ? loaded.text : null;
   const [error, setError] = useState('');
   const [current, setCurrent] = useState('');
 
@@ -71,17 +72,26 @@ export function VersionHistory({ open, onOpenChange, session, path, view, writab
   }, [open, session, path]);
 
   useEffect(() => {
-    if (!chosen) { setText(null); return; }
+    if (!open || !chosen) { setLoaded(null); return; }
     let live = true;
-    setText(null);
+    setError('');
     desktop.readVersion(session, path, chosen.id, chosen.kind === 'original' && encoding ? encoding : undefined)
-      .then(value => { if (live) setText(value); }, failure => { if (live) setError(problem(failure).message); });
+      .then(value => { if (live) setLoaded({ version: chosen, encoding, text: value }); }, failure => { if (live) setError(problem(failure).message); });
     return () => { live = false; };
-  }, [chosen, encoding, session, path]);
+  }, [open, chosen, encoding, session, path]);
 
   const diff = useMemo(() => text === null ? null : lineDiff(current, text), [current, text]);
   const shown = useMemo(() => diff ? compact(diff.lines) : [], [diff]);
-  const changed = !!diff?.lines.some(line => line.kind !== 'same');
+  const changed = text !== null && text !== current;
+  const counts = useMemo(() => {
+    if (!diff || diff.approximate) return null;
+    let added = 0, removed = 0;
+    for (const line of diff.lines) {
+      if (line.kind === 'add') added++;
+      if (line.kind === 'remove') removed++;
+    }
+    return { added, removed };
+  }, [diff]);
 
   async function restore() {
     const editor = view();
@@ -114,12 +124,15 @@ export function VersionHistory({ open, onOpenChange, session, path, view, writab
               {encodings.map(name => <option key={name} value={name}>{name}</option>)}
             </select>
           </label>}
-          <span className="history-legend">{diff ? changed ? <><ins>{t('history.inVersion')}</ins> <del>{t('history.inCurrentVersion')}</del></> : t('history.identicalCurrentContent') : ''}
-            {diff?.approximate ? t('history.manyChangesGroupedByParagraph') : ''}</span>
+          <span id="history-restore-summary" className="history-legend" role="status">{diff && (
+            !changed ? t('history.identicalCurrentContent') : writable
+              ? counts ? t('history.restoreChanges', counts) : t('history.restoreLarge')
+              : <><ins>{t('history.inVersion')}</ins> <del>{t('history.inCurrentVersion')}</del>{diff.approximate && t('history.manyChangesGroupedByParagraph')}</>
+          )}</span>
           <button type="button" className="button" disabled={text === null}
             onClick={() => void desktop.copyText(text ?? '').then(() => notify(t('history.fullTextCopied')), failure => notify(problem(failure).message))}>
             <CopyIcon size={14} />{t('history.copyFullText')}</button>
-          {writable && <button type="button" className="button primary" disabled={text === null || !changed} onClick={() => void restore()}>
+          {writable && <button type="button" className="button primary" aria-describedby="history-restore-summary" disabled={text === null || !changed} onClick={() => void restore()}>
             <RestoreIcon size={14} />{t('history.restoreVersion')}</button>}
         </div>}
         <pre className="history-diff" aria-label={t('history.differencesFromCurrentContent')}>

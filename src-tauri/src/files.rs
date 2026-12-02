@@ -170,13 +170,19 @@ fn open_regular_file(dir: &Dir, name: &str, mut options: OpenOptions) -> io::Res
 
 pub fn read_bytes(dir: &Dir, name: &str, limit: u64) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
+    read_bytes_into(dir, name, limit, &mut bytes)?;
+    Ok(bytes)
+}
+
+pub fn read_bytes_into(dir: &Dir, name: &str, limit: u64, bytes: &mut Vec<u8>) -> Result<()> {
+    bytes.clear();
     open_file(dir, name)?
         .take(limit + 1)
-        .read_to_end(&mut bytes)?;
+        .read_to_end(bytes)?;
     if bytes.len() as u64 > limit {
         return Err(Error::new("size", "error.fileTooLargeToOpen"));
     }
-    Ok(bytes)
+    Ok(())
 }
 
 pub fn hash(bytes: &[u8]) -> String {
@@ -565,13 +571,27 @@ pub fn atomic_json(path: &Path, value: &impl Serialize) -> Result<()> {
 }
 
 pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    match fs::File::open(path) {
-        Ok(file) => serde_json::from_reader(std::io::BufReader::new(file))
-            .map(Some)
-            .map_err(|_| Error::new("record", "error.recoveryRecordUnreadable")),
-        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+    let mut file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let unreadable = || Error::new("record", "error.recoveryRecordUnreadable");
+    let size = file.metadata().map_or(u64::MAX, |meta| meta.len());
+    // Parse ordinary recovery records directly from their bytes. Keep streaming large
+    // records and consume the entire file even when another process grows it mid-read.
+    let decoded = if size <= 1024 * 1024 {
+        let mut bytes = Vec::with_capacity(size as usize + 1);
+        (&mut file).take(size + 1).read_to_end(&mut bytes).map_err(|_| unreadable())?;
+        if bytes.len() as u64 <= size {
+            serde_json::from_slice(&bytes)
+        } else {
+            serde_json::from_reader(io::BufReader::new(bytes.as_slice().chain(file)))
+        }
+    } else {
+        serde_json::from_reader(io::BufReader::new(file))
+    };
+    decoded.map(Some).map_err(|_| unreadable())
 }
 
 /// Moves an unreadable record aside so the app can start over without destroying it.

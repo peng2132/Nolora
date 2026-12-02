@@ -47,7 +47,7 @@ function inCode(state: EditorState, at: number) {
 
 // Per catalog array: names that more than one note has, and every tag with how many notes carry it.
 const names = new WeakMap<Note[], Map<string, number>>();
-function nameCounts(notes: Note[]) {
+export function nameCounts(notes: Note[]) {
   let counts = names.get(notes);
   if (!counts) {
     counts = new Map();

@@ -1,5 +1,5 @@
 use crate::{
-    documents::{Document, Documents},
+    documents::{self, Document, Documents},
     files::{self, Error, Result},
     history::History,
     markdown::{self, Structure},
@@ -16,7 +16,7 @@ use std::{
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
         mpsc::{self, Receiver, SyncSender},
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, RwLock,
     },
     thread,
     time::{Duration, Instant, UNIX_EPOCH},
@@ -151,7 +151,8 @@ pub struct Vault {
     pub session: Uuid,
     pub identity: String,
     pub live: AtomicBool,
-    pub documents: Mutex<Documents>,
+    pub documents: RwLock<Documents>,
+    open_note: Mutex<()>,
     pub history: History,
     pub(crate) orphan_review: Mutex<HashMap<String, crate::backup::ImageRevision>>,
     pub(crate) backup_rotation: Mutex<()>,
@@ -208,7 +209,8 @@ impl Vault {
                 session: Uuid::new_v4(),
                 identity,
                 live: AtomicBool::new(true),
-                documents: Mutex::new(Documents::new(metadata.join("drafts"), history.clone())),
+                documents: RwLock::new(Documents::new(metadata.join("drafts"), history.clone())),
+                open_note: Mutex::new(()),
                 history,
                 orphan_review: Mutex::new(HashMap::new()),
                 backup_rotation: Mutex::new(()),
@@ -326,7 +328,7 @@ impl Vault {
     }
 
     pub fn retire(&self) {
-        let _documents = self.documents.lock().unwrap();
+        let _documents = self.documents.write().unwrap();
         self.live.store(false, Ordering::Release);
         self.search.cancel(None);
         self.writer.lock().unwrap().take();
@@ -401,6 +403,45 @@ impl Vault {
             preferences.recent.truncate(80);
         })?;
         Ok(())
+    }
+
+    pub(crate) fn read_document(&self, path: &str, draft: Option<Uuid>, peek: bool) -> Result<Document> {
+        let _opening = self.open_note.lock().unwrap();
+        let finish = |document: Document| {
+            if !peek { let _ = self.remember(&document); }
+            Ok(document)
+        };
+        {
+            let docs = self.documents.read().unwrap();
+            self.require_live()?;
+            if docs.drafts_absent() {
+                files::validate_note(path)?;
+                return finish(documents::read_disk(&self.root, path, self.writable())?);
+            }
+        }
+        // Recovery can settle an interrupted write or quarantine a record. Recheck
+        // the session and the files after acquiring exclusive access.
+        let mut docs = self.documents.write().unwrap();
+        self.require_live()?;
+        finish(docs.read(&self.root, path, self.writable(), draft)?)
+    }
+
+    pub(crate) fn backup_can_share_reads(&self, dest: &Path) -> bool {
+        let Ok(root) = fs::canonicalize(&self.root_path) else { return false };
+        let Some(destination_dir) = dest.parent().and_then(|dir| fs::canonicalize(dir).ok()) else { return false };
+        if destination_dir.starts_with(&root) { return false; }
+        let mut path = self.metadata.as_path();
+        loop {
+            match fs::canonicalize(path) {
+                Ok(parent) => return !parent.starts_with(&root) && !root.starts_with(&parent)
+                    && !destination_dir.starts_with(parent),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    let Some(parent) = path.parent() else { return false };
+                    path = parent;
+                }
+                Err(_) => return false,
+            }
+        }
     }
 
     pub fn refresh(&self) {
@@ -665,6 +706,7 @@ pub(crate) fn read_indexed_note(
     path: &str,
     version: FileVersion,
     previous: Option<&Arc<Note>>,
+    bytes: &mut Vec<u8>,
 ) -> Arc<Note> {
     let previous = previous.filter(|note| note.version == Some(version) && note.revision.is_some());
     if let Some(note) = previous.filter(|_| version.can_reuse()) {
@@ -672,14 +714,12 @@ pub(crate) fn read_indexed_note(
     }
     let mut note = Note::fallback(path.to_owned(), version.stamp.0 / 1_000_000);
     note.version = Some(version);
-    if let Ok(bytes) =
-        files::read_bytes(dir, files::basename(path), crate::documents::DOCUMENT_LIMIT)
-    {
-        let revision = files::hash(&bytes);
+    if files::read_bytes_into(dir, files::basename(path), crate::documents::DOCUMENT_LIMIT, bytes).is_ok() {
+        let revision = files::hash(bytes);
         if let Some(note) = previous.filter(|note| note.revision.as_deref() == Some(&revision)) {
             return note.clone();
         }
-        if let Ok((text, _)) = crate::documents::decode_any(&bytes) {
+        if let Ok((text, _)) = crate::documents::decode_any(bytes) {
             note.revision = Some(revision);
             note.structure = markdown::parse_structure(&text);
         }
@@ -687,9 +727,9 @@ pub(crate) fn read_indexed_note(
     Arc::new(note)
 }
 
-fn read_note(dir: &Dir, path: &str, version: FileVersion, previous: Option<&Cached>) -> Cached {
+fn read_note(dir: &Dir, path: &str, version: FileVersion, previous: Option<&Cached>, bytes: &mut Vec<u8>) -> Cached {
     Cached {
-        note: read_indexed_note(dir, path, version, previous.map(|cached| &cached.note)),
+        note: read_indexed_note(dir, path, version, previous.map(|cached| &cached.note), bytes),
         stamp: version.stamp,
         change: version.change,
     }
@@ -1005,6 +1045,7 @@ fn scan(
     let (mut notes, mut folders, mut skipped) = (Vec::new(), Vec::new(), 0);
     let mut current = HashMap::new();
     let mut changes = CacheChanges::default();
+    let mut bytes = Vec::new();
     let workers = if before.len() >= 8192 { 4 } else { 1 };
     let mut snapshot = VersionSnapshot::new();
     let failures = walk_versions(
@@ -1014,7 +1055,7 @@ fn scan(
         |path| folders.push(path.to_owned()),
         |dir, path, version, _| {
             let previous = before.get(path);
-            let cached = read_note(dir, path, version, previous);
+            let cached = read_note(dir, path, version, previous, &mut bytes);
             notes.push(cached.note.clone());
             if cached.note.revision.is_some() {
                 if previous.is_none_or(|old| !Arc::ptr_eq(&old.note, &cached.note)) {
@@ -1096,7 +1137,7 @@ fn keeps_leftover(vault: &Vault, dir: &Dir, name: &str, kind: &str) -> bool {
     if !old {
         return false;
     }
-    let documents = vault.documents.lock().unwrap();
+    let documents = vault.documents.write().unwrap();
     if vault.require_writer().is_err() {
         return false;
     }
@@ -1219,6 +1260,7 @@ fn update_notes<'a>(
     generation: &mut u64,
     paths: impl IntoIterator<Item = (&'a str, bool)>,
 ) -> Option<(Option<IndexEvent>, CacheChanges)> {
+    let mut bytes = Vec::new();
     // Resolve all the paths first. An unreadable or ambiguous entry leaves the whole batch
     // for reconciliation, including any change to folder membership or skipped counts.
     let mut pending = HashMap::new();
@@ -1233,7 +1275,7 @@ fn update_notes<'a>(
         match file_version(&dir, path) {
             Ok(current) if current.can_reuse() && old.version() == current => (),
             Ok(current) => {
-                let entry = read_note(&dir, path, current, Some(old));
+                let entry = read_note(&dir, path, current, Some(old), &mut bytes);
                 entry.note.revision.as_ref()?;
                 if old.version() != current || old.note != entry.note {
                     pending.insert(path.to_owned(), Some(entry));
@@ -1265,7 +1307,7 @@ fn update_notes<'a>(
                     if pending.len() >= MAX_INCREMENTAL_NOTES {
                         return None;
                     }
-                    let entry = read_note(&dir, &child.path, file_version(&dir, &child.path).ok()?, None);
+                    let entry = read_note(&dir, &child.path, file_version(&dir, &child.path).ok()?, None, &mut bytes);
                     entry.note.revision.as_ref()?;
                     pending.insert(child.path.clone(), Some(entry));
                     membership_changed = true;
@@ -1601,10 +1643,11 @@ mod tests {
         let path = run.path().join("same.md");
         fs::write(&path, "# Old").unwrap();
         let version = FileVersion { stamp: (0, 5), change: None };
-        let before = read_indexed_note(&root, "same.md", version, None);
-        assert!(Arc::ptr_eq(&before, &read_indexed_note(&root, "same.md", version, Some(&before))));
+        let mut bytes = Vec::new();
+        let before = read_indexed_note(&root, "same.md", version, None, &mut bytes);
+        assert!(Arc::ptr_eq(&before, &read_indexed_note(&root, "same.md", version, Some(&before), &mut bytes)));
         fs::write(&path, "# New").unwrap();
-        let after = read_indexed_note(&root, "same.md", version, Some(&before));
+        let after = read_indexed_note(&root, "same.md", version, Some(&before), &mut bytes);
         assert_eq!(after.structure.title, "New");
         assert_ne!(after.revision, before.revision);
     }

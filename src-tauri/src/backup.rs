@@ -304,7 +304,7 @@ fn protect_drafts(mut orphans: Vec<String>, docs: &documents::Documents, repair:
     Ok(orphans)
 }
 
-fn find_orphan_assets(root: &Dir, scan: &Scan) -> Assets {
+fn find_orphan_assets(root: &Dir, scan: &Scan, mut scanned: Option<&mut HashSet<blake3::Hash>>) -> Assets {
     let images: Vec<(&ScannedFile, String)> = scan
         .files
         .iter()
@@ -312,7 +312,12 @@ fn find_orphan_assets(root: &Dir, scan: &Scan) -> Assets {
         .map(|item| (item, image_key(&item.name)))
         .collect();
     let names: HashSet<String> = images.iter().map(|(_, key)| key.clone()).collect();
-    let (found, unreadable) = disk_image_references(root, scan, &names);
+    let (found, unreadable) = disk_image_references(root, scan, &names, |bytes| {
+        if let Some(scanned) = scanned.as_deref_mut() {
+            scanned.insert(blake3::hash(bytes));
+        }
+        false
+    });
     Assets {
         orphans: images
             .into_iter()
@@ -323,17 +328,26 @@ fn find_orphan_assets(root: &Dir, scan: &Scan) -> Assets {
     }
 }
 
-fn disk_image_references(root: &Dir, scan: &Scan, names: &HashSet<String>) -> (HashSet<String>, Vec<String>) {
+fn disk_image_references(
+    root: &Dir, scan: &Scan, names: &HashSet<String>, mut known_clear: impl FnMut(&[u8]) -> bool,
+) -> (HashSet<String>, Vec<String>) {
     let mut found = HashSet::new();
     let mut unreadable = scan.unreadable.clone();
     if !names.is_empty() {
         let mut dirs = DirCache::new(root);
+        let mut bytes = Vec::new();
         for item in scan.files.iter().filter(|item| files::markdown_name(&item.name)) {
-            let text = dirs
+            let read = dirs
                 .get(&item.parent)
-                .and_then(|dir| files::read_bytes(dir, &item.name, DOCUMENT_LIMIT))
-                .and_then(|bytes| documents::decode_any(&bytes).map(|(text, _)| text));
-            let Ok(text) = text else {
+                .and_then(|dir| files::read_bytes_into(dir, &item.name, DOCUMENT_LIMIT, &mut bytes));
+            if read.is_err() {
+                unreadable.push(item.rel.clone());
+                continue;
+            }
+            if known_clear(&bytes) {
+                continue;
+            }
+            let Ok((text, _)) = documents::decode_any(&bytes) else {
                 unreadable.push(item.rel.clone());
                 continue;
             };
@@ -358,8 +372,8 @@ pub fn collect_stats(vault: &Vault) -> Result<VaultStats> {
         .iter()
         .filter(|item| is_image_name(&item.name))
         .count() as u32;
-    let disk_candidates = find_orphan_assets(&vault.root, &scan).orphans;
-    let orphan_images = protect_drafts(disk_candidates, &vault.documents.lock().unwrap(), vault.writable())?.len() as u32;
+    let disk_candidates = find_orphan_assets(&vault.root, &scan, None).orphans;
+    let orphan_images = protect_drafts(disk_candidates, &vault.documents.write().unwrap(), vault.writable())?.len() as u32;
     let path = vault.root_path.to_string_lossy().into_owned();
     let assets_dir = PathBuf::from(&vault.root_path)
         .join("assets")
@@ -379,10 +393,10 @@ pub fn collect_stats(vault: &Vault) -> Result<VaultStats> {
 
 /// Unreferenced images under `assets/`. Refuses to answer while any note is unreadable:
 /// an image that only such a note uses would otherwise look unused.
-fn disk_orphans(vault: &Vault) -> Result<Vec<String>> {
+fn disk_orphans(vault: &Vault, scanned: Option<&mut HashSet<blake3::Hash>>) -> Result<Vec<String>> {
     vault.require_live()?;
     let scan = scan_vault(&vault.root)?;
-    let assets = find_orphan_assets(&vault.root, &scan);
+    let assets = find_orphan_assets(&vault.root, &scan, scanned);
     require_complete_scan(&assets.unreadable)?;
     Ok(assets.orphans)
 }
@@ -411,8 +425,8 @@ fn image_revision(dir: &Dir, name: &str) -> Result<ImageRevision> {
 
 pub fn list_orphan_images(vault: &Vault) -> Result<Vec<String>> {
     vault.orphan_review.lock().unwrap().clear();
-    let candidates = disk_orphans(vault)?;
-    let docs = vault.documents.lock().unwrap();
+    let candidates = disk_orphans(vault, None)?;
+    let docs = vault.documents.write().unwrap();
     vault.require_live()?;
     let mut reviewed = HashMap::new();
     let mut dirs = DirCache::new(&vault.root);
@@ -437,12 +451,14 @@ fn clean_orphan_images_with(vault: &Vault, only: &[String], dispose: impl Fn(&Pa
     // Reading every note takes a while, so it is done without the lock first; the result
     // stands only if no checkpoint or save happened meanwhile, and is redone under the lock
     // otherwise.
-    let seen = vault.documents.lock().unwrap().writes();
-    let mut candidates = disk_orphans(vault)?;
-    let docs = vault.documents.lock().unwrap();
+    let seen = vault.documents.write().unwrap().writes();
+    let mut scanned = HashSet::new();
+    let mut candidates = disk_orphans(vault, Some(&mut scanned))?;
+    let docs = vault.documents.write().unwrap();
     vault.require_writer()?;
     if docs.writes() != seen {
-        candidates = disk_orphans(vault)?;
+        scanned.clear();
+        candidates = disk_orphans(vault, Some(&mut scanned))?;
     }
     let reviewed = std::mem::take(&mut *vault.orphan_review.lock().unwrap());
     let allowed: HashSet<&str> = only.iter().map(String::as_str).collect();
@@ -466,7 +482,10 @@ fn clean_orphan_images_with(vault: &Vault, only: &[String], dispose: impl Fn(&Pa
             }
             let scan = scan_vault(&vault.root)?;
             let names = HashSet::from([image_key(name)]);
-            let (found, unreadable) = disk_image_references(&vault.root, &scan, &names);
+            // Every readable body in the completed scan was clear of every returned
+            // orphan. Re-open each note and re-parse anything with different bytes.
+            let (found, unreadable) = disk_image_references(&vault.root, &scan, &names,
+                |bytes| scanned.contains(&blake3::hash(bytes)));
             require_complete_scan(&unreadable)?;
             if !found.is_empty() {
                 return Err(changed());
@@ -484,27 +503,10 @@ fn clean_orphan_images_with(vault: &Vault, only: &[String], dispose: impl Fn(&Pa
     Ok(removed)
 }
 
-const CRC_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
-    let mut index = 0;
-    while index < 256 {
-        let mut crc = index as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = if crc & 1 == 1 { (crc >> 1) ^ 0xEDB8_8320 } else { crc >> 1 };
-            bit += 1;
-        }
-        table[index] = crc;
-        index += 1;
-    }
-    table
-};
-
-fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
-    for &byte in bytes {
-        crc = CRC_TABLE[((crc ^ u32::from(byte)) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc
+fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
+    let mut hasher = crc32fast::Hasher::new_with_initial(!crc);
+    hasher.update(bytes);
+    !hasher.finalize()
 }
 
 fn utc_civil(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
@@ -569,6 +571,7 @@ struct ZipWriter<W: Write + Seek> {
     out: W,
     written: u64,
     records: Vec<ZipRecord>,
+    buffer: Vec<u8>,
 }
 
 impl<W: Write + Seek> ZipWriter<W> {
@@ -577,11 +580,12 @@ impl<W: Write + Seek> ZipWriter<W> {
             out,
             written: 0,
             records: Vec::new(),
+            buffer: vec![0; 128 * 1024],
         }
     }
 
-    /// Stores one entry without compression. The data is streamed; the checksum and
-    /// size are filled into the header afterwards, so large files are never held in memory.
+    /// Small entries have their final header immediately, so adjacent notes share buffered
+    /// writes. Larger entries stream through the same buffer and patch the header at the end.
     fn add(&mut self, archive_path: &str, mut data: impl Read, stamp: (u16, u16)) -> Result<String> {
         let too_large = || Error::new("size", "error.backupTooLarge");
         if self.records.len() >= ZIP_ENTRY_LIMIT {
@@ -591,6 +595,16 @@ impl<W: Write + Seek> ZipWriter<W> {
         let name_len = u16::try_from(name.len()).map_err(|_| Error::new("path", "error.nameTooLong"))?;
         let offset = u32::try_from(self.written).map_err(|_| too_large())?;
 
+        let mut filled = 0;
+        while filled < self.buffer.len() {
+            let count = data.read(&mut self.buffer[filled..])?;
+            if count == 0 { break; }
+            filled += count;
+        }
+        let mut size = filled as u64;
+        let mut crc = crc32_update(u32::MAX, &self.buffer[..filled]);
+        let mut digest = blake3::Hasher::new();
+        digest.update(&self.buffer[..filled]);
         let mut header = Vec::with_capacity(30 + name.len());
         header.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
         header.extend_from_slice(&20u16.to_le_bytes()); // version needed
@@ -598,38 +612,40 @@ impl<W: Write + Seek> ZipWriter<W> {
         header.extend_from_slice(&0u16.to_le_bytes()); // stored
         header.extend_from_slice(&stamp.0.to_le_bytes());
         header.extend_from_slice(&stamp.1.to_le_bytes());
-        header.extend_from_slice(&[0; 12]); // crc and both sizes, patched below
+        header.extend_from_slice(&(!crc).to_le_bytes());
+        header.extend_from_slice(&(filled as u32).to_le_bytes());
+        header.extend_from_slice(&(filled as u32).to_le_bytes());
         header.extend_from_slice(&name_len.to_le_bytes());
         header.extend_from_slice(&0u16.to_le_bytes()); // extra length
         header.extend_from_slice(name);
+        if self.written + header.len() as u64 + size > ZIP_BYTE_LIMIT {
+            return Err(too_large());
+        }
         self.out.write_all(&header)?;
-
-        let mut crc = 0xFFFF_FFFFu32;
-        let mut digest = blake3::Hasher::new();
-        let mut size: u64 = 0;
-        let mut buffer = vec![0u8; 128 * 1024];
-        loop {
-            let read = data.read(&mut buffer)?;
-            if read == 0 {
-                break;
+        self.out.write_all(&self.buffer[..filled])?;
+        if filled == self.buffer.len() {
+            loop {
+                let read = data.read(&mut self.buffer)?;
+                if read == 0 { break; }
+                size += read as u64;
+                if self.written + header.len() as u64 + size > ZIP_BYTE_LIMIT {
+                    return Err(too_large());
+                }
+                crc = crc32_update(crc, &self.buffer[..read]);
+                digest.update(&self.buffer[..read]);
+                self.out.write_all(&self.buffer[..read])?;
             }
-            size += read as u64;
-            if self.written + header.len() as u64 + size > ZIP_BYTE_LIMIT {
-                return Err(too_large());
-            }
-            crc = crc32_update(crc, &buffer[..read]);
-            digest.update(&buffer[..read]);
-            self.out.write_all(&buffer[..read])?;
         }
         let crc = !crc;
         let size = u32::try_from(size).map_err(|_| too_large())?;
-
-        self.out.seek(SeekFrom::Start(u64::from(offset) + 14))?;
-        self.out.write_all(&crc.to_le_bytes())?;
-        self.out.write_all(&size.to_le_bytes())?;
-        self.out.write_all(&size.to_le_bytes())?;
         self.written += header.len() as u64 + u64::from(size);
-        self.out.seek(SeekFrom::Start(self.written))?;
+        if size as usize != filled {
+            self.out.seek(SeekFrom::Start(u64::from(offset) + 14))?;
+            self.out.write_all(&crc.to_le_bytes())?;
+            self.out.write_all(&size.to_le_bytes())?;
+            self.out.write_all(&size.to_le_bytes())?;
+            self.out.seek(SeekFrom::Start(self.written))?;
+        }
 
         self.records.push(ZipRecord {
             name: name.to_vec(),
@@ -695,8 +711,19 @@ pub fn write_zip_backup(vault: &Vault, dest: &Path) -> Result<BackupResult> {
 }
 
 fn write_zip(vault: &Vault, dest: &Path, automatic: bool) -> Result<BackupResult> {
-    let _documents = vault.documents.lock().unwrap();
+    let documents = vault.documents.write().unwrap();
     vault.require_live()?;
+    if !vault.backup_can_share_reads(dest) {
+        return write_zip_contents(vault, dest, automatic, None);
+    }
+    // Clean opens may update navigation while the backup runs. Preserve the
+    // navigation serialized before those opens, and keep every file mutation exclusive.
+    let navigation = vault.preferences.lock().unwrap().clone();
+    let _documents = std::sync::RwLockWriteGuard::downgrade(documents);
+    write_zip_contents(vault, dest, automatic, Some(navigation))
+}
+
+fn write_zip_contents(vault: &Vault, dest: &Path, automatic: bool, navigation: Option<crate::library::Preferences>) -> Result<BackupResult> {
     let parent = dest
         .parent()
         .ok_or_else(|| Error::new("path", "error.invalidBackupDestination"))?;
@@ -772,7 +799,12 @@ fn write_zip(vault: &Vault, dest: &Path, automatic: bool) -> Result<BackupResult
         zip.add(&format!("{path}/"), std::io::empty(), dos_datetime(local_civil(*modified)))?;
     }
 
-    let prefs = vault.preferences.lock().unwrap().clone();
+    let mut prefs = vault.preferences.lock().unwrap().clone();
+    if let Some(navigation) = navigation {
+        prefs.recent = navigation.recent;
+        prefs.last_path = navigation.last_path;
+        prefs.draft_id = navigation.draft_id;
+    }
     if let Ok(meta_bytes) = serde_json::to_vec_pretty(&prefs) {
         let now = UNIX_EPOCH
             .elapsed()
@@ -879,7 +911,7 @@ pub fn backup_to(vault: &Vault, dir: &Path, date: &str, keep: u32) -> Result<Bac
     }
     // A read failure must keep the last complete automatic backup available.
     let result = write_zip(vault, &dest, true)?;
-    let _documents = vault.documents.lock().unwrap();
+    let _documents = vault.documents.write().unwrap();
     if vault.require_writer().is_ok() {
         rotate_backups(vault, &dir, dest, keep)?;
     }
@@ -1230,7 +1262,7 @@ mod tests {
         };
         vault
             .documents
-            .lock()
+            .write()
             .unwrap()
             .checkpoint(&vault.root, draft)
             .unwrap();
@@ -1254,7 +1286,7 @@ mod tests {
         assert!(list_orphan_images(&vault).unwrap().is_empty());
         let aside = damaged.with_extension("json.corrupt");
         assert!(!damaged.exists() && aside.is_file());
-        assert_eq!(vault.documents.lock().unwrap().drafts().unwrap().len(), 1);
+        assert_eq!(vault.documents.write().unwrap().drafts().unwrap().len(), 1);
         assert_eq!(
             clean_orphan_images(&vault, &["assets/orphan.png".into()]).unwrap(),
             0
@@ -1461,14 +1493,18 @@ mod persistence_invariants {
         for name in ["a.png", "b.png", "replaced.png"] {
             fs::write(assets.join(name), b"fixture").unwrap();
         }
+        let note = vault.root_path.join("late.md");
+        fs::write(&note, [b'.'; b"![](assets/b.png)".len()]).unwrap();
+        let stamp = fs::metadata(&note).unwrap().modified().unwrap();
         let candidates = list_orphan_images(&vault).unwrap();
         assert_eq!(candidates.len(), 3);
         fs::rename(assets.join("replaced.png"), assets.join("before.png")).unwrap();
         fs::write(assets.join("replaced.png"), b"fixture").unwrap();
         let count = clean_orphan_images_with(&vault, &candidates, |staged| {
             assert_eq!(staged.file_name().unwrap(), "a.png");
-            // Another editor creates a reference while the first image is disposed.
-            fs::write(vault.root_path.join("late.md"), b"![](assets/b.png)")?;
+            // An external rewrite keeps both the length and the modification time.
+            fs::write(&note, b"![](assets/b.png)")?;
+            crate::tests::set_modified(&note, stamp)?;
             fs::remove_file(staged)?;
             Ok(())
         }).unwrap();
@@ -1476,6 +1512,39 @@ mod persistence_invariants {
         assert!(!assets.join("a.png").exists());
         assert!(assets.join("b.png").exists());
         assert!(assets.join("replaced.png").exists());
+    }
+
+    #[test]
+    fn clean_reads_share_a_backup_and_keep_its_original_navigation() {
+        use std::{sync::mpsc, thread, time::Duration};
+        let run = tempfile::tempdir().unwrap();
+        let vault = crate::tests::pbt::vault_at(run.path());
+        for name in ["a.md", "b.md"] { fs::write(vault.root_path.join(name), name).unwrap(); }
+        vault.read_document("a.md", None, false).unwrap();
+        let zip = run.path().join("snapshot.zip");
+        assert!(vault.backup_can_share_reads(&zip));
+        assert!(!vault.backup_can_share_reads(&vault.root_path.join("snapshot.md")));
+        let preferences = run.path().join("data/libraries").join(vault.id.to_string()).join("preferences.json");
+        assert!(!vault.backup_can_share_reads(&preferences));
+        let navigation = vault.preferences.lock().unwrap().clone();
+        let guard = vault.documents.read().unwrap();
+        assert!(vault.documents.try_write().is_err());
+        let (sent, received) = mpsc::channel();
+        let reader = vault.clone();
+        let thread = thread::spawn(move || {
+            let doc = reader.read_document("b.md", None, true).unwrap();
+            assert_eq!(reader.preferences.lock().unwrap().last_path.as_deref(), Some("a.md"));
+            reader.read_document("b.md", None, false).unwrap();
+            sent.send(doc.text).ok();
+        });
+        let result = received.recv_timeout(Duration::from_secs(5));
+        drop(guard);
+        thread.join().unwrap();
+        assert_eq!(result.unwrap(), "b.md");
+        assert_eq!(vault.preferences.lock().unwrap().last_path.as_deref(), Some("b.md"));
+        let bytes = serde_json::to_vec_pretty(&navigation).unwrap();
+        write_zip_contents(&vault, &zip, false, Some(navigation)).unwrap();
+        assert!(fs::read(zip).unwrap().windows(bytes.len()).any(|part| part == bytes));
     }
 
     #[test]

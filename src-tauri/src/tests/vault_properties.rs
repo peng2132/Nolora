@@ -275,7 +275,7 @@ proptest! {
             fs::create_dir_all(&drafts).unwrap();
             fs::write(drafts.join(format!("{}.json", Uuid::new_v4())), format!("{{\"text\":\"{reference}")).unwrap();
         } else {
-            let mut docs = vault.documents.lock().unwrap();
+            let mut docs = vault.documents.write().unwrap();
             let opened = docs.read(&vault.root, "笔记.md", true, None).unwrap();
             docs.checkpoint(&vault.root, snapshot("笔记.md", opened.draft_id, 1, &reference, opened.base_revision, opened.format)).unwrap();
         }

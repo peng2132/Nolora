@@ -283,10 +283,9 @@ pub fn escape(text: &str) -> String {
 }
 
 pub fn render(text: &str) -> String {
-    let mut events = Vec::new();
     let mut image: Option<(String, String, usize)> = None;
     let mut metadata = false;
-    for event in Parser::new_ext(text, OPTIONS) {
+    let events = Parser::new_ext(text, OPTIONS).filter_map(|event| {
         if let Some((target, alt, depth)) = &mut image {
             match event {
                 Event::Start(Tag::Image { .. }) => *depth += 1,
@@ -313,20 +312,20 @@ pub fn render(text: &str) -> String {
                             escape(alt)
                         )
                     };
-                    events.push(Event::Html(CowStr::from(html)));
                     image = None;
+                    return Some(Event::Html(CowStr::from(html)));
                 }
                 Event::Text(value) | Event::Code(value) => alt.push_str(&value),
                 Event::SoftBreak | Event::HardBreak => alt.push(' '),
                 _ => (),
             }
-            continue;
+            return None;
         }
         match event {
             Event::Start(Tag::MetadataBlock(_)) => metadata = true,
             Event::End(TagEnd::MetadataBlock(_)) => metadata = false,
             _ if metadata => (),
-            Event::Html(raw) | Event::InlineHtml(raw) => events.push(Event::Text(raw)),
+            Event::Html(raw) | Event::InlineHtml(raw) => return Some(Event::Text(raw)),
             Event::Start(Tag::Image { dest_url, .. }) => {
                 image = Some((dest_url.into_string(), String::new(), 1))
             }
@@ -336,25 +335,26 @@ pub fn render(text: &str) -> String {
                 ..
             }) => {
                 let wiki = matches!(link_type, LinkType::WikiLink { .. });
-                events.push(Event::Html(CowStr::from(format!(
+                return Some(Event::Html(CowStr::from(format!(
                     "<a href=\"#\" data-link=\"{}\" data-wiki=\"{wiki}\">",
                     escape(&dest_url)
                 ))));
             }
-            Event::End(TagEnd::Link) => events.push(Event::InlineHtml(CowStr::from("</a>"))),
-            Event::InlineMath(tex) => events.push(Event::Html(CowStr::from(format!(
+            Event::End(TagEnd::Link) => return Some(Event::InlineHtml(CowStr::from("</a>"))),
+            Event::InlineMath(tex) => return Some(Event::Html(CowStr::from(format!(
                 "<span class=\"math-inline\" data-math=\"{}\"></span>",
                 escape(&tex)
             )))),
-            Event::DisplayMath(tex) => events.push(Event::Html(CowStr::from(format!(
+            Event::DisplayMath(tex) => return Some(Event::Html(CowStr::from(format!(
                 "<div class=\"math-block\" data-math=\"{}\"></div>",
                 escape(&tex)
             )))),
-            other => events.push(other),
+            other => return Some(other),
         }
-    }
+        None
+    });
     let mut output = String::new();
-    html::push_html(&mut output, events.into_iter());
+    html::push_html(&mut output, events);
     output
 }
 
