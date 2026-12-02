@@ -11,6 +11,10 @@ on:
         description: Windows desktop to use for the installed app
         type: choice
         options: [windows-11-arm, windows-2025]
+      start_menu:
+        description: Compare the taskbar after a default installation launched through its Start shortcut
+        type: boolean
+        default: false
       linux_update:
         description: Exercise only the published Linux in-app upgrade
         type: boolean
@@ -36,6 +40,7 @@ jobs:
     timeout-minutes: 12
     env:
       TEST_VERSION: ${{ inputs.version }}
+      START_MENU_CHECK: ${{ inputs.start_menu }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -66,21 +71,37 @@ jobs:
             if ($matched.Count -ne 1 -or ($matched[0] -split '\s+')[0] -ne (Get-FileHash $dest).Hash) { throw 'Incorrect package checksum.' }
             $package = Get-Item $dest
           }
-          $folder = Join-Path $env:RUNNER_TEMP VisualInstall
-          $install = Start-Process $package.FullName -ArgumentList '/S', "/D=$folder" -Wait -PassThru
-          $app = Join-Path $folder Nolora.exe
+          if ($env:START_MENU_CHECK -eq 'true') {
+            $install = Start-Process $package.FullName -ArgumentList '/S' -Wait -PassThru
+            $shell = New-Object -ComObject WScript.Shell
+            $programs = [Environment]::GetFolderPath('Programs'),[Environment]::GetFolderPath('CommonPrograms')
+            $link = Get-ChildItem -Path $programs -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { (Split-Path -Leaf ($shell.CreateShortcut($_.FullName).TargetPath)) -ieq 'Nolora.exe' } |
+              Select-Object -First 1
+            if (!$link) { throw 'Default installation did not create a Start shortcut for Nolora.exe.' }
+            $app = $shell.CreateShortcut($link.FullName).TargetPath
+            "VISUAL_SHORTCUT=$($link.FullName)" >> $env:GITHUB_ENV
+          } else {
+            $folder = Join-Path $env:RUNNER_TEMP VisualInstall
+            $install = Start-Process $package.FullName -ArgumentList '/S', "/D=$folder" -Wait -PassThru
+            $app = Join-Path $folder Nolora.exe
+          }
           if ($install.ExitCode -notin @(0,3010) -or (Get-Item $app).VersionInfo.ProductVersion -ne $env:TEST_VERSION) { throw 'Incorrect installed version.' }
           "VISUAL_APP=$app" >> $env:GITHUB_ENV
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           New-Item $policy -Force | Out-Null
           New-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -Value '--remote-debugging-port=39148' -PropertyType String -Force | Out-Null
       - run: node scripts/windows-workspace-visual.mjs
-        if: inputs.version != '0.1.8'
+        if: inputs.version != '0.1.8' && !inputs.start_menu
       - name: Exercise the notebook headers and compare installed shell icons
-        if: inputs.version == '0.1.8'
+        if: inputs.version == '0.1.8' && !inputs.start_menu
         env:
           CAPTURE_SHELL_ICONS: '1'
         run: node scripts/verify-notebook-headers.mjs
+      - name: Check the installed shortcut and the visible Windows taskbar
+        if: inputs.start_menu
+        shell: pwsh
+        run: ./scripts/windows-start-taskbar.ps1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: '!cancelled()'
         with:
