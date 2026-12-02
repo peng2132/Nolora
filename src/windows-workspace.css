@@ -22,7 +22,7 @@
 .windows-native-root :is(.sidebar, .note-list, .workspace-toolbar, .tab-strip) { background-color: var(--sidebar); }
 .windows-native-root .sidebar { backdrop-filter: none; }
 .windows-native-root .sidebar-top-actions { gap: 4px; }
-.windows-native-root .sidebar-search { height: 32px; padding-inline: 8px; gap: 8px; border-color: transparent; }
+.windows-native-root .sidebar-search { min-height: 32px; border-color: transparent; }
 .windows-native-root .sidebar-search kbd { padding: 0; background: transparent; }
 .windows-native-root .sidebar-divider { margin-block: 10px; }
 .windows-native-root .sidebar-footer { padding-block: 6px; }

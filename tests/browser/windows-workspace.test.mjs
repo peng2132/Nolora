@@ -41,6 +41,8 @@ for (const [locale, searchLabel] of [['zh-CN', '搜索笔记'], ['fr', 'Recherch
       const field = await search.boundingBox();
       assert.ok(field.y >= actions.y + actions.height, 'the actions must leave a full row for search');
       assert.ok(await label.evaluate(el => el.scrollWidth <= el.clientWidth), 'the whole label must fit');
+      const text = await label.boundingBox();
+      assert.ok(text.y >= field.y && text.y + text.height <= field.y + field.height, 'wrapped text must fit inside the button');
       assert.equal(await shortcut.isVisible(), key === 'End');
     }
     await search.click();
