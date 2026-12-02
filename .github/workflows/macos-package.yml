@@ -93,7 +93,8 @@ jobs:
                   if test() { return }
                   RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
               }
-              fatalError(label)
+              FileHandle.standardError.write(Data(("\(label); files: \(files().map(\.lastPathComponent)), AX: \(AXIsProcessTrusted())\n").utf8))
+              exit(1)
           }
           func files() -> [URL] {
               (try! FileManager.default.contentsOfDirectory(at: notebook, includingPropertiesForKeys: nil)).filter { $0.pathExtension == "md" }
@@ -123,13 +124,31 @@ jobs:
           first.terminate()
           waitFor("The original process must exit") { first.isTerminated }
           try NSWorkspace.shared.launchApplication(at: appPath, options: [.newInstance], configuration: [:])
-          waitFor("The signed app must reopen") { app()?.isActive == true }
-          Thread.sleep(forTimeInterval: 2)
-          press(45, into: app()!)
+          waitFor("The signed app must reopen") { app().map { $0.processIdentifier != first.processIdentifier && $0.isActive } == true }
+          let next = app()!
+          func attribute(_ element: AXUIElement, _ name: String) -> CFTypeRef? {
+              var value: CFTypeRef?
+              guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
+              return value
+          }
+          let root = AXUIElementCreateApplication(next.processIdentifier)
+          AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
+          waitFor("The reopened notebook must display the saved text") {
+              var elements = attribute(root, "AXWindows") as? [AXUIElement] ?? []
+              while let element = elements.popLast() {
+                  for key in ["AXValue", "AXTitle", "AXDescription"] {
+                      if (attribute(element, key) as? String)?.contains(sample) == true { return true }
+                  }
+                  elements += attribute(element, "AXChildren") as? [AXUIElement] ?? []
+              }
+              return false
+          }
+          press(45, into: next)
           waitFor("The same library must remain active after a restart") { files().count == 2 && saved() }
           print("Created and autosaved a note in the signed desktop app; reopened the library and added a second note.")
           SWIFT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
         with:
           name: macos-installed-ui
           path: ${{ runner.temp }}/launch-check/*.png
