@@ -73,6 +73,9 @@ try {
     await search.click();
     await page.getByRole('combobox').waitFor();
     await page.keyboard.press('Escape');
+    await page.getByRole('combobox').waitFor({ state: 'hidden' });
+    await page.locator('.cm-content').getByText('雨声渐停，窗边的书翻到了新的一页。', { exact: true }).click();
+    assert.ok(await page.locator('.cm-content').evaluate(el => el.contains(document.activeElement)));
     console.log('The installed Chinese UI opens insert and search, and keeps the search label on its own row.');
   }
   await page.keyboard.press('Control+w');
