@@ -35,14 +35,30 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist")" = '0.1.6'
           codesign --verify --deep --strict "$app"
           xcrun stapler validate "$app"
+          executable=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$app/Contents/Info.plist")
           open -n "$app"
           for attempt in {1..60}; do
-            if osascript -e 'tell application "System Events" to get name of every application process whose bundle identifier is "app.nolora.desktop"' | grep -q Nolora; then break; fi
+            if pgrep -x "$executable"; then break; fi
             sleep 1
           done
-          pgrep -x Nolora
+          pgrep -x "$executable"
           sleep 4
-          pgrep -x Nolora
+          pgrep -x "$executable"
+          swift - <<'SWIFT'
+          import AppKit
+          import CoreGraphics
+          let instances = NSRunningApplication.runningApplications(withBundleIdentifier: "app.nolora.desktop")
+          let pids = Set(instances.map { Int($0.processIdentifier) })
+          let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+          let visible = windows.filter { window in
+              guard let pid = window[kCGWindowOwnerPID as String] as? Int, pids.contains(pid),
+                    let bounds = window[kCGWindowBounds as String] as? [String: Any],
+                    let width = bounds["Width"] as? Int, let height = bounds["Height"] as? Int else { return false }
+              return width >= 500 && height >= 350
+          }
+          precondition(!visible.isEmpty, "The signed app must open its own visible window.")
+          print("Nolora opened its workspace window on macOS.", visible.count)
+          SWIFT
           if screencapture -x "$RUNNER_TEMP/launch-check/mac-desktop.png"; then
             echo 'Captured the first-launch window and desktop.'
           fi
