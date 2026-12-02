@@ -2893,7 +2893,7 @@ dependencies = [
 name = "nolora"
 version = "0.1.8"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "blake3",
  "cap-fs-ext",
  "cap-std",
