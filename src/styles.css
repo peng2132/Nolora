@@ -994,37 +994,36 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
   }
 }
 
-@media (max-width: 1080px) {
-  .app-shell, .app-shell.with-list {
-    --sidebar-track: 0px;
-    grid-template-columns: var(--list-width) minmax(0, 1fr);
-    grid-template-areas: 'list main';
-  }
-  .app-shell.graph-mode, .app-shell.focus-mode {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-areas: 'main';
-  }
-  .mac-native .note-list .list-header,
-  .mac-native.graph-mode .relations-header {
-    padding-inline-start: var(--window-controls-width);
-  }
-  .sidebar {
-    position: fixed; inset: 0 auto 0 0; width: var(--sidebar-width); z-index: 32; display: none;
-    background: var(--glass-bg);
-    backdrop-filter: blur(28px) saturate(180%); -webkit-backdrop-filter: blur(28px) saturate(180%);
-    box-shadow: var(--shadow-lg);
-  }
-  .app-shell > .sidebar.sidebar-open { display: flex; }
-  .app-shell > .sidebar.sidebar-open[data-state="open"] { animation: nolora-drawer-left-in var(--dur-slow) var(--ease-out) both; }
-  .app-shell > .sidebar.sidebar-open[data-state="closed"] { animation: nolora-drawer-left-out 190ms var(--ease-in) both; pointer-events: none; }
-  .sidebar-shade { display: block; position: fixed; inset: 0; z-index: 31; background: rgb(0 0 0 / 0.22); border: 0; }
-  .sidebar-shade[data-state="open"] { animation: nolora-overlay-in var(--dur-base) var(--ease-out) both; }
-  .sidebar-shade[data-state="closed"] { animation: nolora-overlay-out 160ms var(--ease-in) both; pointer-events: none; }
-  .preview-layout { padding-top: 31px; --gutter: clamp(25px, 5vw, 70px); }
+/* React chooses the same navigation mode for the pane layout, drawer and resize handles. */
+.app-shell:where([data-compact-navigation]), .app-shell.with-list:where([data-compact-navigation]) {
+  --sidebar-track: 0px;
+  grid-template-columns: var(--list-width) minmax(0, 1fr);
+  grid-template-areas: 'list main';
 }
+.app-shell:where([data-compact-navigation]):is(.graph-mode, .focus-mode) {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: 'main';
+}
+.mac-native:where([data-compact-navigation]) .note-list .list-header,
+.mac-native.graph-mode:where([data-compact-navigation]) .relations-header {
+  padding-inline-start: var(--window-controls-width);
+}
+:where([data-compact-navigation]) > .sidebar {
+  position: fixed; inset: 0 auto 0 0; width: var(--sidebar-width); z-index: 32; display: none;
+  background: var(--glass-bg);
+  backdrop-filter: blur(28px) saturate(180%); -webkit-backdrop-filter: blur(28px) saturate(180%);
+  box-shadow: var(--shadow-lg);
+}
+.app-shell:where([data-compact-navigation]) > .sidebar.sidebar-open { display: flex; }
+:where([data-compact-navigation]) > .sidebar-open[data-state="open"] { animation: nolora-drawer-left-in var(--dur-slow) var(--ease-out) both; }
+:where([data-compact-navigation]) > .sidebar-open[data-state="closed"] { animation: nolora-drawer-left-out 190ms var(--ease-in) both; pointer-events: none; }
+:where([data-compact-navigation]) > .sidebar-shade { display: block; position: fixed; inset: 0; z-index: 31; background: rgb(0 0 0 / 0.22); border: 0; }
+:where([data-compact-navigation]) > .sidebar-shade[data-state="open"] { animation: nolora-overlay-in var(--dur-base) var(--ease-out) both; }
+:where([data-compact-navigation]) > .sidebar-shade[data-state="closed"] { animation: nolora-overlay-out 160ms var(--ease-in) both; pointer-events: none; }
+:where([data-compact-navigation]) .preview-layout { padding-top: 31px; --gutter: clamp(25px, 5vw, 70px); }
 
-@media (min-width: 801px) and (max-width: 1080px) {
-  .work-area .sidebar-reopen { display: none; }
+@media (min-width: 801px) {
+  :where([data-compact-navigation]) .work-area .sidebar-reopen { display: none; }
 }
 
 @media (max-width: 800px) {

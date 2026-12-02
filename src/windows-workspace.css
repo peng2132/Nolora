@@ -1,0 +1,56 @@
+/* The native Windows caption uses the same surface as the navigation panes. */
+:root.windows-native-root {
+  --sidebar: #f5f5f5;
+  --list: var(--sidebar);
+  --header-height: 40px;
+  --sidebar-line: var(--line);
+  --sidebar-field: rgb(0 0 0 / 0.025);
+  --sidebar-active: rgb(0 0 0 / 0.065);
+  --sidebar-muted: #59595e;
+  --windows-cjk-font: "Microsoft YaHei UI";
+  --ui-font: "Segoe UI Variable Text", "Segoe UI", var(--windows-cjk-font), system-ui, sans-serif;
+}
+:root.windows-native-root:lang(zh-Hant) { --windows-cjk-font: "Microsoft JhengHei UI"; }
+:root.windows-native-root:lang(ja) { --windows-cjk-font: "Yu Gothic UI"; }
+:root.windows-native-root[data-theme="dark"] {
+  --sidebar: #242426;
+  --sidebar-field: rgb(255 255 255 / 0.035);
+  --sidebar-active: rgb(255 255 255 / 0.10);
+  --sidebar-muted: #b5b5b9;
+}
+
+.windows-native-root :is(.sidebar, .note-list, .workspace-toolbar, .tab-strip) { background-color: var(--sidebar); }
+.windows-native-root .sidebar { backdrop-filter: none; }
+.windows-native-root .sidebar-top { justify-content: space-between; gap: 4px; padding-inline: 10px 6px; }
+.windows-native-root .sidebar-top-actions { flex: none; gap: 0; }
+.windows-native-root .sidebar-top .sidebar-search-wrap { flex: 1; min-width: 0; padding: 0; }
+.windows-native-root .sidebar-search { border-color: transparent; gap: 6px; padding-inline: 6px; }
+.windows-native-root .sidebar-search > span { overflow: hidden; text-overflow: ellipsis; }
+.windows-native-root .sidebar-search kbd { flex: none; padding: 0; background: transparent; }
+.windows-native-root .sidebar-scroll { padding-top: 6px; }
+.windows-native-root .sidebar-divider { margin-block: 10px; }
+.windows-native-root .sidebar-footer { padding-block: 6px; }
+.windows-native-root .workspace-trigger { color: var(--sidebar-ink); opacity: 1; }
+.windows-native-root .list-title { display: flex; align-items: baseline; gap: 6px; }
+.windows-native-root .list-title h2 { flex: 0 1 auto; }
+.windows-native-root .list-count { min-width: 0; }
+.windows-native-root .note-rows .note-row.active { background: var(--sidebar-active); }
+.windows-native-root .work-area > .workspace-toolbar { border-bottom-color: var(--line); }
+.windows-native-root .tab-strip { height: var(--header-height); padding: 5px 8px 0; }
+.windows-native-root .tab { padding-inline: 10px 5px; }
+.windows-native-root .tab-strip + .workspace-toolbar { background: var(--paper); border-bottom-color: transparent; }
+.windows-native-root .format-bar { min-height: 36px; }
+
+.windows-native-root .empty-document { grid-template-columns: minmax(0, 208px); gap: 13px; }
+.windows-native-root .empty-document h1 {
+  width: 100%; text-align: start; font-size: 13px; font-weight: 600; color: var(--ink-secondary);
+}
+.windows-native-root .empty-document-actions { width: 100%; display: grid; justify-content: stretch; gap: 5px; }
+.windows-native-root .empty-document-actions .button {
+  min-height: 36px; justify-content: flex-start; gap: 9px; padding-inline: 11px;
+  border: var(--hairline) solid var(--line); border-radius: 8px;
+  background: var(--paper); box-shadow: none; font-size: 13px; font-weight: 400;
+}
+.windows-native-root .empty-document-actions .button:is(:hover, :focus-visible) { background: var(--sidebar); border-color: var(--line-strong); }
+.windows-native-root .empty-document-actions :is(svg, kbd) { color: var(--ink-muted); }
+.windows-native-root .empty-document-actions kbd { margin-inline-start: auto; font-size: 11px; font-weight: 400; }

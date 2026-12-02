@@ -68,11 +68,8 @@ export function useSettings() {
       const next = theme === 'system' ? (media.matches ? 'dark' : 'light') : theme;
       if (contrast) void desktop.setWindowTheme(theme, contrast.matches ? null : next);
       if (root.dataset.theme === next) return;
-      // A whole window turning from light to dark in one frame is a flash; cross-fade it instead.
-      // The first paint sets the theme directly, and reduced motion keeps the instant switch.
-      // The native window material behind a Mac window switches at once; fading only the page over it would
-      // show the two out of step, so there both change together.
-      const fade = root.dataset.theme && !prefersReducedMotion() && !root.classList.contains('mac-native-root')
+      // Windows captions and macOS window material switch instantly. Keep their content in sync.
+      const fade = root.dataset.theme && !prefersReducedMotion() && !windowsNative && !root.classList.contains('mac-native-root')
         && (document as Document & { startViewTransition?: (update: () => void) => unknown }).startViewTransition;
       if (fade) fade.call(document, () => { root.dataset.theme = next; });
       else root.dataset.theme = next;

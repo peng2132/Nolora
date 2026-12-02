@@ -1,5 +1,5 @@
 import { t } from './i18n';
-import { useEffect, useRef, useState, type DragEvent } from 'react';
+import { useLayoutEffect, useRef, useState, type DragEvent } from 'react';
 import { Pin, X } from 'lucide-react';
 import { modifier } from './desktop';
 import { prefersReducedMotion } from './motion';
@@ -30,8 +30,12 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
       if (at >= 0) onClose(at);
     }, 150);
   }
-  useEffect(() => {
-    strip.current?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  useLayoutEffect(() => {
+    const selected = strip.current?.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (strip.current?.contains(document.activeElement) && document.activeElement?.matches('[role="tab"]')) {
+      selected?.focus({ preventScroll: true });
+    }
+    selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   }, [activePath, tabs.length]);
   if (!tabs.length) return null;
 

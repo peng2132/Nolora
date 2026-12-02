@@ -1864,10 +1864,10 @@ fn set_window_theme(window: tauri::WebviewWindow, theme: Option<String>, caption
     if let Ok(hwnd) = window.hwnd() {
         use windows_sys::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_TEXT_COLOR};
 
-        // COLORREF is 0x00bbggrr. These colors match --paper and --ink in styles.css.
+        // COLORREF is 0x00bbggrr. Match the navigation surface in windows-workspace.css.
         let (background, text) = match caption_theme.as_deref() {
-            Some("light") => (0x00ffffff, 0x001f1d1d),
-            Some("dark") => (0x001e1e1e, 0x00f7f5f5),
+            Some("light") => (0x00f5f5f5, 0x001f1d1d),
+            Some("dark") => (0x00262424, 0x00f7f5f5),
             _ => (DWMWA_COLOR_DEFAULT, DWMWA_COLOR_DEFAULT),
         };
         for (attribute, color) in [(DWMWA_CAPTION_COLOR, background), (DWMWA_TEXT_COLOR, text)] {

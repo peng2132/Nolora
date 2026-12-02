@@ -101,12 +101,15 @@ export function usePaneWidths(shown: { sidebar: boolean; list: boolean; note: bo
   const [list, setList] = useStored<number>(panes.list.key, panes.list.initial, isWidth);
   const [note, setNote] = useStored<number | null>(panes.note.key, null, optionalWidth);
   const fit = (pane: Pane, value: number) => Math.round(Math.min(panes[pane].max, Math.max(panes[pane].min, value)));
+  const sidebarWidth = fit('sidebar', sidebar);
+  const listWidth = fit('list', list);
   const noteWidth = fit('note', note ?? panes.note.initial);
   const separators: ReactNode[] = [];
-  if (shown.sidebar) separators.push(<Separator key="sidebar" pane="sidebar" width={fit('sidebar', sidebar)} commit={setSidebar} />);
-  if (shown.list) separators.push(<Separator key="list" pane="list" width={fit('list', list)} commit={setList} />);
+  if (shown.sidebar) separators.push(<Separator key="sidebar" pane="sidebar" width={sidebarWidth} commit={setSidebar} />);
+  if (shown.list) separators.push(<Separator key="list" pane="list" width={listWidth} commit={setList} />);
   return {
-    style: { '--sidebar-width': fit('sidebar', sidebar) + 'px', '--list-width': fit('list', list) + 'px',
+    sidebarWidth, listWidth,
+    style: { '--sidebar-width': sidebarWidth + 'px', '--list-width': listWidth + 'px',
       '--note-panel-width': noteWidth + 'px', '--note-panel-min': panes.note.min + 'px' } as CSSProperties,
     separator: separators,
     noteSeparator: shown.note && <Separator pane="note" width={noteWidth} commit={setNote} reset={() => setNote(null)} />,
