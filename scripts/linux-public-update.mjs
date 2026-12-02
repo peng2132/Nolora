@@ -68,8 +68,8 @@ try {
     await waitFor('the new version in the update card',async()=>(await text('.update-card-title')).includes(TEST_VERSION));
     assert.ok(await evaluate("return document.querySelector('.cm-content').contains(document.activeElement)"));
     if (phase==='defer') {
-      await click('.update-details-link');
-      await waitFor('published notes',async()=>(await text('.update-notes-content')).includes('Windows'));
+      assert.ok(await click('.update-card button[aria-haspopup="dialog"]'));
+      await waitFor('published notes',async()=>(await text('.update-notes-body')).includes('Windows'));
       assert.equal(await text('.update-notes-footer .quiet'),'Later');
       await click('.update-notes-footer .quiet');
       await waitFor('update card dismissal',async()=>!await ready('.update-card'));
@@ -81,7 +81,9 @@ try {
       const original=appProcesses();
       assert.ok(original.length);
       await append(modified);
-      assert.ok(await click('.update-card .update-actions .soft'));
+      const install='.update-card .update-actions button:not(.quiet)';
+      assert.equal(await text(install),'Install and restart');
+      assert.ok(await click(install));
       await waitFor('the updated package and a relaunched process',async()=>{
         const next=appProcesses().filter(pid=>!original.includes(pid));
         if (!next.length) return false;
@@ -95,6 +97,10 @@ try {
       },150);
     }
   }
+} catch(error) {
+  console.log('Desktop state during',phase,await evaluate("return document.body.innerText.slice(-1200)").catch(()=> 'window has closed'));
+  console.log('Active app processes',appProcesses());
+  throw error;
 } finally {
   await request('DELETE',base).catch(()=>{});
   await waitFor('the disposable app to close',()=>appProcesses().length===0,18);
