@@ -59,6 +59,7 @@ Set `FC_PATH` to the path printed by the failure. Filter by test ID, then pass t
 | The update card keeps the narrow editor visible, preserves focus, and opens localized notes on request. Failed downloads and saves remain retryable. Successful saves precede installation for all supported Windows packages | U16–U23 |
 | The macOS app icon showed a light border inside the system mask | I01 |
 | The Windows app icon kept a transparent margin and looked smaller than other apps | I02 |
+| Resizing the Windows workspace hid folders or squeezed the editor. Arrow keys selected another note while leaving focus on the old tab | U24, U25 |
 
 Additional cases cover clipboard table quotes and line endings (D03), reconstruction of both sides of a version diff (M05), locating duplicate headings (M06), ignoring literal code when extracting tags (R10), and the first-launch intro, which plays once, yields to a key press without passing it to the welcome screen, and lands on that screen's icon (U15). Existing example tests still run and keep the important fixed inputs from earlier versions.
 

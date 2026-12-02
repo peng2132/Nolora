@@ -24,7 +24,7 @@ import { useBulkActions, type MoveBatch } from './bulk-actions';
 import { applyCatalogPatch, moveCatalogNote, noteAt, placeNote, settleCatalog, shapeOf, useScopedNotes } from './catalog';
 import { isFileLink } from './live-markdown';
 import { readHeadings, tagCounts, type CompletionCatalog } from './link-complete';
-import { desktop, mac, modifier, native } from './desktop';
+import { desktop, mac, modifier, native, windowsNative } from './desktop';
 import { useDesktopUpdate } from './desktop-update';
 import { UpdateCard, UpdateDetails } from './update-prompt';
 import { deferredView } from './deferred-view';
@@ -64,6 +64,7 @@ import {
 import appIcon from '../src-tauri/icons/128x128@2x.png';
 import './styles.css';
 import './settings.css';
+import './windows-workspace.css';
 
 const Preview = deferredView(() => import('./preview').then(module => module.Preview));
 // Let the window settle before preloading the reading view.
@@ -78,7 +79,7 @@ const formatGroups = [
   [['code', 'editor.inlineCode', Code, ''], ['link', 'common.link', LinkIcon, '']],
 ] as const;
 const all: Scope = { kind: 'all' };
-const compactNavigation = '(max-width: 1080px)';
+const defaultCompactWidth = windowsNative ? 960 : 1080;
 type Form = { kind: 'note' | 'folder' | 'copy'; initial?: string; parent?: string }
   | { kind: 'rename'; initial: string; target: NoteTarget }
   | { kind: 'rename-folder'; initial: string; path: string };
@@ -146,7 +147,7 @@ export default function App() {
   const [sidebar, setSidebar] = useState(false);
   const [hideSidebar, setHideSidebar] = useState(false);
   const [listOpen, setListOpen] = useState(false);
-  const [compact, setCompact] = useState(() => matchMedia(compactNavigation).matches);
+  const [compact, setCompact] = useState(() => matchMedia(`(max-width: ${defaultCompactWidth}px)`).matches);
   const [mobileNote, setMobileNote] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMounted, setSettingsMounted] = useState(false);
@@ -205,16 +206,7 @@ export default function App() {
 
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('mac-native-root', native && mac);
-  }, []);
-
-  useEffect(() => {
-    const media = matchMedia(compactNavigation);
-    function resize() {
-      setCompact(media.matches);
-      if (!media.matches) setSidebar(false);
-    }
-    media.addEventListener('change', resize);
-    return () => media.removeEventListener('change', resize);
+    document.documentElement.classList.toggle('windows-native-root', windowsNative);
   }, []);
 
   useEffect(() => {
@@ -1320,6 +1312,20 @@ export default function App() {
 
   const sidePanel = !!panel;
   const panes = usePaneWidths({ sidebar: !compact && !focusMode && navigationVisible, list: !compact && noteListVisible, note: sidePanel });
+  // A narrow notebook can still show its folders. Leave room for the page when the user has widened either pane.
+  const compactWidth = windowsNative
+    ? Math.max(defaultCompactWidth, panes.sidebarWidth + (listOpen ? panes.listWidth : 0) + 420)
+    : defaultCompactWidth;
+  useLayoutEffect(() => {
+    const media = matchMedia(`(max-width: ${compactWidth}px)`);
+    function resize() {
+      setCompact(media.matches);
+      if (!media.matches) setSidebar(false);
+    }
+    resize();
+    media.addEventListener('change', resize);
+    return () => media.removeEventListener('change', resize);
+  }, [compactWidth]);
   const openAt = (path: string, line?: number) => void openNote(path, line ? { line, query: '' } : undefined);
   const knownTags = useMemo(() => tagCounts(shape), [shape]);
   const hasDoc = !!doc;
@@ -1327,12 +1333,16 @@ export default function App() {
   const tagRow = useMemo(() => hasDoc
     ? <TagRow view={getEditorView} tags={note?.tags ?? []} known={knownTags} writable={docWritable && !locked && !sample} onOpenTag={onOpenTag} />
     : null, [hasDoc, docWritable, note?.tags, knownTags, locked, sample, getEditorView, onOpenTag]);
+  // A single unpinned note already has a title in the breadcrumb.
+  const noteTabs = !focusMode && (tabs.tabs.length > 1 || tabs.tabs.some(tab => tab.pinned)) &&
+    <TabStrip tabs={tabs.tabs} activePath={doc?.path} title={path => noteAt(catalog.notes, path)?.title || noteName(path)}
+      onSelect={tabs.select} onClose={index => { tabs.close(index); }} onPin={tabs.pin} onMove={tabs.move} />;
 
   return <TooltipProvider delayDuration={450} skipDelayDuration={200} disableHoverableContent>
     <div className={'app-shell' + (native && mac ? ' mac-native' : '') + (focusMode ? ' focus-mode' : '') +
       (hideSidebar ? ' sidebar-hidden' : '') + (noteListVisible && !compact ? ' with-list' : '') +
       (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '') +
-      (needsLibrary ? ' library-setup' : '') + (dockUpdate ? ' with-update-dock' : '')} style={panes.style}>
+      (needsLibrary ? ' library-setup' : '') + (dockUpdate ? ' with-update-dock' : '')} data-compact-navigation={compact || undefined} style={panes.style}>
       {panes.separator}
       {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
         tabIndex={-1} aria-label={t('app.closeNavigation')} onClick={() => setSidebar(false)} />}
@@ -1353,6 +1363,7 @@ export default function App() {
         showSidebarToggle={compact || hideSidebar}
         onToggleSidebar={onToggleSidebar} />
       <main className="work-area" aria-label={t(needsLibrary ? 'library.open' : 'common.note')} hidden={!!graph} inert={drawerOpen}>
+        {windowsNative && noteTabs}
         {needsLibrary ? <header className="workspace-toolbar library-setup-toolbar" data-tauri-drag-region="deep">
           <IconButton label={t('settings.title')} onClick={onSettings}><Settings2 size={16} /></IconButton>
         </header> : <header className="workspace-toolbar" data-tauri-drag-region="deep">
@@ -1441,10 +1452,7 @@ export default function App() {
             </Menu.Root>
           </div>}
         </header>}
-        {/* One unpinned tab would only repeat the title in the breadcrumb. */}
-        {!focusMode && (tabs.tabs.length > 1 || tabs.tabs.some(tab => tab.pinned)) && <TabStrip tabs={tabs.tabs} activePath={doc?.path}
-          title={path => noteAt(catalog.notes, path)?.title || noteName(path)}
-          onSelect={tabs.select} onClose={index => { tabs.close(index); }} onPin={tabs.pin} onMove={tabs.move} />}
+        {!windowsNative && noteTabs}
         {(buffer.issue || isRecovered) && doc && <div className={'document-notice' + (hasProblem ? ' warning' : '')}>
           {hasProblem ? <CircleAlert size={16} /> : <RestoreIcon size={16} />}
           <span>{buffer.issue ? problem(buffer.issue).message : t('editor.recovered')}</span>
@@ -1539,9 +1547,11 @@ export default function App() {
           <div className="empty-document-actions">
             {(sample || vault?.writable) && <button type="button" className="button" onClick={() => newNote()}>
               <NewNoteIcon size={15} />{t('note.new')}
+              {windowsNative && <kbd aria-hidden="true">Ctrl + N</kbd>}
             </button>}
             {vault ? <button type="button" className="button" onClick={() => openSearch()}>
               <SearchIcon size={15} />{t('search.notes')}
+              {windowsNative && <kbd aria-hidden="true">Ctrl + K</kbd>}
             </button> : <button type="button" className="button" onClick={() => void chooseVault()}>
               <FolderOpenIcon size={15} />{t('library.openFolder')}
             </button>}

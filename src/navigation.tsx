@@ -2,7 +2,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragE
 import { createPortal, flushSync } from 'react-dom';
 import { ArrowDownAZ, ArrowDownWideNarrow, ChevronDown, ChevronRight } from 'lucide-react';
 import { shapeOf, useSortedNotes } from './catalog';
-import { mac, modifier } from './desktop';
+import { mac, modifier, windowsNative } from './desktop';
 import { exampleSession } from './examples';
 import { formatDate, formatNumber, t } from './i18n';
 import { useLocale } from './i18n/use-locale';
@@ -577,6 +577,11 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
     onRevealVault,
   };
   const dragTarget = folderDrag?.target;
+  const searchField = <div className="sidebar-search-wrap" onContextMenu={event => event.preventDefault()}>
+    <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={onSearch}>
+      <SearchIcon aria-hidden="true" /><span>{t('search.notes')}</span><kbd aria-hidden="true">{modifier} K</kbd>
+    </button>
+  </div>;
 
   return <>
     {navigationVisible && <aside id="library-navigation" className={'sidebar' + (open ? ' sidebar-open' : '')}
@@ -585,6 +590,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       inert={open && drawerState === 'closed'}
       aria-label={t('nav.libraryNavigation')}>
       <header className="sidebar-top" data-tauri-drag-region="deep" onContextMenu={event => event.preventDefault()}>
+        {windowsNative && searchField}
         <div className="sidebar-top-actions">
           <Menu.Root>
             <Menu.Trigger asChild>
@@ -597,11 +603,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
           </IconButton>
         </div>
       </header>
-      <div className="sidebar-search-wrap" onContextMenu={event => event.preventDefault()}>
-        <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={onSearch}>
-          <SearchIcon aria-hidden="true" /><span>{t('search.notes')}</span><kbd aria-hidden="true">{modifier} K</kbd>
-        </button>
-      </div>
+      {!windowsNative && searchField}
       <ContextMenu.Root>
         <ContextMenu.Trigger asChild>
           <div className="sidebar-scroll" ref={directoryScroll}

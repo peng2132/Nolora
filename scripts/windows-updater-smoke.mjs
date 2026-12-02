@@ -107,6 +107,21 @@ async function checkWhiteboard(page) {
   await mkdir(directory, { recursive: true });
   const open = page.locator('.note-block-edit');
   await open.waitFor();
+  // Releases before the unified frame still use this workflow for public upgrade checks.
+  if (probe || await page.locator('html.windows-native-root').count()) {
+    for (const theme of ['light', 'dark']) {
+      await page.emulateMedia({ colorScheme: theme });
+      await page.locator('html.windows-native-root[data-theme="' + theme + '"]').waitFor();
+      const rail = page.locator('.sidebar:visible, .note-list:visible').first();
+      const color = await rail.evaluate(el => getComputedStyle(el).backgroundColor);
+      const toolbar = await page.locator('.work-area > .workspace-toolbar').evaluate(el => getComputedStyle(el).backgroundColor);
+      assert.equal(toolbar, color);
+      const { stdout } = await promisify(execFile)('pwsh.exe', ['-NoProfile', '-File', 'tests/installers/windows-workspace.ps1',
+        '-OutputFile', join(directory, 'window-' + theme + '.png'), '-NavigationColor', color.match(/\d+/g).join(',')]);
+      console.log(stdout.trim());
+    }
+    await page.emulateMedia({ colorScheme: null });
+  }
   await page.screenshot({ path: join(directory, 'editor.png') });
   await open.click();
   const arrow = page.getByRole('button', { name: 'Select', exact: true });
@@ -133,18 +148,42 @@ async function exerciseUpgrade(legacyMsi) {
   await previous.page.keyboard.press('End');
   await previous.page.keyboard.insertText(marker);
 
-  await previous.page.keyboard.press('Control+Comma');
-  const settings = previous.page.getByRole('dialog', { name: 'Settings', exact: true });
-  await settings.getByRole('button', { name: 'Software update', exact: true }).click();
-  const found = settings.getByText('Nolora ' + TO_VERSION + ' is available.', { exact: true });
+  const hasCard = !['0.1.1', '0.1.2', '0.1.3', '0.1.4'].includes(FROM_VERSION);
+  const checkLater = hasCard && INSTALLER === 'zh-CN';
+  let updateSurface;
+  if (hasCard) {
+    const card = previous.page.locator('.update-card:visible');
+    await card.waitFor({ timeout: 45_000 });
+    assert.ok(await editor.evaluate(element => element.contains(document.activeElement)), 'The update card must leave focus in the editor.');
+    await card.getByRole('button', { name: 'Release notes', exact: true }).click();
+    const notes = previous.page.getByRole('dialog', { name: 'Release notes', exact: true });
+    await notes.locator('.update-notes-body li').first().waitFor();
+    await previous.page.keyboard.press('Escape');
+    await notes.waitFor({ state: 'hidden' });
+    if (checkLater) {
+      await card.getByRole('button', { name: 'Later', exact: true }).click();
+      await card.waitFor({ state: 'hidden' });
+      await editor.getByText(marker, { exact: false }).click();
+      await previous.page.keyboard.press('End');
+      await previous.page.keyboard.insertText(' Continued after Later.');
+    } else {
+      updateSurface = card;
+    }
+  }
+  if (!updateSurface) {
+    await previous.page.keyboard.press('Control+Comma');
+    updateSurface = previous.page.getByRole('dialog', { name: 'Settings', exact: true });
+    await updateSurface.getByRole('button', { name: 'Software update', exact: true }).click();
+  }
+  const found = updateSurface.getByText('Nolora ' + TO_VERSION + ' is available.', { exact: true });
   await found.waitFor({ timeout: 30_000 });
   if (legacyMsi) {
-    await settings.getByRole('button', { name: 'View release on GitHub', exact: true }).waitFor();
-    await settings.getByText('Download the MSI in the same language as your current installation.', { exact: true }).waitFor();
+    await updateSurface.getByRole('button', { name: 'View release on GitHub', exact: true }).waitFor();
+    await updateSurface.getByText('Download the MSI in the same language as your current installation.', { exact: true }).waitFor();
     await until('the edit to reach disk before manual setup', 20_000, async () => (await readFile(notePath, 'utf8')).includes(marker));
     void previous.page.evaluate(() => window.__TAURI_INTERNALS__.invoke('finish_close', {})).catch(() => {});
   } else {
-    await settings.getByRole('button', { name: 'Install and restart', exact: true }).click();
+    await updateSurface.getByRole('button', { name: 'Install and restart', exact: true }).click();
   }
   await until('the old app to exit for its installer', 180_000, () => old.exitCode !== null);
   assert.equal(await oldExit, 0);
@@ -166,6 +205,9 @@ async function exerciseUpgrade(legacyMsi) {
   await updated.page.waitForFunction(text => document.querySelector('.cm-content')?.textContent.includes(text), marker,
     { timeout: 15_000 });
   assert.ok((await readFile(notePath, 'utf8')).includes(marker));
+  if (checkLater) {
+    assert.ok((await readFile(notePath, 'utf8')).includes('Continued after Later.'));
+  }
   if (checkBoard) await checkWhiteboard(updated.page);
   console.log('Nolora ' + FROM_VERSION + (legacyMsi ? ' migrated via its matching MSI to ' : ' updated in-app and restarted into ') +
     TO_VERSION + ' and reopened the edited note.');
