@@ -5,33 +5,33 @@ Add-Type @'
 using System;
 using System.Runtime.InteropServices;
 public static class ShellIcon {
-    [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] public struct Info {
-        public IntPtr Icon; public int Image; public uint Attributes;
-        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=260)] public string DisplayName;
-        [MarshalAs(UnmanagedType.ByValTStr,SizeConst=80)] public string TypeName;
-    }
-    [DllImport("shell32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SHGetFileInfo(string path,uint attrs,out Info info,uint size,uint flags);
+    [DllImport("shell32.dll",CharSet=CharSet.Unicode)] public static extern uint ExtractIconEx(string path,int index,out IntPtr large,out IntPtr small,uint count);
     [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr icon);
 }
 '@
-$paths = @($App, "$env:WINDIR/explorer.exe", "$env:WINDIR/System32/notepad.exe")
+$paths = @($App, (Join-Path $env:WINDIR 'explorer.exe'), (Join-Path $env:WINDIR 'System32\cmd.exe'))
 $sizes = @(16,32)
 $bitmap = [Drawing.Bitmap]::new(300,104)
 $gfx = [Drawing.Graphics]::FromImage($bitmap)
 try {
     $gfx.Clear([Drawing.Color]::FromArgb(245,245,245))
     for ($index=0; $index -lt $paths.Count; $index++) {
-        for ($row=0; $row -lt $sizes.Count; $row++) {
-            $size = $sizes[$row]
-            $info = New-Object ShellIcon+Info
-            $flags = if ($row -eq 0) { 257 } else { 256 }
-            $result = [ShellIcon]::SHGetFileInfo($paths[$index],0,[ref]$info,[Runtime.InteropServices.Marshal]::SizeOf($info),$flags)
-            if ($result -eq [IntPtr]::Zero -or $info.Icon -eq [IntPtr]::Zero) { throw 'Shell icon missing.' }
-            try {
-                $icon = [Drawing.Icon]::FromHandle($info.Icon)
+        $file = (Get-Item -LiteralPath $paths[$index]).FullName
+        $large = [IntPtr]::Zero
+        $small = [IntPtr]::Zero
+        $count = [ShellIcon]::ExtractIconEx($file,0,[ref]$large,[ref]$small,1)
+        if ($count -eq 0 -or $small -eq [IntPtr]::Zero -or $large -eq [IntPtr]::Zero) { throw "No small and large icon in $file" }
+        try {
+            $handles = @($small,$large)
+            for ($row=0; $row -lt $sizes.Count; $row++) {
+                $size = $sizes[$row]
+                $icon = [Drawing.Icon]::FromHandle($handles[$row])
                 $rect = [Drawing.Rectangle]::new(100*$index + 50-$size/2,6 + $row*32,$size,$size)
                 $gfx.DrawIcon($icon,$rect)
-            } finally { $null=[ShellIcon]::DestroyIcon($info.Icon) }
+            }
+        } finally {
+            $null=[ShellIcon]::DestroyIcon($large)
+            $null=[ShellIcon]::DestroyIcon($small)
         }
         $name = [IO.Path]::GetFileNameWithoutExtension($paths[$index])
         $gfx.DrawString($name,[Drawing.SystemFonts]::MessageBoxFont,[Drawing.Brushes]::Black,100*$index+27,77)

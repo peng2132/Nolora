@@ -3,6 +3,10 @@ run-name: Windows 11 workspace v${{ inputs.version }}
 on:
   workflow_dispatch:
     inputs:
+      icons_only:
+        description: Only run the Windows desktop check
+        type: boolean
+        default: false
       release_run:
         description: Run containing a signed Windows package (empty for public baseline)
         type: string
@@ -71,7 +75,7 @@ jobs:
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           if (Test-Path $policy) { Remove-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -ErrorAction SilentlyContinue }
   launcher:
-    if: inputs.release_run != ''
+    if: inputs.release_run != '' && !inputs.icons_only
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -121,7 +125,7 @@ jobs:
           name: linux-launcher
           path: ${{ runner.temp }}/launcher/out/linux-launcher.png
   appimage:
-    if: inputs.release_run != ''
+    if: inputs.release_run != '' && !inputs.icons_only
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     env:
