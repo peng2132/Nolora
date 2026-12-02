@@ -7,10 +7,16 @@ on:
         description: Production source commit to build
         required: true
         type: string
+      build_run:
+        description: Reuse this source build for the same revision
+        required: false
+        type: string
 permissions:
+  actions: read
   contents: read
 jobs:
   build:
+    if: inputs.build_run == ''
     runs-on: windows-2025
     timeout-minutes: 45
     steps:
@@ -42,6 +48,7 @@ jobs:
           if-no-files-found: error
   window:
     needs: build
+    if: always() && (needs.build.result == 'success' || inputs.build_run != '')
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +67,8 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: source-app
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run || github.run_id }}
           path: ${{ runner.temp }}/candidate
       - name: Check the actual WebView2 window and Markdown files on disk
         shell: pwsh

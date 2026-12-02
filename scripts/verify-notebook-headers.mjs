@@ -19,7 +19,7 @@ await Promise.all([
   writeFile(join(data,'preferences.json'),JSON.stringify({recent:[first],favorites:[],lastPath:first,draftId:null})),
 ]);
 const proc=spawn(VISUAL_APP,[],{stdio:'ignore',env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=39148'}});
-let browser;
+let browser, page;
 try {
   const url='http://127.0.0.1:39148', deadline=Date.now()+90000;
   while(Date.now()<deadline && !browser) {
@@ -30,7 +30,6 @@ try {
     if (!browser) await delay(400);
   }
   assert.ok(browser);
-  let page;
   const attached=Date.now()+30000;
   while (!page && Date.now()<attached) {
     page=browser.contexts().flatMap(context=>context.pages()).find(p=>/tauri\.localhost/.test(p.url()));
@@ -47,9 +46,13 @@ try {
     if (!await sidebar.isVisible()) await page.locator('.list-sidebar-toggle:visible, .sidebar-reopen:visible').first().click();
     return sidebar;
   };
+  await page.bringToFront();
+  await page.locator('.cm-content').getByText('雨声渐停，窗边的书翻到了新的一页。',{exact:true}).click();
   const sidebar = await showSidebar();
   const library = sidebar.getByRole('button', { name: '读书手记', exact: true });
-  await library.press('Enter');
+  await library.focus();
+  await page.waitForFunction(() => document.activeElement?.matches('.workspace-trigger'));
+  await page.keyboard.press('Enter');
   await page.getByRole('menuitem', { name: '打开笔记库…' }).waitFor();
   await page.keyboard.press('Escape');
   await sidebar.getByRole('button', { name: '全部笔记', exact: true }).click();
@@ -83,6 +86,18 @@ try {
   assert.ok(saved,'Typing and saving must reach a real Markdown file.');
   assert.deepEqual(errors,[]);
   console.log('Verified library and list menus, sorting, closing and reopening the list, both color schemes, and a newly saved Markdown file.');
+} catch (error) {
+  if (page) {
+    await page.screenshot({path:join(output,'failure.png')}).catch(()=>{});
+    console.log(await page.evaluate(()=>({
+      width:innerWidth,height:innerHeight,lang:document.documentElement.lang,
+      focus:[document.activeElement?.tagName,document.activeElement?.className,document.activeElement?.getAttribute('aria-label')],
+      menu:[...document.querySelectorAll('[role="menuitem"]')].map(x=>x.textContent),
+      expanded:document.querySelector('.workspace-trigger')?.getAttribute('aria-expanded'),
+      header:document.querySelector('.sidebar-top')?.textContent, readable:document.querySelector('.cm-content')?.innerText?.slice(0,60)
+    })).catch(()=>null));
+  }
+  throw error;
 } finally {
   await browser?.close().catch(()=>{});
   proc.kill();
