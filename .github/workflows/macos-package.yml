@@ -11,15 +11,20 @@ on:
         required: true
         type: string
         default: '0.1.7'
+      upgrade_to:
+        description: Public version to install through the app after the note check
+        required: false
+        type: string
 permissions:
   actions: read
   contents: read
 jobs:
   open:
     runs-on: macos-15
-    timeout-minutes: 7
+    timeout-minutes: 10
     env:
       EXPECTED_VERSION: ${{ inputs.version }}
+      UPGRADE_TO: ${{ inputs.upgrade_to }}
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
@@ -88,8 +93,8 @@ jobs:
           let env = ProcessInfo.processInfo.environment
           let notebook = URL(fileURLWithPath: env["TEST_NOTEBOOK"]!)
           let appPath = URL(fileURLWithPath: env["RUNNER_TEMP"]!).appendingPathComponent("launch-check/Nolora.app")
-          func waitFor(_ label: String, _ test: () -> Bool) {
-              for _ in 0..<100 {
+          func waitFor(_ label: String, attempts: Int = 100, _ test: () -> Bool) {
+              for _ in 0..<attempts {
                   if test() { return }
                   RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.2))
               }
@@ -131,21 +136,51 @@ jobs:
               guard AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success else { return nil }
               return value
           }
-          let root = AXUIElementCreateApplication(next.processIdentifier)
-          AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
-          waitFor("The reopened notebook must display the saved text") {
+          func find(_ application: NSRunningApplication, _ matches: (AXUIElement, [String]) -> Bool) -> AXUIElement? {
+              let root = AXUIElementCreateApplication(application.processIdentifier)
+              AXUIElementSetAttributeValue(root, "AXManualAccessibility" as CFString, kCFBooleanTrue)
               var elements = attribute(root, "AXWindows") as? [AXUIElement] ?? []
               while let element = elements.popLast() {
-                  for key in ["AXValue", "AXTitle", "AXDescription"] {
-                      if (attribute(element, key) as? String)?.contains(sample) == true { return true }
-                  }
+                  let labels = ["AXValue", "AXTitle", "AXDescription"].compactMap { attribute(element, $0) as? String }
+                  if matches(element, labels) { return element }
                   elements += attribute(element, "AXChildren") as? [AXUIElement] ?? []
               }
-              return false
+              return nil
+          }
+          func visible(_ text: String, in running: NSRunningApplication) -> Bool {
+              find(running) { _, labels in labels.contains { $0.contains(text) } } != nil
+          }
+          waitFor("The reopened notebook must display the saved text") {
+              visible(sample, in: next)
           }
           press(45, into: next)
           waitFor("The same library must remain active after a restart") { files().count == 2 && saved() }
           print("Created and autosaved a note in the signed desktop app; reopened the library and added a second note.")
+          if let target = env["UPGRADE_TO"], !target.isEmpty {
+              let marker = "Synthetic edit before public upgrade"
+              Thread.sleep(forTimeInterval: 0.8)
+              NSPasteboard.general.clearContents()
+              NSPasteboard.general.setString(marker, forType: .string)
+              press(9, into: next)
+              waitFor("The second note must be editable") { visible(marker, in: next) }
+              waitFor("The old app must discover the public release", attempts: 300) {
+                  visible("Nolora " + target + " is available.", in: next)
+              }
+              let install = find(next) { element, labels in
+                  attribute(element, "AXRole") as? String == "AXButton" && labels.contains("Install and restart")
+              }
+              guard let install, AXUIElementPerformAction(install, "AXPress" as CFString) == .success else {
+                  fatalError("The update card must offer its install action.")
+              }
+              waitFor("The signed app must restart into the public update", attempts: 700) {
+                  guard let restarted = app(), restarted.processIdentifier != next.processIdentifier else { return false }
+                  let info = NSDictionary(contentsOf: appPath.appendingPathComponent("Contents/Info.plist"))
+                  return info?["CFBundleShortVersionString"] as? String == target && visible(marker, in: restarted)
+              }
+              let content = files().compactMap { try? String(contentsOf: $0, encoding: .utf8) }
+              precondition(content.contains { $0.contains(marker) } && content.contains { $0.contains(sample) })
+              print("Installed the real signed update from the card, restarted into " + target + " and reopened the edited note.")
+          }
           SWIFT
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
