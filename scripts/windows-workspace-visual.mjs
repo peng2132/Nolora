@@ -50,6 +50,31 @@ try {
   }
   await page.emulateMedia({colorScheme:'light'});
   await capture('editor');
+  if (TEST_VERSION === '0.1.7') {
+    const toolbar = page.getByRole('button', { name: '插入内容', exact: true });
+    assert.equal((await toolbar.innerText()).trim(), '');
+    await toolbar.click();
+    await page.locator('.insert-menu input').waitFor();
+    await page.keyboard.press('Escape');
+    const sidebar = page.locator('#library-navigation');
+    if (!await sidebar.isVisible()) await page.locator('.list-sidebar-toggle:visible, .sidebar-reopen:visible').first().click();
+    const search = sidebar.getByRole('button', { name: '搜索笔记', exact: true });
+    const actions = await sidebar.locator('.sidebar-top-actions').boundingBox();
+    assert.ok((await search.boundingBox()).y >= actions.y + actions.height);
+    const resizer = page.locator('.pane-resizer-sidebar');
+    if (await resizer.isVisible()) {
+      await resizer.press('Home');
+      await page.waitForFunction(() => document.querySelector('#library-navigation').getBoundingClientRect().width === 184);
+      assert.ok(await search.locator('span').evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.equal(await search.locator('kbd').isVisible(), false);
+      await capture('narrow-search');
+      await resizer.press('Enter');
+    }
+    await search.click();
+    await page.getByRole('combobox').waitFor();
+    await page.keyboard.press('Escape');
+    console.log('The installed Chinese UI opens insert and search, and keeps the search label on its own row.');
+  }
   await page.keyboard.press('Control+w');
   await page.locator('.empty-document-actions').waitFor();
   await capture('empty');
