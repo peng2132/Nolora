@@ -79,7 +79,8 @@ try {
     await page.screenshot({path:join(output, colorScheme + '-workspace.png')});
   }
   if (process.env.CAPTURE_SHELL_ICONS === '1') {
-    execFileSync('pwsh.exe', ['-NoProfile', '-File', 'scripts/capture-taskbar.ps1', '-OutputFile', join(output,'taskbar.png')], { timeout: 30000 });
+    const shell = execFileSync('pwsh.exe', ['-NoProfile', '-File', 'scripts/capture-taskbar.ps1', '-OutputFile', join(output,'taskbar.png')], { timeout: 30000,encoding:'utf8' });
+    await writeFile(join(output,'taskbar-buttons.txt'),shell);
     execFileSync('pwsh.exe', ['-NoProfile', '-File', 'scripts/windows-shell-icons.ps1', '-App', VISUAL_APP, '-OutputFile', join(output,'shell-icons.png')], { timeout: 30000 });
   }
   const create = page.locator('.list-header').getByRole('button', { name:'新建笔记', exact:true });

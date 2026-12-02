@@ -7,6 +7,10 @@ on:
         description: Only run the Windows desktop check
         type: boolean
         default: false
+      desktop:
+        description: Windows desktop to use for the installed app
+        type: choice
+        options: [windows-11-arm, windows-2025]
       linux_update:
         description: Exercise only the published Linux in-app upgrade
         type: boolean
@@ -28,7 +32,7 @@ permissions:
 jobs:
   capture:
     if: ${{ !inputs.linux_update }}
-    runs-on: windows-11-arm
+    runs-on: ${{ inputs.desktop }}
     timeout-minutes: 12
     env:
       TEST_VERSION: ${{ inputs.version }}
@@ -81,7 +85,7 @@ jobs:
         if: '!cancelled()'
         with:
           name: native-windows-11-zh-${{ inputs.version }}
-          path: ${{ runner.temp }}/native-view/*.png
+          path: ${{ runner.temp }}/native-view/
           if-no-files-found: warn
       - name: Clear Nolora WebView2 settings on the disposable runner
         if: always()
