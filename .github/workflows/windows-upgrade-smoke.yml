@@ -70,3 +70,44 @@ jobs:
         run: |
           $policy = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
           if (Test-Path $policy) { Remove-ItemProperty -LiteralPath $policy -Name 'Nolora.exe' -ErrorAction SilentlyContinue }
+  launcher:
+    if: inputs.release_run != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: Nolora-linux-x64
+          path: ${{ runner.temp }}/candidate
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.release_run }}
+      - name: Display the packaged desktop entry beside system apps in the Rofi launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends rofi xvfb xauth x11-utils imagemagick xterm
+          qa="$RUNNER_TEMP/launcher"
+          mkdir -p "$qa/share/applications" "$qa/home" "$qa/out"
+          deb=$(find "$RUNNER_TEMP/candidate" -type f -name '*.deb' -print -quit)
+          dpkg-deb -x "$deb" "$qa/package"
+          find "$qa/package/usr/share/applications" -name '*.desktop' -exec cp '{}' "$qa/share/applications/" \;
+          for file in /usr/share/applications/{xterm,display-im6.q16,vim}.desktop; do
+            if test -f "$file"; then cp "$file" "$qa/share/applications/"; fi
+          done
+          test "$(ls "$qa/share/applications" | wc -l)" -ge 2
+          ln -s "$qa/package/usr/share/icons" "$qa/share/icons"
+          ls "$qa/share/applications"
+          export VISUAL_QA_DIR="$qa" XDG_DATA_HOME="$qa/home" XDG_DATA_DIRS="$qa/share" PATH="$qa/package/usr/bin:$PATH" LC_ALL=C.UTF-8
+          xvfb-run -a -s '-screen 0 1024x640x24' bash -eu -c '
+            rofi -show drun -show-icons -drun-match-fields name -theme-str "window {width: 60%;} element-icon {size: 40px;} listview {lines: 5;}" > "$VISUAL_QA_DIR/rofi.log" 2>&1 &
+            pid=$!
+            for i in {1..40}; do if xwininfo -root -tree | grep -qi rofi; then break; fi; sleep 0.25; done
+            kill -0 "$pid"
+            sleep 1
+            import -window root "$VISUAL_QA_DIR/out/linux-launcher.png"
+            kill "$pid" || true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: linux-launcher
+          path: ${{ runner.temp }}/launcher/out/linux-launcher.png

@@ -56,6 +56,7 @@ try {
   await page.emulateMedia({colorScheme:'dark'});
   await page.waitForFunction(()=>document.documentElement.dataset.theme==='dark');
   await capture('tabs-dark');
+  await promisify(execFile)('pwsh.exe',['-NoProfile','-File','scripts/capture-taskbar.ps1','-OutputFile',join(output,'taskbar.png')]);
 } finally {
   await browser?.close().catch(()=>{});
   proc.kill();
