@@ -283,7 +283,7 @@ kbd { font: 11px/1.2 var(--ui-font); font-weight: 500; white-space: nowrap; }
 .folder-row.selected[data-current-parent="true"]:hover { background: var(--sidebar-hover); }
 .folder-row[data-current-parent="true"] .folder-link { color: var(--sidebar-ink); font-weight: 500; }
 .folder-row[data-current-parent="true"] .folder-link > svg { color: var(--sidebar-ink); }
-.folder-row[data-state="open"], .folder-row:has(.folder-more[data-state="open"]) { background: var(--sidebar-active); }
+.sidebar-scroll[data-state="open"] .folder-row[data-context-target], .folder-row:has(.folder-more[data-state="open"]) { background: var(--sidebar-active); }
 .folder-row > .folder-link { flex: 1; gap: 0; min-height: 28px; padding: 0 6px 0 2px; font-size: 13px; font-weight: 400; --icon-size: 15px; }
 .folder-row[data-folder-lifted] { background: var(--sidebar-active); opacity: .62; }
 .folder-link[data-folder-reorderable] { cursor: grab; }

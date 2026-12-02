@@ -596,6 +596,23 @@ test('Large folder pickers keep the active option mounted through scrolling, fil
     assert.equal(await selected.getAttribute('aria-setsize'), '1');
     await field.press('Enter');
     await waitForCall(page, 'change_folder', 'to', last + '/Source');
+    const branch = page.locator('[data-folder-path="Destinations/D2998"] > .folder-row');
+    const more = branch.locator('.folder-more');
+    await more.focus();
+    await page.waitForFunction(() => document.activeElement?.matches('[data-folder-path="Destinations/D2998"] .folder-more'));
+    await page.keyboard.press('ArrowDown');
+    await page.getByRole('menuitem', { name: 'Rename' }).waitFor();
+    await page.keyboard.press('Escape');
+    await page.getByRole('menu').waitFor({ state: 'hidden' });
+    await page.waitForFunction(() => document.activeElement?.matches('[data-folder-path="Destinations/D2998"] .folder-more'));
+    await branch.locator('.folder-link').press('Shift+F10');
+    await page.getByRole('menuitem', { name: 'Move to', exact: true }).click();
+    await page.getByRole('combobox').waitFor();
+    await page.keyboard.press('Escape');
+    const touchMore = page.locator('[data-folder-path="Destinations/D2997"] > .folder-row .folder-more');
+    await touchMore.dispatchEvent('pointerdown', { pointerType: 'touch', isPrimary: true, button: 0 });
+    await page.getByRole('menuitem', { name: 'Rename' }).waitFor();
+    await page.keyboard.press('Escape');
   });
 });
 

@@ -111,6 +111,37 @@ function FolderActions({ options, onSelect, onMove, context = false }: {
   </>;
 }
 
+function FolderMore({ label, options, onSelect, onMove, defer }: {
+  label: string; options: NoteActionOptions; onSelect(action: FolderAction): void; onMove?: () => void; defer: boolean;
+}) {
+  const [ready, setReady] = useState<'idle' | 'ready' | 'open'>('idle');
+  const trigger = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  useLayoutEffect(() => {
+    if (restoreFocus.current) {
+      restoreFocus.current = false;
+      trigger.current?.focus({ preventScroll: true });
+    }
+  }, [ready]);
+  // Keep every action in the accessibility tree. Mount its menu and tooltip on
+  // first interaction instead of setting up thousands of unopened popovers.
+  if (defer && ready === 'idle') {
+    return <button type="button" className="icon-button folder-more" aria-label={label} aria-haspopup="menu" aria-expanded={false}
+      onPointerEnter={event => { if (event.pointerType === 'mouse') setReady('ready'); }}
+      onPointerDown={event => {
+        if (event.button === 0 && !event.ctrlKey) { event.preventDefault(); setReady('open'); }
+      }}
+      onFocus={() => { restoreFocus.current = true; setReady('ready'); }}
+      onClick={() => setReady('open')} onKeyDown={openContextFromKeyboard}><MoreIcon /></button>;
+  }
+  return <Menu.Root defaultOpen={ready === 'open'}>
+    <Menu.Trigger asChild>
+      <IconButton ref={trigger} className="folder-more" label={label} onKeyDown={openContextFromKeyboard}><MoreIcon /></IconButton>
+    </Menu.Trigger>
+    <MenuContent><FolderActions options={options} onSelect={onSelect} onMove={onMove} /></MenuContent>
+  </Menu.Root>;
+}
+
 function LibraryActions({ options, onOpenVault, onRevealVault, onDrafts, onExample }: {
   options: NoteActionOptions; onOpenVault: () => void; onRevealVault: () => void; onDrafts: () => void; onExample: () => void;
 }) {
@@ -202,6 +233,12 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
   const [folderDrag, setFolderDrag] = useState<{ source: string; target: FolderDrop | null; moving: boolean } | null>(null);
   const [springFolders, setSpringFolders] = useState<string[]>(noFolders);
   const [moveFolderFrom, setMoveFolderFrom] = useState<string | null>(null);
+  const nextContextFolder = useRef<string | null>(null);
+  const [contextFolder, setContextFolder] = useState<string | null>(null);
+  function contextTarget(target: EventTarget | null) {
+    nextContextFolder.current = target instanceof Element
+      ? target.closest('.folder-row')?.parentElement?.dataset.folderPath ?? null : null;
+  }
   const folderPreview = useRef<HTMLDivElement>(null);
   const folderPreviewPosition = useRef('');
   const cancelFolderDrag = useRef<(() => void) | null>(null);
@@ -511,48 +548,39 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       const FolderGlyph = visible || receiving ? FolderOpenIcon : FolderIcon;
       return <div key={path} className="folder-branch" data-folder-path={path}
         data-folder-insertion={receiving ? undefined : placement}>
-        <ContextMenu.Root>
-          <ContextMenu.Trigger asChild>
-            <div className={'folder-row' + (selected ? ' selected' : '')}
-              data-folder-lifted={folderDrag?.source === path || undefined}
-              data-folder-receiving={receiving || undefined}
-              data-current-parent={currentParent || undefined} {...dropProps(path)}>
-              <button type="button" className="folder-link" aria-expanded={visible} aria-current={selected ? 'page' : undefined}
-                aria-description={draggable ? t('folder.reorderHint') : undefined}
-                aria-keyshortcuts={reorderable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
-                data-folder-reorderable={draggable || undefined}
-                onPointerDown={event => {
-                  suppressFolderClick.current = null;
-                  if (draggable) grabFolder(event, path);
-                }}
-                onKeyDown={event => {
-                  if (reorderable && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey
-                    && !event.nativeEvent.isComposing && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
-                    event.preventDefault();
-                    const after = event.key === 'ArrowDown';
-                    const target = siblings[index + (after ? 1 : -1)];
-                    if (target) placeFolder(path, { path: target, position: after ? 'after' : 'before' }, event.currentTarget);
-                  } else openContextFromKeyboard(event);
-                }} onClick={event => {
-                  if (event.detail && suppressFolderClick.current === path) {
-                    suppressFolderClick.current = null;
-                    return;
-                  }
-                  if (!mac || !event.ctrlKey) toggleFolder(path);
-                }} title={path}>
-                <span className="folder-disclosure" aria-hidden="true"><ChevronRight className="chevron-indicator" /></span>
-                <FolderGlyph aria-hidden="true" /><span className="folder-name">{fileName(path)}</span>
-              </button>
-              {actions.files && <Menu.Root>
-                <Menu.Trigger asChild>
-                  <IconButton className="folder-more" label={label} onKeyDown={openContextFromKeyboard}><MoreIcon /></IconButton>
-                </Menu.Trigger>
-                <MenuContent><FolderActions options={actions} onSelect={selectAction} onMove={moveAction} /></MenuContent>
-              </Menu.Root>}
-            </div>
-          </ContextMenu.Trigger>
-          <ContextMenuContent label={label}><FolderActions options={actions} onSelect={selectAction} onMove={moveAction} context /></ContextMenuContent>
-        </ContextMenu.Root>
+        <div className={'folder-row' + (selected ? ' selected' : '')}
+          data-context-target={contextFolder === path || undefined}
+          data-folder-lifted={folderDrag?.source === path || undefined}
+          data-folder-receiving={receiving || undefined}
+          data-current-parent={currentParent || undefined} {...dropProps(path)}>
+          <button type="button" className="folder-link" aria-expanded={visible} aria-current={selected ? 'page' : undefined}
+            aria-description={draggable ? t('folder.reorderHint') : undefined}
+            aria-keyshortcuts={reorderable ? 'Alt+ArrowUp Alt+ArrowDown' : undefined}
+            data-folder-reorderable={draggable || undefined}
+            onPointerDown={event => {
+              suppressFolderClick.current = null;
+              if (draggable) grabFolder(event, path);
+            }}
+            onKeyDown={event => {
+              if (reorderable && event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey
+                && !event.nativeEvent.isComposing && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+                event.preventDefault();
+                const after = event.key === 'ArrowDown';
+                const target = siblings[index + (after ? 1 : -1)];
+                if (target) placeFolder(path, { path: target, position: after ? 'after' : 'before' }, event.currentTarget);
+              } else openContextFromKeyboard(event);
+            }} onClick={event => {
+              if (event.detail && suppressFolderClick.current === path) {
+                suppressFolderClick.current = null;
+                return;
+              }
+              if (!mac || !event.ctrlKey) toggleFolder(path);
+            }} title={path}>
+            <span className="folder-disclosure" aria-hidden="true"><ChevronRight className="chevron-indicator" /></span>
+            <FolderGlyph aria-hidden="true" /><span className="folder-name">{fileName(path)}</span>
+          </button>
+          {actions.files && <FolderMore label={label} options={actions} onSelect={selectAction} onMove={moveAction} defer={siblings.length > 80} />}
+        </div>
         {visible && (!!childBranches?.length || inside.length > 0 || empty) && <div className="tree-children">
           {childBranches?.length ? rows(path) : null}
           {noteRows(inside)}
@@ -619,13 +647,14 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
           <SearchIcon aria-hidden="true" /><span>{t('search.notes')}</span><kbd aria-hidden="true">{modifier} K</kbd>
         </button>
       </div>
-      <ContextMenu.Root>
+      <ContextMenu.Root onOpenChange={open => { if (open) setContextFolder(nextContextFolder.current); }}>
         <ContextMenu.Trigger asChild>
-          <div className="sidebar-scroll" ref={directoryScroll}
+          <div className="sidebar-scroll" onPointerDownCapture={event => contextTarget(event.target)} ref={directoryScroll}
             onScroll={event => { directoryOffset.current = event.currentTarget.scrollTop; }}
             onKeyDown={event => walkRows(event, '.sidebar-nav-item, .note-row, .folder-link, .tag-row')}
             onContextMenu={event => {
-              if (event.target instanceof Element && event.target.closest('.folder-row, .note-row-shell, .sidebar-nav-item, .tag-row')) {
+              contextTarget(event.target);
+              if (event.target instanceof Element && event.target.closest('.note-row-shell, .sidebar-nav-item, .tag-row')) {
                 event.preventDefault();
               }
             }}>
@@ -657,7 +686,11 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
             </section>}
           </div>
         </ContextMenu.Trigger>
-        <ContextMenuContent label={t('nav.folderTreeActions')}><TreeActions {...treeActionsProps} context /></ContextMenuContent>
+        <ContextMenuContent label={contextFolder ? t('folder.actionsNamed', { name: fileName(contextFolder) }) : t('nav.folderTreeActions')}>
+          {contextFolder ? <FolderActions options={actions} onSelect={action => onFolderAction(action, contextFolder)}
+            onMove={canReorder && folders.length > 1 ? () => setMoveFolderFrom(contextFolder) : undefined} context />
+            : <TreeActions {...treeActionsProps} context />}
+        </ContextMenuContent>
       </ContextMenu.Root>
       {updateCard}
       <div className="sidebar-footer" onContextMenu={event => {
