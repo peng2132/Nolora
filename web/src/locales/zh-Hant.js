@@ -81,7 +81,7 @@ export default {
 
     'dl.title': '<span class="line">從第一顆星開始</span>',
     'dl.body': '<span class="nw">免費下載，</span><span class="nw">開啟一個資料夾，</span><span class="nw">寫下第一篇筆記。</span>',
-    'dl.fine': 'v0.1.6 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
+    'dl.fine': 'v0.1.7 · <a href="https://github.com/peng2132/Nolora/releases" target="_blank" rel="noopener">GitHub Releases</a>',
     'foot.privacy': '不蒐集任何個人資料，筆記只在你選的資料夾裡。',
   },
 
