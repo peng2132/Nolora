@@ -65,6 +65,30 @@ test('U16 · the bottom-left update card preserves editor focus and opens notes 
   });
 });
 
+test('U16 · long release notes scroll independently of the keyboard-accessible actions', async () => {
+  const longNotes = Array.from({ length: 45 }, (_, i) => '- Change ' + (i + 1)).join('\n');
+  await withPage({ updater, updateNotes: longNotes, platform: 'Win32' }, async page => {
+    await page.setViewportSize({ width: 700, height: 488 });
+    const card = page.locator('.update-card:visible');
+    await card.getByRole('button', { name: 'Release notes', exact: true }).click({ timeout: 10000 });
+    const dialog = page.getByRole('dialog', { name: 'Release notes', exact: true });
+    const region = dialog.getByRole('region', { name: 'Release notes', exact: true });
+    await region.getByText('Change 45', { exact: true }).waitFor({ state: 'attached' });
+    assert.deepEqual(await dialog.locator('.update-actions button').allTextContents(), ['Later', 'Install and restart']);
+    const install = dialog.getByRole('button', { name: 'Install and restart' });
+    const initial = await install.boundingBox();
+    assert.ok(initial && initial.y + initial.height <= 488);
+    await region.focus();
+    await page.keyboard.press('End');
+    await page.waitForFunction(node => node.scrollTop + node.clientHeight >= node.scrollHeight - 1, await region.elementHandle());
+    assert.deepEqual(await install.boundingBox(), initial);
+    await page.keyboard.press('Tab');
+    assert.ok(await dialog.getByRole('button', { name: 'Later' }).evaluate(node => node === document.activeElement));
+    await page.keyboard.press('Tab');
+    assert.ok(await install.evaluate(node => node === document.activeElement));
+  });
+});
+
 test('U17 · a failed save blocks the installer, and a retry reuses the verified download', async () => {
   await withPage({ updater, updateSaveError: true }, async page => {
     await page.locator('.cm-content').click();
@@ -152,7 +176,7 @@ test('U21 · release notes select the Chinese section and never load embedded im
     const details = page.getByRole('dialog', { name: '发行说明', exact: true });
     await details.getByText('改进打开笔记的速度。').waitFor();
     assert.equal(await details.getByText('Faster note opening.').count(), 0);
-    assert.equal(await details.locator('img').count(), 0);
+    assert.equal(await details.getByRole('region', { name: '发行说明' }).locator('img').count(), 0);
     assert.ok(!requests.includes(request));
   });
 });

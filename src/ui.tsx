@@ -108,8 +108,8 @@ export function MenuItem({ children, icon, shortcut, selected, danger, context, 
   </Item>;
 }
 
-export function Modal({ open, onOpenChange, title, description, children, className = '', onOpenAutoFocus, onCloseAutoFocus, closeDisabled }: {
-  open: boolean; onOpenChange: (open: boolean) => void; title: string; description?: string;
+export function Modal({ open, onOpenChange, title, icon, description, children, className = 'action-dialog', onOpenAutoFocus, onCloseAutoFocus, closeDisabled }: {
+  open: boolean; onOpenChange: (open: boolean) => void; title: string; icon?: ReactNode; description?: string;
   children: ReactNode; className?: string; closeDisabled?: boolean;
   onOpenAutoFocus?: ComponentPropsWithoutRef<typeof Dialog.Content>['onOpenAutoFocus'];
   onCloseAutoFocus?: ComponentPropsWithoutRef<typeof Dialog.Content>['onCloseAutoFocus'];
@@ -124,10 +124,11 @@ export function Modal({ open, onOpenChange, title, description, children, classN
         }}
         {...(description ? {} : { 'aria-describedby': undefined })}>
         <header className="modal-header">
+          {icon && <span className="modal-icon" aria-hidden="true">{icon}</span>}
           <Dialog.Title>{title}</Dialog.Title>
           <Dialog.Close asChild><IconButton label={t('common.close')} disabled={closeDisabled}><CloseIcon size={18} /></IconButton></Dialog.Close>
+          {description && <Dialog.Description className="modal-description">{description}</Dialog.Description>}
         </header>
-        {description && <Dialog.Description className="modal-description">{description}</Dialog.Description>}
         {children}
       </Dialog.Content>
     </Dialog.Portal>

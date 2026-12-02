@@ -440,7 +440,7 @@
   "editor.heading3": "Heading 3",
   "editor.imageUploadIncompleteClickRemoveLine": "Image upload is incomplete. Click to remove this line.",
   "editor.inlineCode": "Inline code",
-  "editor.insertBlock": "Insert block",
+  "editor.insertBlock": "Insert content",
   "editor.insertImage": "Insert image",
   "editor.invalidRegex": "Invalid regex",
   "editor.italic": "Italic",

@@ -1,4 +1,5 @@
-import { ArrowUpCircle } from 'lucide-react';
+import { ChevronRight, Download, ExternalLink, RotateCw } from 'lucide-react';
+import appIcon from '../src-tauri/icons/128x128@2x.png';
 import { deferredView } from './deferred-view';
 import type { DesktopUpdate } from './desktop-update';
 import { t } from './i18n';
@@ -8,13 +9,20 @@ import './update-prompt.css';
 
 const UpdateNotes = deferredView(() => import('./update-notes').then(module => module.UpdateNotes));
 
-export function UpdateActions({ updater, onLater }: { updater: DesktopUpdate; onLater?: () => void }) {
+export function UpdateActions({ updater, onLater, compact = false }: { updater: DesktopUpdate; onLater?: () => void; compact?: boolean }) {
   if (!updater.availableVersion || updater.installing || updater.status === 'checking') return null;
+  const ActionIcon = updater.manualInstall ? ExternalLink : RotateCw;
+  const label = t(updater.manualInstall ? 'update.viewRelease' : 'update.install');
+  const compactLink = compact && updater.manualInstall;
+  const later = onLater && <button type="button" className="button quiet" onClick={onLater}>{t('update.later')}</button>;
   return <div className="update-actions">
-    <button type="button" className="button primary" onClick={updater.manualInstall ? updater.openRelease : updater.install}>
-      {t(updater.manualInstall ? 'update.viewRelease' : 'update.install')}
+    {!compact && later}
+    <button type="button" className={compact ? 'button soft' : 'button primary'} aria-label={compactLink ? label : undefined}
+      title={compactLink ? label : undefined} onClick={updater.manualInstall ? updater.openRelease : updater.install}>
+      <ActionIcon size={15} aria-hidden="true" />
+      {compactLink ? 'GitHub' : label}
     </button>
-    {onLater && <button type="button" className="button" onClick={onLater}>{t('update.later')}</button>}
+    {compact && later}
   </div>;
 }
 
@@ -32,36 +40,37 @@ export function UpdateCard({ updater, showDetails }: { updater: DesktopUpdate; s
   if (!updater.noticeVersion) return null;
   return <aside className="update-card" aria-label={t('update.title')}>
     <div className="update-card-header">
-      <ArrowUpCircle className="update-card-mark" size={18} aria-hidden="true" />
-      <div>
-        <p className="update-card-title" role="status">{t('update.available', { version: updater.noticeVersion })}</p>
-        <button type="button" className="text-button" aria-haspopup="dialog"
-          onClick={event => showDetails(event.currentTarget)}>{t('update.releaseNotes')}</button>
-      </div>
+      <Download className="update-card-mark" size={16} aria-hidden="true" />
+      <p className="update-card-title" role="status">{t('update.available', { version: updater.noticeVersion })}</p>
     </div>
+    <button type="button" className="update-details-link" aria-haspopup="dialog"
+      onClick={event => showDetails(event.currentTarget)}>{t('update.releaseNotes')}<ChevronRight size={13} aria-hidden="true" /></button>
     <UpdateProgress updater={updater} />
-    <UpdateActions updater={updater} onLater={updater.defer} />
+    <UpdateActions updater={updater} onLater={updater.defer} compact />
   </aside>;
 }
 
 export function UpdateDetails({ updater, opener, close }: { updater: DesktopUpdate; opener: HTMLButtonElement; close: () => void }) {
   useLocale();
   return <Modal open onOpenChange={open => { if (!open) close(); }} title={t('update.releaseNotes')}
-    description={t('update.available', { version: updater.availableVersion })} className="update-notes-dialog"
+    description={`Nolora ${updater.availableVersion}`} icon={<img src={appIcon} alt="" width={40} height={40} />}
+    className="update-notes-dialog"
     onCloseAutoFocus={event => {
       if (!opener.isConnected) return;
       event.preventDefault();
       opener.focus({ preventScroll: true });
     }}>
-    {updater.notes?.trim()
-      ? <UpdateNotes body={updater.notes} fallback={<p role="status">{t('common.reading')}</p>} />
-      : <p className="update-notes-empty">{t('update.noNotes')}</p>}
-    {updater.manualInstall && <p className="update-notes-empty">{t('update.msiLanguage')}</p>}
-    <UpdateProgress updater={updater} />
-    <div className="update-notes-footer">
+    <div className="update-notes-content" role="region" aria-label={t('update.releaseNotes')} tabIndex={0}>
+      {updater.notes?.trim()
+        ? <UpdateNotes body={updater.notes} fallback={<p role="status">{t('common.reading')}</p>} />
+        : <p className="update-notes-empty">{t('update.noNotes')}</p>}
+      {updater.manualInstall && <p className="update-notes-empty">{t('update.msiLanguage')}</p>}
+    </div>
+    <footer className="update-notes-footer">
+      <UpdateProgress updater={updater} />
       {!updater.manualInstall && (!updater.notes?.trim() || updater.status === 'installFailed') &&
         <button type="button" className="text-button" onClick={updater.openRelease}>{t('update.viewRelease')}</button>}
       <UpdateActions updater={updater} onLater={() => { updater.defer(); close(); }} />
-    </div>
+    </footer>
   </Modal>;
 }

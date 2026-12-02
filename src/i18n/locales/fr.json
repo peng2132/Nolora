@@ -440,7 +440,7 @@
   "editor.heading3": "Titre 3",
   "editor.imageUploadIncompleteClickRemoveLine": "L’envoi de l’image est incomplet. Cliquez pour supprimer cette ligne.",
   "editor.inlineCode": "Code en ligne",
-  "editor.insertBlock": "Insérer un bloc",
+  "editor.insertBlock": "Insérer du contenu",
   "editor.insertImage": "Insérer une image",
   "editor.invalidRegex": "Expression invalide",
   "editor.italic": "Italique",

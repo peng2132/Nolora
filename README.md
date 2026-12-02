@@ -59,7 +59,7 @@ Find the installers and SHA-256 checksums on the [latest release page](https://g
 
 When a new version is available, a small dot appears on the Settings icon. Open **Settings → Software update** to check your version, read the release notes, or install when you are ready.
 
-On first launch, select **Open folder** to choose an existing Markdown folder or create an empty one for your notes. In an editable note, use **Insert block** on the toolbar or type `/` on a new line to add a block. Use ⌘K or Ctrl+K to search the library.
+On first launch, select **Open folder** to choose an existing Markdown folder or create an empty one for your notes. In an editable note, click the **+** button on the toolbar or type `/` on a new line to add a block. Use ⌘K or Ctrl+K to search the library.
 
 ## Run from source
 

@@ -21,13 +21,9 @@
 
 .windows-native-root :is(.sidebar, .note-list, .workspace-toolbar, .tab-strip) { background-color: var(--sidebar); }
 .windows-native-root .sidebar { backdrop-filter: none; }
-.windows-native-root .sidebar-top { justify-content: space-between; gap: 4px; padding-inline: 10px 6px; }
-.windows-native-root .sidebar-top-actions { flex: none; gap: 0; }
-.windows-native-root .sidebar-top .sidebar-search-wrap { flex: 1; min-width: 0; padding: 0; }
-.windows-native-root .sidebar-search { border-color: transparent; gap: 6px; padding-inline: 6px; }
-.windows-native-root .sidebar-search > span { overflow: hidden; text-overflow: ellipsis; }
-.windows-native-root .sidebar-search kbd { flex: none; padding: 0; background: transparent; }
-.windows-native-root .sidebar-scroll { padding-top: 6px; }
+.windows-native-root .sidebar-top-actions { gap: 4px; }
+.windows-native-root .sidebar-search { min-height: 32px; border-color: transparent; }
+.windows-native-root .sidebar-search kbd { padding: 0; background: transparent; }
 .windows-native-root .sidebar-divider { margin-block: 10px; }
 .windows-native-root .sidebar-footer { padding-block: 6px; }
 .windows-native-root .workspace-trigger { color: var(--sidebar-ink); opacity: 1; }
@@ -40,17 +36,3 @@
 .windows-native-root .tab { padding-inline: 10px 5px; }
 .windows-native-root .tab-strip + .workspace-toolbar { background: var(--paper); border-bottom-color: transparent; }
 .windows-native-root .format-bar { min-height: 36px; }
-
-.windows-native-root .empty-document { grid-template-columns: minmax(0, 208px); gap: 13px; }
-.windows-native-root .empty-document h1 {
-  width: 100%; text-align: start; font-size: 13px; font-weight: 600; color: var(--ink-secondary);
-}
-.windows-native-root .empty-document-actions { width: 100%; display: grid; justify-content: stretch; gap: 5px; }
-.windows-native-root .empty-document-actions .button {
-  min-height: 36px; justify-content: flex-start; gap: 9px; padding-inline: 11px;
-  border: var(--hairline) solid var(--line); border-radius: 8px;
-  background: var(--paper); box-shadow: none; font-size: 13px; font-weight: 400;
-}
-.windows-native-root .empty-document-actions .button:is(:hover, :focus-visible) { background: var(--sidebar); border-color: var(--line-strong); }
-.windows-native-root .empty-document-actions :is(svg, kbd) { color: var(--ink-muted); }
-.windows-native-root .empty-document-actions kbd { margin-inline-start: auto; font-size: 11px; font-weight: 400; }

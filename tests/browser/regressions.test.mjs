@@ -62,7 +62,11 @@ test('U02 and U03 · search focus, wrapping, virtualization and stale responses 
       await page.waitForFunction(count => document.querySelector('[role="option"]')?.getAttribute('aria-setsize') === String(count), total);
       await page.evaluate(({ oldId, path }) => window.fixture.finish('next_matches', 'outdated',
         { queryId: oldId, status: 'complete', skipped: 0, matches: [{ path, line: 1, text: 'stale-result' }] }), { oldId, path: plain.path });
+      await page.setViewportSize({ width: 700, height: 488 });
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const palette = await page.locator('.search-dialog').boundingBox();
+      const footer = await page.locator('.search-footer').boundingBox();
+      assert.ok(footer.y + footer.height <= palette.y + palette.height, 'the search shortcuts must fit below the scrolling results');
       assert.equal(await page.getByText('stale-result').count(), 0);
       assert.equal(await page.getByRole('option').first().getAttribute('aria-setsize'), String(total));
       // At this point Enter would open an available match if it escaped the focused scope button.

@@ -440,7 +440,7 @@
   "editor.heading3": "Encabezado 3",
   "editor.imageUploadIncompleteClickRemoveLine": "La subida de la imagen quedó incompleta. Haz clic para quitar esta línea.",
   "editor.inlineCode": "Código en línea",
-  "editor.insertBlock": "Insertar bloque",
+  "editor.insertBlock": "Insertar contenido",
   "editor.insertImage": "Insertar imagen",
   "editor.invalidRegex": "Expresión no válida",
   "editor.italic": "Cursiva",

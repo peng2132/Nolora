@@ -186,7 +186,7 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
   }
 
   if (!shown.length && !writable) return null;
-  return <div className={'note-tags' + (!shown.length && !adding ? ' is-empty' : '')} role="group" aria-label={t('common.tags')}>
+  return <div className="note-tags" role="group" aria-label={t('common.tags')}>
     {shown.map(tag => <span key={tag} className="tag tag-chip">
       <button type="button" className="tag-chip-name" onClick={() => onOpenTag(tag)} title={t('tags.showNotesTagged', { value: tag })}>
         <TagIcon size={12} />{tag}

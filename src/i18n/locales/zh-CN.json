@@ -440,7 +440,7 @@
   "editor.heading3": "标题 3",
   "editor.imageUploadIncompleteClickRemoveLine": "图片上传未完成，点击后可删除这一行",
   "editor.inlineCode": "行内代码",
-  "editor.insertBlock": "插入块",
+  "editor.insertBlock": "插入内容",
   "editor.insertImage": "插入图片",
   "editor.invalidRegex": "正则有误",
   "editor.italic": "斜体",
