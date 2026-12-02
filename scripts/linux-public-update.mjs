@@ -37,6 +37,10 @@ const asynchronous = (script,args=[]) => request('POST',base+'/execute/async',{s
 const ready = selector => evaluate('return Boolean(document.querySelector(arguments[0]))',[selector]);
 const text = selector => evaluate('return document.querySelector(arguments[0])?.textContent ?? ""',[selector]);
 const click = selector => evaluate('const button=document.querySelector(arguments[0]); if (!button) return false; button.click(); return true;',[selector]);
+const clickNamed = (parent,label) => evaluate(`
+  const button=[...document.querySelectorAll(arguments[0]+' button')].find(b=>b.textContent.trim()===arguments[1]);
+  if (!button) return false;
+  button.click(); return true;`,[parent,label]);
 const disk = () => readFile(TEST_NOTE,'utf8');
 async function append(value) {
   assert.equal(await evaluate(`
@@ -70,9 +74,8 @@ try {
     if (phase==='defer') {
       assert.ok(await click('.update-card button[aria-haspopup="dialog"]'));
       await waitFor('published notes',async()=>(await text('.update-notes-body')).includes('Windows'));
-      assert.equal(await text('.update-notes-footer .quiet'),'Later');
-      await click('.update-notes-footer .quiet');
-      await waitFor('update card dismissal',async()=>!await ready('.update-card'));
+      assert.ok(await clickNamed('.update-notes-footer','Later'));
+      await waitFor('update card and dialog dismissal',async()=>!await ready('.update-card,.update-notes-dialog'));
       await append(deferred);
       await waitFor('autosave after deferring',async()=>(await disk()).includes(deferred));
       console.log('The update card preserved focus, displayed notes, and allowed further editing.');
@@ -81,9 +84,7 @@ try {
       const original=appProcesses();
       assert.ok(original.length);
       await append(modified);
-      const install='.update-card .update-actions button:not(.quiet)';
-      assert.equal(await text(install),'Install and restart');
-      assert.ok(await click(install));
+      assert.ok(await clickNamed('.update-card','Install and restart'));
       await waitFor('the updated package and a relaunched process',async()=>{
         const next=appProcesses().filter(pid=>!original.includes(pid));
         if (!next.length) return false;
