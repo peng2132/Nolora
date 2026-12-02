@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { mkdir, readdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { join, win32 } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { chromium } from 'playwright';
+const { APPDATA, RUNNER_TEMP, VISUAL_APP }=process.env;
+assert.ok(process.env.GITHUB_ACTIONS==='true' && process.platform==='win32' && VISUAL_APP && APPDATA && RUNNER_TEMP);
+const appData=join(APPDATA,'app.nolora.desktop'), id=randomUUID(), data=join(appData,'libraries',id);
+const folder=join(RUNNER_TEMP,'读书手记'), output=join(RUNNER_TEMP,'native-view');
+await Promise.all([mkdir(join(folder,'读书笔记'),{recursive:true}), mkdir(data,{recursive:true}), mkdir(output,{recursive:true})]);
+const path=await realpath(folder), first='读书笔记/雨天读书.md', second='读书笔记/书目摘录.md';
+await Promise.all([
+  writeFile(join(folder,first),'# 雨天读书\n\n雨声渐停，窗边的书翻到了新的一页。\n\n## 这一周的阅读\n\n- 上午整理了散文摘录\n- 下午补写两条读书札记\n'),
+  writeFile(join(folder,second),'# 书目摘录\n\n一些摘录。\n'),
+  writeFile(join(appData,'language.json'),JSON.stringify('zh-CN')),
+  writeFile(join(appData,'libraries.json'),JSON.stringify({active:id,locations:[{id,identity:win32.toNamespacedPath(path).toLowerCase(),path}]})),
+  writeFile(join(data,'preferences.json'),JSON.stringify({recent:[first],favorites:[],lastPath:first,draftId:null})),
+]);
+const proc=spawn(VISUAL_APP,[],{stdio:'ignore',env:{...process.env,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=39148'}});
+let browser;
+try {
+  const url='http://127.0.0.1:39148', deadline=Date.now()+90000;
+  while(Date.now()<deadline && !browser) {
+    try {
+      const targets=await (await fetch(url+'/json/list',{signal:AbortSignal.timeout(1500)})).json();
+      if (targets.some(t=>t.type==='page' && /tauri\.localhost/.test(t.url))) browser=await chromium.connectOverCDP(url,{timeout:10000});
+    } catch {}
+    if (!browser) await delay(400);
+  }
+  assert.ok(browser);
+  let page;
+  const attached=Date.now()+30000;
+  while (!page && Date.now()<attached) {
+    page=browser.contexts().flatMap(context=>context.pages()).find(p=>/tauri\.localhost/.test(p.url()));
+    if (!page) await delay(250);
+  }
+  assert.ok(page,'The app target must attach to the Edge automation session.');
+  page.setDefaultTimeout(15000);
+  await page.locator('.cm-content').waitFor();
+  await page.waitForFunction(()=>document.documentElement.lang==='zh-CN');
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const showSidebar = async () => {
+    const sidebar = page.locator('#library-navigation');
+    if (!await sidebar.isVisible()) await page.locator('.list-sidebar-toggle:visible, .sidebar-reopen:visible').first().click();
+    return sidebar;
+  };
+  const sidebar = await showSidebar();
+  const library = sidebar.getByRole('button', { name: '读书手记', exact: true });
+  await library.press('Enter');
+  await page.getByRole('menuitem', { name: '打开笔记库…' }).waitFor();
+  await page.keyboard.press('Escape');
+  await sidebar.getByRole('button', { name: '全部笔记', exact: true }).click();
+  const menu = page.getByRole('button', { name: '列表选项', exact: true });
+  await menu.press('Enter');
+  await page.getByRole('menuitem', { name: '按笔记名称', exact: true }).press('Enter');
+  await menu.press('Enter');
+  await page.getByRole('menuitem', { name: '关闭列表', exact: true }).click();
+  await page.locator('.note-list').waitFor({state:'hidden'});
+  assert.ok((await page.locator('.cm-content').innerText()).includes('雨声渐停'));
+  await (await showSidebar()).getByRole('button', { name: '全部笔记', exact: true }).click();
+  for (const colorScheme of ['light','dark']) {
+    await page.emulateMedia({colorScheme});
+    await page.locator('html.windows-native-root[data-theme="' + colorScheme + '"]').waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({path:join(output, colorScheme + '-workspace.png')});
+  }
+  const create = page.locator('.list-header').getByRole('button', { name:'新建笔记', exact:true });
+  await create.click();
+  const editor = page.locator('.cm-content');
+  await editor.waitFor(); await editor.click();
+  await page.keyboard.insertText('合成笔记保存验证');
+  await page.keyboard.press('Control+s');
+  let saved;
+  for (let attempt=0;attempt<40 && !saved;attempt++) {
+    for (const item of await readdir(folder,{recursive:true})) {
+      if (item.endsWith('.md') && (await readFile(join(folder,item),'utf8')).includes('合成笔记保存验证')) { saved=item; break; }
+    }
+    if (!saved) await delay(250);
+  }
+  assert.ok(saved,'Typing and saving must reach a real Markdown file.');
+  assert.deepEqual(errors,[]);
+  console.log('Verified library and list menus, sorting, closing and reopening the list, both color schemes, and a newly saved Markdown file.');
+} finally {
+  await browser?.close().catch(()=>{});
+  proc.kill();
+}
