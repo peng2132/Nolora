@@ -1129,7 +1129,11 @@ export default function App() {
       const dialog = event.target instanceof Element ? event.target.closest('.modal') : null;
       if (dialog?.classList.contains('search-dialog') && action === 'search') {
         event.preventDefault();
-        setSearch(false);
+        if (!event.repeat) {
+          // Radix keeps the focused input mounted while the dialog animates out.
+          if (dialog.getAttribute('data-state') === 'closed') events.current.command(action);
+          else setSearch(false);
+        }
         return;
       }
       // Inside a dialog only saving and settings still make sense.

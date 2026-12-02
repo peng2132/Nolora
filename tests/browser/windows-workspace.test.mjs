@@ -69,6 +69,22 @@ test('The insert menu opens from a plus icon and returns focus to the editor', a
   });
 });
 
+test('Ctrl+K can reopen search while its focused input is animating out', async () => {
+  await withPage({ platform: 'Win32', motion: true, storage: { 'nolora.intro': 'seen' } }, async page => {
+    await page.addStyleTag({ content: '.search-dialog[data-state="closed"] { animation-duration: 2s; }' });
+    await page.locator('.sidebar-search').click();
+    const input = page.locator('.search-dialog input');
+    await input.fill('first search');
+    await input.press('Escape');
+    await page.locator('.search-dialog[data-state="closed"] input').waitFor({ state: 'attached' });
+    await page.keyboard.press('Control+k');
+    await page.locator('.search-dialog[data-state="open"] input').waitFor();
+    await page.waitForFunction(() => document.activeElement?.matches('.search-dialog input') && !document.activeElement.value);
+    await page.keyboard.press('Control+k');
+    await page.locator('.search-dialog[data-state="closed"]').waitFor({ state: 'attached' });
+  });
+});
+
 test('Windows notebook and list menus open from the header and closing the list keeps the note open', async () => {
   await withPage({ platform: 'Win32', locale: 'zh-CN', vaultName: '山野手记', cancelFirstPick: true,
     notes: [{ ...note('Bravo.md'), modified: 2 }, { ...note('Alpha.md'), modified: 1 }],
