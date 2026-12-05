@@ -3,7 +3,7 @@ import { execFile, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { copyFile, mkdir, readFile, realpath, stat, utimes, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
-import { join, win32 } from 'node:path';
+import { join, relative, win32 } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
@@ -25,7 +25,7 @@ if (process.argv[2] === 'prepare') {
   await writeFile(html, source.replace('</body>', '<script type="module" src="/workspace-smoke.js"></script></body>'));
   await copyFile('tests/native/workspace-smoke-driver.js', join(dist, 'workspace-smoke.js'));
   await writeFile(join(root, 'app.json'), JSON.stringify({
-    productName: title, identifier: id, build: { beforeBuildCommand: '', frontendDist: dist },
+    productName: title, identifier: id, build: { beforeBuildCommand: '', frontendDist: relative(join(process.cwd(), 'src-tauri'), dist).replaceAll('\\', '/') },
   }));
 } else {
   assert.equal(process.argv[2], 'run');

@@ -46,15 +46,21 @@ async function showSidebar() {
   return waitFor('search button', search);
 }
 async function openSearch() {
+  await waitFor('previous search to close', () => !input());
   const trigger = await showSidebar();
   trigger.click();
   return waitFor('focused search combobox', () => input() === document.activeElement && input());
 }
 async function setQuery(value) {
   const field = await openSearch();
-  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, value);
-  field.dispatchEvent(new Event('input', { bubbles: true }));
-  return waitFor('collapsed body matches', () => document.querySelector('.search-more[aria-expanded="false"]'));
+  const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+  return waitFor('collapsed body matches', () => {
+    if (field.value !== value) {
+      setValue.call(field, value);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+    return document.querySelector('.search-more[aria-expanded="false"]');
+  });
 }
 const menu = (role, label) => [...document.querySelectorAll('[role="' + role + '"]')]
   .find(item => item.textContent.trim() === label && item.closest('[data-state="open"]'));
@@ -79,7 +85,7 @@ async function folder(name) {
   await waitFor(name + ' note list', () => document.querySelector('.list-header h2')?.textContent === name);
 }
 async function firstNote(path) {
-  await waitFor('first note: ' + path, () => document.querySelector('.note-rows .note-row')?.title === path);
+  await waitFor('first note: ' + path, () => document.querySelector('.note-rows .note-row')?.title.split('\n').at(-1) === path);
 }
 
 async function run() {
@@ -139,5 +145,5 @@ async function run() {
 
 run().catch(async error => {
   console.error(error);
-  if (sessionId) await report('fail', String(error.stack ?? error));
+  if (sessionId) await report('fail', String(error) + '\n' + (error.stack ?? JSON.stringify(error)));
 });
