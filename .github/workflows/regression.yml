@@ -16,7 +16,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 22
     env:
-      CARGO_TARGET_DIR: ${{ runner.temp }}/workspace-target
       RUSTUP_TOOLCHAIN: 1.95.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -26,6 +25,9 @@ jobs:
         with:
           node-version: 22
           cache: npm
+      - name: Use the runner's temporary build directory
+        shell: bash
+        run: printf 'CARGO_TARGET_DIR=%s\n' "$RUNNER_TEMP/workspace-target" >> "$GITHUB_ENV"
       - name: Install Linux WebKitGTK and display dependencies
         if: runner.os == 'Linux'
         run: |
