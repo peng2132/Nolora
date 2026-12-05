@@ -143,6 +143,9 @@ export interface Draft {
   editSeq: number;
 }
 
+export type NoteSort = 'date' | 'name';
+export const isNoteSort = (value: unknown): value is NoteSort => value === 'date' || value === 'name';
+
 export type SearchMode = 'name' | 'body' | 'tag';
 /** What the search dialog looks through: 全部 joins the catalog's titles and tags with a body search. */
 export type SearchScope = 'all' | SearchMode;

@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { ArrowDownAZ, ArrowDownWideNarrow, BookMarked, ChevronDown, ChevronRight, PanelLeftClose, Plus } from 'lucide-react';
+import { ArrowDownAZ, ArrowDownWideNarrow, BookMarked, Check, ChevronDown, ChevronRight, PanelLeftClose, Plus } from 'lucide-react';
 import { shapeOf, useSortedNotes } from './catalog';
 import { mac, modifier, windowsNative } from './desktop';
 import { exampleSession } from './examples';
@@ -15,7 +15,7 @@ import { draggedNote, NoteActions, noteDropTarget, startNoteDrag, useBusy, useSp
 import { isStrings, useStored } from './persisted';
 import { ContextMenu, ContextMenuContent, IconButton, Menu, MenuContent, MenuItem, openContextFromKeyboard } from './ui';
 import { FolderPicker } from './folder-picker';
-import { fileName, folderName, joinPath, noteName, type Note, type Scope, type Vault } from './types';
+import { fileName, folderName, isNoteSort, joinPath, noteName, type Note, type NoteSort, type Scope, type Vault } from './types';
 
 const mainScopes = [
   { kind: 'all', name: 'nav.allNotes', icon: AllNotesIcon },
@@ -34,7 +34,6 @@ const compareTitles = new Intl.Collator('zh-CN').compare;
 const compareNotes = (a: Note, b: Note) => compareTitles(a.title || a.path, b.title || b.path);
 const noFolders: string[] = [];
 const noNotes: Note[] = [];
-const isSort = (value: unknown): value is 'date' | 'name' => value === 'date' || value === 'name';
 
 /** When a note was last changed, as short as the distance allows: a time today, a day this year, a date before. */
 function modifiedLabel(modified: number, now: Date) {
@@ -214,7 +213,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
   onFolderMove(from: string, to: string, order: string[]): Promise<boolean>;
   indexing: boolean; favorites: string[]; scope: Scope; onScope: (scope: Scope) => void;
   activePath?: string; onNote: (path: string, click?: RowClick) => void; actions: NoteActionOptions;
-  onSearch: () => void; onOpenVault: () => void; onFolder: () => void; onNewNote: () => void; onSettings: () => void;
+  onSearch: (trigger: HTMLButtonElement) => void; onOpenVault: () => void; onFolder: () => void; onNewNote: () => void; onSettings: () => void;
   updateCard?: ReactNode;
   onFolderAction: (action: FolderAction, path: string) => void; onRevealVault: () => void;
   onDrafts: () => void; onExample: () => void; open: boolean; drawerState?: 'open' | 'closed'; navigationVisible: boolean;
@@ -642,7 +641,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
         </div>
       </header>
       <div className="sidebar-search-wrap" onContextMenu={event => event.preventDefault()}>
-        <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={onSearch}
+        <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={event => onSearch(event.currentTarget)}
           aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} title={`${t('search.notes')} (${modifier} K)`}>
           <SearchIcon aria-hidden="true" /><span>{t('search.notes')}</span><kbd aria-hidden="true">{modifier} K</kbd>
         </button>
@@ -772,20 +771,23 @@ const NoteRow = memo(function NoteRow({ note, selected, favorite, actions, onSel
 const noteRowHeight = 48;
 const overscanRows = 6;
 
-export const NoteList = memo(function NoteList({ notes, scope, activePath, favorites, indexing, skipped, visible, inert, swapMotion, onNew, onSelect, actions, templates, onTemplate, onBulk, onClose, showSidebarToggle, onToggleSidebar }: {
+export const NoteList = memo(function NoteList({ notes, scope, activePath, favorites, indexing, skipped, visible, inert, swapMotion, onNew, onSelect, actions, templates, onTemplate, onBulk, folderSort, onFolderSort, onClose, showSidebarToggle, onToggleSidebar }: {
   notes: Note[]; scope: Scope; activePath?: string; favorites: string[]; indexing: boolean; skipped: number; visible: boolean; inert: boolean; swapMotion?: boolean;
   onNew: () => void; onSelect: (path: string, newTab: boolean) => void;
   actions: NoteActionOptions;
   /** Notes in the template folder, offered under 从模板新建. */
   templates: Note[]; onTemplate: (path: string) => void;
   onBulk: (action: BulkAction, paths: string[]) => void;
+  folderSort?: NoteSort; onFolderSort: (sort: NoteSort | undefined) => void;
   onClose?: () => void; showSidebarToggle?: boolean; onToggleSidebar?: () => void;
 }) {
   const spring = useSpringOpen(() => onToggleSidebar?.());
   const [selection, setSelection] = useState<string[]>([]);
   const anchor = useRef<string | null>(null);
   useEffect(() => { setSelection([]); anchor.current = null; }, [scope]);
-  const [sort, setSort] = useStored<'date' | 'name'>('nolora.list-sort', 'date', isSort);
+  const [globalSort, setGlobalSort] = useStored<NoteSort>('nolora.list-sort', 'date', isNoteSort);
+  const isFolder = scope.kind === 'folder';
+  const sort = isFolder ? folderSort ?? globalSort : globalSort;
   const [offset, setOffset] = useState(0);
   const [height, setHeight] = useState(0);
   const [focused, setFocused] = useState<string>();
@@ -904,8 +906,23 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
           </IconButton></Menu.Trigger>
           <MenuContent>
             {windowsNative && <Menu.Label className="menu-label">{t('nav.sort')}</Menu.Label>}
-            <MenuItem icon={<RecentNotesIcon size={16} />} selected={sort === 'date'} onSelect={() => setSort('date')}>{t('nav.sortModified')}</MenuItem>
-            <MenuItem icon={<ArrowDownAZ size={16} />} selected={sort === 'name'} onSelect={() => setSort('name')}>{t('nav.sortTitle')}</MenuItem>
+            <Menu.RadioGroup value={isFolder ? folderSort ?? 'global' : globalSort} onValueChange={value => {
+              if (isFolder) onFolderSort(isNoteSort(value) ? value : undefined);
+              else if (isNoteSort(value)) setGlobalSort(value);
+            }}>
+              {isFolder && <Menu.RadioItem className="menu-item" value="global">
+                <ArrowDownWideNarrow size={16} /><span>{t('nav.sortGlobal')}</span>
+                <Menu.ItemIndicator asChild><Check className="menu-check" /></Menu.ItemIndicator>
+              </Menu.RadioItem>}
+              <Menu.RadioItem className="menu-item" value="date">
+                <RecentNotesIcon size={16} /><span>{t('nav.sortModified')}</span>
+                <Menu.ItemIndicator asChild><Check className="menu-check" /></Menu.ItemIndicator>
+              </Menu.RadioItem>
+              <Menu.RadioItem className="menu-item" value="name">
+                <ArrowDownAZ size={16} /><span>{t('nav.sortTitle')}</span>
+                <Menu.ItemIndicator asChild><Check className="menu-check" /></Menu.ItemIndicator>
+              </Menu.RadioItem>
+            </Menu.RadioGroup>
             {windowsNative && onClose && <>
               <Menu.Separator className="menu-separator" />
               <MenuItem icon={<PanelLeftClose />} onSelect={onClose}>{t('nav.closeList')}</MenuItem>

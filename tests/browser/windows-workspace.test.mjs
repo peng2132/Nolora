@@ -103,7 +103,7 @@ test('Windows notebook and list menus open from the header and closing the list 
     const rows = page.locator('.note-rows .note-title');
     for (const [sort, expected] of [['按笔记名称', ['Alpha', 'Bravo']], ['按最近修改', ['Bravo', 'Alpha']]]) {
       await options.press('Enter');
-      await page.getByRole('menuitem', { name: sort }).press('Enter');
+      await page.getByRole('menuitemradio', { name: sort }).press('Enter');
       assert.deepEqual(await rows.allTextContents(), expected);
     }
     await options.press('Enter');

@@ -1013,7 +1013,14 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 .result-text strong, .result-text small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .result-text strong { font-weight: 600; color: var(--ink); font-size: 13px; }
 .result-text small, .result-line { font-size: 11px; }
-.result-line { flex: none; font-variant-numeric: tabular-nums; }
+.result-line { flex: none; display: flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.search-more {
+  display: inline-flex; align-items: center; gap: 3px; min-height: 26px; padding: 0 5px;
+  border: 1px solid transparent; border-radius: 5px; background: transparent; color: var(--action); font: inherit; white-space: nowrap;
+}
+.search-more:is(:hover, :focus-visible) { background: var(--action-soft); }
+.search-more[aria-expanded="true"] svg { transform: rotate(180deg); }
+.search-result-extra { padding-inline-start: 25px; }
 .search-empty { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: 100%; text-align: center; color: var(--ink-muted); padding: 28px 12px; font-size: 13px; }
 .search-footer {
   min-height: 34px; background: var(--list); border-top: 1px solid var(--line); padding: 0 12px;
