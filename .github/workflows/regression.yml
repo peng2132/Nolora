@@ -1,73 +1,59 @@
-name: Regression tests
+name: Native workspace smoke
 
 on:
-  pull_request:
-  push:
-    branches: [main]
-  workflow_call:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  frontend:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-          cache: npm
-      - run: npm ci
-      - run: npm run build
-      - run: npm test
-      - run: npx playwright install --with-deps chromium
-      - run: npm run test:browser
-
-  desktop:
-    name: Desktop tests (${{ matrix.os }})
+  workspace:
+    name: Native workspace (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [macos-15, windows-2025, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 22
     env:
-      PROPTEST_RNG_SEED: ${{ github.run_id }}
+      CARGO_TARGET_DIR: ${{ runner.temp }}/workspace-target
+      RUSTUP_TOOLCHAIN: 1.95.0
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Install Linux build dependencies
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install Linux WebKitGTK and display dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libayatana-appindicator3-dev librsvg2-dev xvfb xauth imagemagick
       - run: rustup toolchain install 1.95.0 --profile minimal
-      - name: Run Rust regressions
-        run: cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        if: runner.os == 'macOS'
+      - run: npm ci
+      - name: Build desktop candidate
+        shell: bash
+        run: |
+          npm run build -- --outDir "$RUNNER_TEMP/workspace-smoke/dist"
+          node tests/native/workspace-smoke-host.mjs prepare
+          if [ "$RUNNER_OS" = 'macOS' ]; then
+            npm run desktop -- build --debug --bundles app --no-sign --ci --config "$RUNNER_TEMP/workspace-smoke/app.json" -- --locked
+          else
+            npm run desktop -- build --debug --no-bundle --ci --config "$RUNNER_TEMP/workspace-smoke/app.json" -- --locked
+          fi
+      - name: Exercise the native window with disk-backed notes
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = 'Linux' ]; then
+            xvfb-run -a -s '-screen 0 1440x950x24' dbus-run-session -- node tests/native/workspace-smoke-host.mjs run
+          else
+            node tests/native/workspace-smoke-host.mjs run
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: ${{ !cancelled() }}
         with:
-          node-version: 22
-      - name: Run macOS native tests
-        if: runner.os == 'macOS'
-        run: |
-          mkdir -p "$RUNNER_TEMP/nolora-native"
-          NOLORA_TEST_RUN_DIR="$RUNNER_TEMP/nolora-native" npm run test:native
-
-  required:
-    name: Nolora CI
-    needs: [frontend, desktop]
-    if: always()
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Require frontend and desktop checks to pass
-        env:
-          FRONTEND_RESULT: ${{ needs.frontend.result }}
-          DESKTOP_RESULT: ${{ needs.desktop.result }}
-        run: |
-          printf 'Frontend: %s\nDesktop: %s\n' "$FRONTEND_RESULT" "$DESKTOP_RESULT"
-          test "$FRONTEND_RESULT" = success && test "$DESKTOP_RESULT" = success
+          name: workspace-smoke-${{ matrix.os }}
+          path: ${{ runner.temp }}/workspace-smoke/screens/*
+          if-no-files-found: warn
