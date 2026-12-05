@@ -59,8 +59,8 @@ import { literalSearch, searchRange } from './search-match';
 import { useSettings } from './use-settings';
 import { IconButton, Menu, MenuContent, MenuItem, MenuSubmenu, Modal, TooltipProvider } from './ui';
 import {
-  baseFormat, emptyCatalog, emptyPreferences, fileName, folderName, joinPath, noteFromText, noteName, problem,
-  type Catalog, type Draft, type ExportTarget, type Match, type Note, type NoteDocument, type Preferences, type Scope,
+  baseFormat, emptyCatalog, emptyPreferences, fileName, folderName, isNoteSort, joinPath, noteFromText, noteName, problem,
+  type Catalog, type Draft, type ExportTarget, type Match, type Note, type NoteDocument, type NoteSort, type Preferences, type Scope,
   type SearchScope, type Snapshot, type Vault, type Workspace,
 } from './types';
 import appIcon from '../src-tauri/icons/128x128@2x.png';
@@ -80,6 +80,9 @@ const formatGroups = [
   [['code', 'editor.inlineCode', Code, ''], ['link', 'common.link', LinkIcon, '']],
 ] as const;
 const all: Scope = { kind: 'all' };
+const noFolderSorts: Record<string, NoteSort> = {};
+const isFolderSorts = (value: unknown): value is Record<string, NoteSort> =>
+  !!value && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(isNoteSort);
 const defaultCompactWidth = windowsNative ? 960 : 1080;
 type Form = { kind: 'note' | 'folder' | 'copy'; initial?: string; parent?: string }
   | { kind: 'rename'; initial: string; target: NoteTarget }
@@ -156,6 +159,9 @@ export default function App() {
   catalogRef.current = catalog;
   const fromHost = useRef(new WeakSet<Catalog>());
   const [preferences, setPreferences] = useState<Preferences>(emptyPreferences);
+  const [folderSorts, setFolderSorts] = useStored(
+    vault && vault.sessionId !== exampleSession ? 'nolora.folder-sorts.' + vault.vaultId : null,
+    noFolderSorts, isFolderSorts);
   const [scope, setScope] = useState<Scope>(all);
   const [graph, setGraph] = useState<{ center: string | null } | null>(null);
   const relationHistory = useRef<RelationHistory | null>(null);
@@ -192,6 +198,7 @@ export default function App() {
   const [recover, setRecover] = useState<{ session: string; drafts: Draft[] } | null>(null);
   const [search, setSearch] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
+  const searchOrigin = useRef<{ element: HTMLElement | null; session: string } | null>(null);
   const [searchMode, setSearchMode] = useState<SearchScope>('all');
   const [message, setMessage] = useState('');
   const [toastText, setToastText] = useState('');
@@ -231,6 +238,8 @@ export default function App() {
   const needsLibrary = native && !vault;
   const drawerOpen = !needsLibrary && compact && sidebar && !focusMode;
   const drawerPresence = usePresence(drawerOpen, 200);
+  // Keep the compact drawer's controls mounted so a canceled search can return to the same control.
+  const drawerState = drawerOpen && search ? 'closed' : drawerPresence.state;
   const toastPresence = usePresence(!!message, 150);
   const navigationVisible = !needsLibrary && !focusMode && (compact ? drawerPresence.mounted : !hideSidebar);
   const noteListVisible = !needsLibrary && !graph && !focusMode && (compact || listOpen);
@@ -241,7 +250,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!drawerOpen) return;
+    if (!drawerOpen || search) return;
     function closeOnEscape(event: KeyboardEvent) {
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       event.preventDefault();
@@ -250,7 +259,7 @@ export default function App() {
     }
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [drawerOpen]);
+  }, [drawerOpen, search]);
 
   useEffect(() => {
     if (!formErrorCount || !nameFieldBox.current) return;
@@ -630,6 +639,14 @@ export default function App() {
     const mapPath = (path: string) => path === from || insideFolder(path, from)
       ? to === null ? null : to + path.slice(from.length) : path;
     const mapPaths = (paths: string[]) => paths.map(mapPath).filter(path => path !== null);
+    if (from !== to && currentSession.current === id) setFolderSorts(previous => {
+      const folders = Object.entries(previous);
+      if (!folders.some(([path]) => mapPath(path) !== path)) return previous;
+      return Object.fromEntries(folders.flatMap(([path, sort]) => {
+        const mapped = mapPath(path);
+        return mapped === null ? [] : [[mapped, sort] as const];
+      }));
+    });
     refreshSequence.current++;
     if (generation !== null) catalogGeneration.current = Math.max(catalogGeneration.current, generation);
     remapPaths(mapPath);
@@ -930,9 +947,12 @@ export default function App() {
     } catch (error) { notify(problem(error).message); }
   }
 
-  function openSearch(kind: SearchScope = 'all') {
+  function openSearch(kind: SearchScope = 'all', trigger?: HTMLElement) {
     if (!session) return;
-    setSidebar(false);
+    const active = document.activeElement;
+    if (!search && !active?.closest('.search-dialog')) {
+      searchOrigin.current = { session, element: trigger ?? (active instanceof HTMLElement ? active : null) };
+    }
     setSearchMode(kind);
     setSearchMounted(true);
     setSearch(true);
@@ -1217,6 +1237,7 @@ export default function App() {
   const liked = !!doc && preferences.favorites.includes(doc.path);
 
   function selectSearch(match: Match, query: string) {
+    searchOrigin.current = null;
     void openNote(match.path, { line: match.line ?? undefined, query });
   }
 
@@ -1282,7 +1303,33 @@ export default function App() {
     if (graph && graph.center === null) setGraph(null);
     else openGraph();
   });
-  const onSearch = useEvent(() => openSearch());
+  const onSearch = useEvent((trigger: HTMLElement) => openSearch('all', trigger));
+  const onSearchDismiss = useEvent(() => {
+    const origin = searchOrigin.current;
+    if (search) return;
+    searchOrigin.current = null;
+    if (origin?.session !== session) return;
+    if (origin?.element?.isConnected) origin.element.focus({ preventScroll: true });
+    if (document.activeElement === document.body && origin?.element !== document.body) {
+      document.querySelector<HTMLElement>('[aria-controls="library-navigation"], .cm-content')?.focus({ preventScroll: true });
+    }
+  });
+  const onSearchCommand = useEvent((action: ShellCommand) => {
+    searchOrigin.current = null;
+    setSidebar(false);
+    command(action);
+  });
+  const onFolderSort = useEvent((sort: NoteSort | undefined) => {
+    if (scope.kind !== 'folder') return;
+    const path = scope.value;
+    setFolderSorts(previous => {
+      if (sort) return previous[path] === sort ? previous : { ...previous, [path]: sort };
+      if (!Object.hasOwn(previous, path)) return previous;
+      const next = { ...previous };
+      delete next[path];
+      return next;
+    });
+  });
   const onOpenVault = useEvent(() => { void chooseVault(); });
   const onOpenRestored = useEvent((path: string) => {
     void run(async () => {
@@ -1380,7 +1427,7 @@ export default function App() {
       (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '') +
       (needsLibrary ? ' library-setup' : '') + (dockUpdate ? ' with-update-dock' : '')} data-compact-navigation={compact || undefined} style={panes.style}>
       {panes.separator}
-      {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerPresence.state}
+      {drawerPresence.mounted && !focusMode && <button type="button" className="sidebar-shade" data-state={drawerState}
         tabIndex={-1} aria-label={t('app.closeNavigation')} onClick={() => setSidebar(false)} />}
       {!needsLibrary && <Sidebar vault={vault} notes={shape} folders={catalog.folders} folderOrder={preferences.folderOrder} onFolderOrder={onFolderOrder} onFolderMove={onFolderMove}
         indexing={catalog.indexing} favorites={preferences.favorites} scope={scope} onScope={onScope}
@@ -1389,12 +1436,14 @@ export default function App() {
         onSearch={onSearch} onOpenVault={onOpenVault} onFolder={onNewFolder}
         onRevealVault={onRevealVault} onFolderAction={onFolderAction}
         onSettings={onSettings} updateCard={dockUpdate ? null : updateCard} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
-        drawerState={compact ? drawerPresence.state : undefined}
+        drawerState={compact ? drawerState : undefined}
         navigationVisible={navigationVisible} listOpen={listOpen} onToggle={onToggleSidebar} onNewNote={onNewNote} />}
       <NoteList notes={shown} scope={scope} activePath={doc?.path} favorites={preferences.favorites} actions={noteActions}
         indexing={catalog.indexing} skipped={catalog.skipped} visible={noteListVisible} inert={drawerOpen}
         swapMotion={!compact && hasSwapped.current} onNew={onNewNote} onSelect={onListNote}
         templates={templates} onTemplate={onTemplate} onBulk={onBulk}
+        folderSort={scope.kind === 'folder' && Object.hasOwn(folderSorts, scope.value) ? folderSorts[scope.value] : undefined}
+        onFolderSort={onFolderSort}
         onClose={!compact ? onCloseList : undefined}
         showSidebarToggle={compact || hideSidebar}
         onToggleSidebar={onToggleSidebar} />
@@ -1614,7 +1663,7 @@ export default function App() {
       <IconButton label={t('app.dismissNotification')} onClick={() => setMessage('')}><CloseIcon size={16} /></IconButton>
     </div>}
     {session && (search || searchMounted) && <SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
-      canCreate={!!vault?.writable && !busy} hasDocument={!!doc} canExport={!!doc && !exporting && !busy} onCommand={command}
+      canCreate={!!vault?.writable && !busy} hasDocument={!!doc} canExport={!!doc && !exporting && !busy} onCommand={onSearchCommand} onDismiss={onSearchDismiss}
       initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} generation={catalog.generation} />}
     <Modal open={!!form} onOpenChange={value => { if (!value && !busy) setForm(null); }} title={formTitle}
       icon={folderForm ? <FolderIcon /> : renameForm ? <EditIcon /> : <NoteIcon />}

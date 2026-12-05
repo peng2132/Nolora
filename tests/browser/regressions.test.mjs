@@ -59,7 +59,7 @@ test('U02 and U03 · search focus, wrapping, virtualization and stale responses 
       assert.equal(await scope.getAttribute('aria-pressed'), 'true');
       assert.equal(await input.isVisible(), true);
       await input.fill(term);
-      await page.waitForFunction(count => document.querySelector('[role="option"]')?.getAttribute('aria-setsize') === String(count), total);
+      await page.waitForFunction(count => document.querySelector('.search-results')?.getAttribute('aria-rowcount') === String(count), total);
       await page.evaluate(({ oldId, path }) => window.fixture.finish('next_matches', 'outdated',
         { queryId: oldId, status: 'complete', skipped: 0, matches: [{ path, line: 1, text: 'stale-result' }] }), { oldId, path: plain.path });
       await page.setViewportSize({ width: 700, height: 488 });
@@ -68,18 +68,18 @@ test('U02 and U03 · search focus, wrapping, virtualization and stale responses 
       const footer = await page.locator('.search-footer').boundingBox();
       assert.ok(footer.y + footer.height <= palette.y + palette.height, 'the search shortcuts must fit below the scrolling results');
       assert.equal(await page.getByText('stale-result').count(), 0);
-      assert.equal(await page.getByRole('option').first().getAttribute('aria-setsize'), String(total));
+      assert.equal(await page.getByRole('grid').getAttribute('aria-rowcount'), String(total));
       // At this point Enter would open an available match if it escaped the focused scope button.
       await scope.focus();
       await page.keyboard.press('Enter');
       const state = await page.evaluate(() => document.querySelector('.search-dialog')?.dataset.state);
       assert.equal(state, 'open', 'Enter on the scope must leave the search dialog open');
       await input.press('ArrowUp');
-      const selected = page.getByRole('option', { selected: true });
-      assert.equal(await selected.getAttribute('aria-posinset'), String(total));
-      assert.ok(await page.getByRole('option').count() <= 24);
+      const selected = page.getByRole('row', { selected: true });
+      assert.equal(await selected.getAttribute('aria-rowindex'), String(total));
+      assert.ok(await page.getByRole('row').count() <= 24);
       await input.press('ArrowDown');
-      assert.equal(await selected.getAttribute('aria-posinset'), '1');
+      assert.equal(await selected.getAttribute('aria-rowindex'), '1');
       await input.press('Enter');
       await input.waitFor({ state: 'hidden' });
       assert.equal(await editor(page).evaluate(el => el.cmTile.root.view.state.selection.main.from), '# Startup\n'.length);
@@ -502,7 +502,7 @@ test('U13 · All search uses fresh title and tag results before the sidebar cata
       await page.locator('.sidebar-search').click();
       await page.getByRole('combobox').fill(term.normalize('NFD'));
       await waitForCall(page, 'search_notes', 'generation', 1);
-      await page.waitForFunction(() => document.querySelector('[role="option"]')?.getAttribute('aria-setsize') === '3');
+      await page.waitForFunction(() => document.querySelector('.search-results')?.getAttribute('aria-rowcount') === '3');
       const titles = await page.locator('.search-result strong').allTextContents();
       assert.deepEqual(titles, [newest.title, tag.title, bodyNote.title]);
       assert.equal(await page.getByText('Duplicate body', { exact: false }).count(), 0);

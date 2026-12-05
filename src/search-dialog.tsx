@@ -1,6 +1,6 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowDown, ArrowUp, CalendarDays, CornerDownLeft, FileCode, FilePlus2, FolderOpen, History, ListTree, LoaderCircle, Printer, Settings2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, CornerDownLeft, FileCode, FilePlus2, FolderOpen, History, ListTree, LoaderCircle, Printer, Settings2 } from 'lucide-react';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
 import { CloseIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
@@ -20,12 +20,12 @@ const nameLimit = 30, tagLimit = 12;
 const resultRowHeight = 44;
 const viewportRows = 10; // The result pane is at most 400px high.
 const overscanRows = 6; // Also covers the group headers above the viewport.
-type Item = Match & { group: 'recent' | 'name' | 'tag' | 'body'; tag?: string; more?: number };
+type Item = Match & { group: 'recent' | 'name' | 'tag' | 'body'; tag?: string; extra?: boolean; more?: Match[] };
+const noExpanded = new Set<string>();
 
 /**
- * 全部 lists each note once: a title match, else a tag match, else its first hit in the body (with the
- * count of the rest). Lines that are only metadata or the note's own title say nothing new and are left out;
- * the 正文 tab still lists every line.
+ * 全部 starts with one row per note. A body result can reveal its remaining hits without changing tabs.
+ * Title and tag matches still take precedence, and the 正文 tab still lists every matching line.
  */
 function mergeByNote(names: Item[], tags: Item[], body: Match[]) {
   const seen = new Set(names.map(item => item.path));
@@ -34,7 +34,7 @@ function mergeByNote(names: Item[], tags: Item[], body: Match[]) {
   for (const match of body) {
     if (seen.has(match.path) || match.frontMatter) continue;
     const first = hits.get(match.path);
-    if (first) first.more = (first.more ?? 0) + 1;
+    if (first) (first.more ??= []).push(match);
     else hits.set(match.path, { ...match, group: 'body' });
   }
   return [...names, ...tagged, ...hits.values()];
@@ -88,15 +88,16 @@ function localMatches(index: { note: Note; name: string; title: string; tags: st
   return { names: ranks.flat().slice(0, nameLimit), tags, nameCount, tagCount };
 }
 
-export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing, generation, canCreate, hasDocument, canExport, onCommand }: {
+export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing, generation, canCreate, hasDocument, canExport, onCommand, onDismiss }: {
   open: boolean; onOpenChange: (value: boolean) => void; session: string; notes: Note[]; preferences: Preferences;
-  canCreate: boolean; hasDocument: boolean; canExport: boolean; onCommand: (action: ShellCommand) => void;
+  canCreate: boolean; hasDocument: boolean; canExport: boolean; onCommand: (action: ShellCommand) => void; onDismiss: () => void;
   initialMode: SearchScope; onSelect: (match: Match, query: string) => void; indexing: boolean; generation?: number;
 }) {
   const [query, setQuery] = useState('');
   const [mode, setMode] = useState(initialMode);
   const [actionTab, setActionTab] = useState(false);
-  const pendingCommand = useRef<ShellCommand | null>(null);
+  const closeAction = useRef<ShellCommand | 'open-result' | null>(null);
+  const [expanded, setExpanded] = useState(noExpanded);
   const [results, setResults] = useState<Match[]>([]);
   const [position, setPosition] = useState(0);
   const [scrollRow, setScrollRow] = useState(0);
@@ -141,6 +142,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   }, [open, initialMode]);
 
   useEffect(() => {
+    setExpanded(noExpanded);
     setResults([]);
     setVerified(null);
     setStatus({});
@@ -208,12 +210,15 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
 
   const recents = useMemo(() => [...new Set([...preferences.recent, ...preferences.favorites, ...notes.slice(0, 6).map(note => note.path)])]
     .filter(path => byPath.has(path)).slice(0, 8).map((path): Item => ({ path, line: null, group: 'recent' })), [byPath, notes, preferences]);
-  const items = useMemo((): Item[] => {
+  const matches = useMemo((): Item[] => {
     if (!term) return recents;
     return mode === 'all'
       ? mergeByNote(local?.names ?? [], local?.tags ?? [], results)
       : results.map((match): Item => ({ ...match, group: mode }));
   }, [term, recents, results, mode, local]);
+  const items = useMemo((): Item[] => expanded.size === 0 ? matches : matches.flatMap(item =>
+    item.more && expanded.has(item.path) ? [item, ...item.more.map(match => ({ ...match, group: item.group, extra: true }))] : [item]),
+    [matches, expanded]);
   const groups = useMemo(() => {
     const sections: { group: Item['group']; from: number; to: number }[] = [];
     items.forEach(({ group }, index) => {
@@ -223,7 +228,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     });
     return sections;
   }, [items]);
-  const total = mode === 'all' ? items.length : results.length;
+  const total = mode === 'all' ? matches.length : results.length;
   const statusText = [
     status.error ? problem(status.error).message : '',
     status.limit ? t(mode === 'all' ? 'search.bodyLimit' : 'search.limit', { count: 500 }) : '',
@@ -244,17 +249,27 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   }
 
   function choose(match: Item) {
+    closeAction.current = 'open-result';
     onOpenChange(false);
     onSelect(match, match.group === 'body' ? term : '');
   }
 
   function chooseAction(id: ShellCommand) {
-    pendingCommand.current = id;
+    closeAction.current = id;
     onOpenChange(false);
   }
 
+  function toggleMatches(path: string, index: number) {
+    const next = new Set(expanded);
+    const collapse = next.delete(path);
+    if (!collapse) next.add(path);
+    flushSync(() => { setExpanded(next); setPosition(index); });
+    document.getElementById('search-result-' + (collapse ? index : index + 1))?.scrollIntoView({ block: 'nearest' });
+    input.current?.focus({ preventScroll: true });
+  }
+
   function keydown(event: KeyboardEvent) {
-    if (event.target !== input.current && !(event.target instanceof Element && event.target.closest('[role="option"]'))) return;
+    if (event.target !== input.current) return;
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (!count) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -262,7 +277,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
       const next = event.key === 'ArrowDown' ? (current + 1) % count : (current + count - 1) % count;
       // The active option stays mounted even when the arrow key jumps across the list.
       flushSync(() => setPosition(next));
-      document.getElementById('search-option-' + next)?.scrollIntoView({ block: 'nearest' });
+      document.getElementById('search-result-' + next)?.scrollIntoView({ block: 'nearest' });
     } else if (event.key === 'Enter') {
       event.preventDefault();
       if (actionMode) chooseAction(actions[current][0]);
@@ -274,20 +289,26 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     const match = items[index];
     const filename = noteName(match.path);
     const title = (match.title ?? byPath.get(match.path)?.title) || filename;
-    return <div key={match.group + ':' + match.path + ':' + (match.line ?? '')} role="option" aria-selected={current === index}
-      aria-posinset={index + 1} aria-setsize={items.length}
-      id={'search-option-' + index} className={'search-result' + (current === index ? ' current' : '')}
+    const selected = current === index;
+    const isExpanded = expanded.has(match.path);
+    return <div key={match.group + ':' + match.path + ':' + (match.line ?? '')} role="row" aria-selected={selected}
+      aria-rowindex={index + 1}
+      id={'search-result-' + index} className={'search-result' + (selected ? ' current' : '') + (match.extra ? ' search-result-extra' : '')}
       onMouseMove={() => setPosition(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(match)}>
-      <span className="result-icon">{match.group === 'tag' && mode === 'all' ? <TagIcon size={17} /> : <NoteIcon size={17} />}</span>
-      <span className="result-text" title={match.path}>
+      <span className="result-icon" aria-hidden="true">{match.group === 'tag' && mode === 'all' ? <TagIcon size={17} /> : <NoteIcon size={17} />}</span>
+      <span className="result-text" role="gridcell" title={match.path}>
         <strong>{title}</strong>
         {match.text ? <small className="result-snippet"><Snippet text={match.text} query={term} /></small>
           : <small>{match.tag ? '#' + match.tag + ' · ' : ''}{title === filename ? folderName(match.path) || t('library.root') : match.path}</small>}
       </span>
-      {match.line ? <span className="result-line">{match.more
-        ? t('search.lineWithMoreMatches', { line: match.line, count: match.more })
-        : t('search.line', { line: match.line })}</span>
-        : current === index && <CornerDownLeft size={15} />}
+      {match.line ? <span className="result-line" role="gridcell">
+        {t('search.line', { line: match.line })}
+        {match.more && <button type="button" className="search-more" aria-expanded={isExpanded}
+          tabIndex={selected ? 0 : -1} onClick={event => { event.stopPropagation(); toggleMatches(match.path, index); }}>
+          {isExpanded ? t('search.collapseMatches') : t('search.moreMatches', { count: match.more.length })}
+          <ChevronDown size={13} aria-hidden="true" />
+        </button>}
+      </span> : selected && <CornerDownLeft size={15} aria-hidden="true" />}
     </div>;
   }
 
@@ -295,19 +316,20 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     <Dialog.Portal><Dialog.Overlay className="modal-overlay" />
       <Dialog.Content className="modal search-dialog" aria-describedby={undefined}
         onCloseAutoFocus={event => {
-          if (!pendingCommand.current) return;
           event.preventDefault();
-          const action = pendingCommand.current;
-          pendingCommand.current = null;
-          onCommand(action);
+          const action = closeAction.current;
+          closeAction.current = null;
+          if (action === null) onDismiss();
+          else if (action !== 'open-result') onCommand(action);
         }}
+        onEscapeKeyDown={event => { if (event.isComposing || event.keyCode === 229) event.preventDefault(); }}
         onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus(); }} onKeyDown={keydown}>
         <Dialog.Title className="sr-only">{t(actionMode ? 'search.actions' : 'search.notes')}</Dialog.Title>
         <div className="search-input-row">
           <SearchIcon size={22} />
           <input ref={input} aria-label={t(actionMode ? 'search.actions' : 'search.notes')} role="combobox" autoComplete="off" maxLength={240}
-            aria-controls="note-search-results" aria-expanded="true" aria-autocomplete="list"
-            aria-activedescendant={count ? 'search-option-' + current : undefined}
+            aria-controls="note-search-results" aria-expanded="true" aria-haspopup="grid" aria-autocomplete="list"
+            aria-activedescendant={count ? 'search-result-' + current : undefined}
             placeholder={t(actionMode ? 'search.actionPlaceholder' : placeholders[mode])}
             value={query} onChange={event => { setQuery(event.target.value); setPosition(0); }} />
           {query && <IconButton label={t('search.clear')} onClick={() => { setQuery(''); input.current?.focus(); }}><CloseIcon size={17} /></IconButton>}
@@ -327,14 +349,14 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
             {t('search.actions')}
           </button>
         </div>
-        <div id="note-search-results" className="search-results" role="listbox" aria-label={t('search.results')} ref={resultsRef}
+        <div id="note-search-results" className="search-results" role="grid" aria-label={t('search.results')} aria-rowcount={count} ref={resultsRef}
           onScroll={event => setScrollRow(Math.floor(event.currentTarget.scrollTop / resultRowHeight))}>
-          {actionMode ? actions.map(([id, label, Icon], index) => <div key={id} role="option" aria-selected={current === index}
-            id={'search-option-' + index} className={'search-result search-action' + (current === index ? ' current' : '')}
+          {actionMode ? actions.map(([id, label, Icon], index) => <div key={id} role="row" aria-selected={current === index} aria-rowindex={index + 1}
+            id={'search-result-' + index} className={'search-result search-action' + (current === index ? ' current' : '')}
             onMouseMove={() => setPosition(index)} onMouseDown={event => event.preventDefault()} onClick={() => chooseAction(id)}>
-            <span className="result-icon"><Icon size={17} /></span>
-            <span className="result-text"><strong>{t(label)}</strong></span>
-            {commandKeys(id) && <kbd>{commandKeys(id)}</kbd>}
+            <span className="result-icon" aria-hidden="true"><Icon size={17} /></span>
+            <span className="result-text" role="gridcell"><strong>{t(label)}</strong></span>
+            {commandKeys(id) && <kbd role="gridcell">{commandKeys(id)}</kbd>}
           </div>) : groups.map(({ group, from, to }) => {
             const label = heading(group);
             const start = Math.max(from, windowStart), end = Math.min(to, windowEnd);

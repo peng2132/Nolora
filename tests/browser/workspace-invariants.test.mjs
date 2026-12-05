@@ -246,7 +246,7 @@ test('UI16 · a revision-only update preserves ties after changing sort', async 
     const sort = page.locator('.list-header').getByRole('button', { name: /^(Sort|List options)$/ });
     for (const label of ['By note name', 'By last modified']) {
       await sort.click();
-      await page.getByRole('menuitem', { name: label }).click();
+      await page.getByRole('menuitemradio', { name: label }).click();
     }
     assert.deepEqual(await readOrder(), order);
   });
@@ -263,7 +263,7 @@ test('UI20 and UI22 · All keeps body prose and handles failed metadata independ
       if (metadataFails) await intercept(page, [{ command: 'search_notes', error: 'synthetic metadata failure' }]);
       await shell(page, 'search');
       await page.getByRole('combobox').fill(term);
-      const row = page.getByRole('option');
+      const row = page.getByRole('row');
       await row.waitFor();
       assert.equal(await row.count(), 1);
       assert.ok((await row.innerText()).includes(prose));
@@ -278,7 +278,7 @@ test('IDX20 · NFC and Unicode case matching highlight original text and selecti
       matches: { [query]: [{ path: 'Notebook.md', line: 3, text: prose }] } }, async page => {
       await shell(page, 'search-body');
       await page.getByRole('combobox').fill(query);
-      const result = page.getByRole('option');
+      const result = page.getByRole('row');
       assert.equal(await result.locator('mark').textContent(), match);
       await result.click();
       await page.getByRole('combobox').waitFor({ state: 'detached' });
@@ -305,9 +305,9 @@ test('Ctrl+K finds available actions, leaves IME confirmation alone and opens th
     const palette = page.locator('.search-dialog');
     await palette.getByRole('button', { name: '全部', pressed: true }).waitFor();
     await box.fill('＞导出');
-    assert.deepEqual(await palette.getByRole('option').allInnerTexts(), ['导出为 PDF', '导出为 HTML']);
+    assert.deepEqual(await palette.getByRole('row').allInnerTexts(), ['导出为 PDF', '导出为 HTML']);
     await box.press('ArrowDown');
-    assert.equal(await palette.getByRole('option', { selected: true }).textContent(), '导出为 HTML');
+    assert.equal(await palette.getByRole('row', { selected: true }).textContent(), '导出为 HTML');
     await box.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
     assert.equal(await palette.isVisible(), true);
     await box.fill('>历史');
@@ -318,12 +318,12 @@ test('Ctrl+K finds available actions, leaves IME confirmation alone and opens th
     await page.keyboard.press('Control+k');
     await palette.getByRole('button', { name: '全部', pressed: true }).waitFor();
     await palette.getByRole('button', { name: '操作' }).click();
-    await palette.getByRole('option', { name: /今天的日记/ }).getByText('Ctrl+Shift+D').waitFor();
+    await palette.getByRole('row', { name: /今天的日记/ }).getByText('Ctrl+Shift+D').waitFor();
     await box.fill('nothing matches this');
     await palette.getByText('没有匹配的操作').waitFor();
     await box.fill('Startup');
     await palette.getByRole('button', { name: '标题', exact: true }).click();
-    await palette.getByRole('option', { name: /Startup/ }).click();
+    await palette.getByRole('row', { name: /Startup/ }).click();
     assert.ok(await editor(page).isVisible());
   });
 });
@@ -333,8 +333,8 @@ test('An empty library offers only applicable commands and reaching settings wor
     await page.keyboard.press('Control+k');
     const box = page.getByRole('combobox');
     await box.fill('>');
-    await page.getByRole('option', { name: /New note/ }).waitFor();
-    assert.equal(await page.getByRole('option', { name: /export|history/i }).count(), 0);
+    await page.getByRole('row', { name: /New note/ }).waitFor();
+    assert.equal(await page.getByRole('row', { name: /export|history/i }).count(), 0);
     await box.fill('>settings');
     await box.press('Enter');
     await page.locator('.settings-modal').waitFor();
