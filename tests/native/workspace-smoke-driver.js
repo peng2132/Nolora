@@ -52,6 +52,26 @@ const view = () => editor()?.cmTile?.root.view;
 const doc = () => view()?.state.doc.toString();
 const active = () => get('.note-rows .note-row.active')?.title.split('\n').at(-1);
 const highlighted = () => get('.search-result[aria-selected="true"]');
+const trace = [];
+function record(action) {
+  const area = get('.note-rows');
+  const row = get('.note-rows .note-row.active');
+  trace.push([action, Math.round(performance.now()), area?.scrollTop, area?.scrollHeight, area?.clientHeight,
+    area?.firstElementChild?.getBoundingClientRect().top, area?.getBoundingClientRect().top,
+    get('.note-window-row')?.dataset.noteIndex, row?.closest('.note-window-row')?.dataset.noteIndex, active()]);
+  if (trace.length > 32) trace.shift();
+}
+const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
+Object.defineProperty(Element.prototype, 'scrollTop', {
+  ...scroll,
+  set(value) {
+    scroll.set.call(this, value);
+    if (this.matches('.note-rows')) record('set ' + value);
+  },
+});
+document.addEventListener('scroll', event => {
+  if (event.target.matches?.('.note-rows')) record('scroll');
+}, true);
 
 async function navigate(label) {
   await showSidebar();
@@ -106,6 +126,7 @@ async function run() {
   await waitFor('next 18 notes', () => highlighted()?.getAttribute('aria-setsize') === '48' &&
     highlighted().getAttribute('aria-posinset') === '31' && document.activeElement === input());
   await query('山间日记-42', 1);
+  record('enter');
   key(input(), 'Enter');
   const path = '写作/山间日记-42.md';
   await waitFor('note visible outside favorites', () => !input() && get('.list-title h2')?.textContent === '全部笔记' &&
@@ -114,6 +135,7 @@ async function run() {
   await waitFor('focus mode', () => get('.app-shell.focus-mode') && document.activeElement === editor());
   check(view().state.selection.main.head === view().state.doc.length, 'Caret not at the end of a short note');
   await typeAndSave('回程观察');
+  record('escape');
   key(editor(), 'Escape');
   await waitFor('exit focus mode', () => !get('.app-shell.focus-mode') && active() === path);
   await capture('03-resume');
@@ -129,7 +151,9 @@ async function run() {
 
 run().catch(async error => {
   console.error(error);
+  record('failed');
   if (sessionId) await report('fail', String(error) + '\n' + (error.stack ?? '') + '\n' + JSON.stringify({
+    trace,
     focused: document.activeElement?.className, list: get('.list-title h2')?.textContent, note: active(),
     result: highlighted()?.textContent, total: get('.search-total')?.textContent, status: get('.crumb-status')?.textContent,
   }));

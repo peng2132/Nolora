@@ -83,5 +83,6 @@ jobs:
         if: runner.os == 'macOS' && !cancelled()
         shell: bash
         run: |
+          export TMPDIR="$(cd "$RUNNER_TEMP" && pwd -P)"
           cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked -- --ignored --exact tests::folder_moves_to_macos_trash | tee "$RUNNER_TEMP/trash-test.log"
           grep -F 'test tests::folder_moves_to_macos_trash ... ok' "$RUNNER_TEMP/trash-test.log"
