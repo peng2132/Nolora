@@ -97,7 +97,7 @@ if (process.argv[2] === 'prepare') {
     assert.ok((await stat(output)).size > 1000);
   }
   try {
-    for (const name of ['01-workspace', '02-search', '03-resume', '04-new-note']) {
+    for (const name of ['01-workspace', '02-search', '03-open-note', '04-resume', '05-new-note']) {
       await waitFor(name);
       await screenshot(name);
       await writeFile(join(assets, 'ack-' + name + '.txt'), 'captured');

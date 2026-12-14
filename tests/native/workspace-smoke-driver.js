@@ -52,26 +52,15 @@ const view = () => editor()?.cmTile?.root.view;
 const doc = () => view()?.state.doc.toString();
 const active = () => get('.note-rows .note-row.active')?.title.split('\n').at(-1);
 const highlighted = () => get('.search-result[aria-selected="true"]');
-const trace = [];
-function record(action) {
-  const area = get('.note-rows');
+
+function visibleNote(path, index) {
   const row = get('.note-rows .note-row.active');
-  trace.push([action, Math.round(performance.now()), area?.scrollTop, area?.scrollHeight, area?.clientHeight,
-    area?.firstElementChild?.getBoundingClientRect().top, area?.getBoundingClientRect().top,
-    get('.note-window-row')?.dataset.noteIndex, row?.closest('.note-window-row')?.dataset.noteIndex, active()]);
-  if (trace.length > 32) trace.shift();
+  if (!row || active() !== path) return false;
+  if (index !== undefined && row.closest('.note-window-row').dataset.noteIndex !== String(index)) return false;
+  const bounds = get('.note-rows').getBoundingClientRect();
+  const box = row.getBoundingClientRect();
+  return box.height > 0 && box.top >= bounds.top && box.bottom <= bounds.bottom;
 }
-const scroll = Object.getOwnPropertyDescriptor(Element.prototype, 'scrollTop');
-Object.defineProperty(Element.prototype, 'scrollTop', {
-  ...scroll,
-  set(value) {
-    scroll.set.call(this, value);
-    if (this.matches('.note-rows')) record('set ' + value);
-  },
-});
-document.addEventListener('scroll', event => {
-  if (event.target.matches?.('.note-rows')) record('scroll');
-}, true);
 
 async function navigate(label) {
   await showSidebar();
@@ -126,34 +115,33 @@ async function run() {
   await waitFor('next 18 notes', () => highlighted()?.getAttribute('aria-setsize') === '48' &&
     highlighted().getAttribute('aria-posinset') === '31' && document.activeElement === input());
   await query('山间日记-42', 1);
-  record('enter');
   key(input(), 'Enter');
   const path = '写作/山间日记-42.md';
   await waitFor('note visible outside favorites', () => !input() && get('.list-title h2')?.textContent === '全部笔记' &&
-    active() === path && doc()?.startsWith('# 徒步札记 42') && document.activeElement === editor());
+    visibleNote(path) && doc()?.startsWith('# 徒步札记 42') && document.activeElement === editor());
+  await capture('03-open-note');
   get('.focus-button').click();
   await waitFor('focus mode', () => get('.app-shell.focus-mode') && document.activeElement === editor());
   check(view().state.selection.main.head === view().state.doc.length, 'Caret not at the end of a short note');
   await typeAndSave('回程观察');
-  record('escape');
   key(editor(), 'Escape');
-  await waitFor('exit focus mode', () => !get('.app-shell.focus-mode') && active() === path);
-  await capture('03-resume');
+  await waitFor('saved note visible at the top after focus mode', () => !get('.app-shell.focus-mode') && visibleNote(path, 0));
+  await capture('04-resume');
   (await waitFor('create action', () => get('.sidebar-create .sidebar-shortcut, .list-actions .new-note'))).click();
   await waitFor('new title caret', () => doc() === '# \n\n' && editor() === document.activeElement && view().state.selection.main.head === 2);
   await typeAndSave('新的路线\n\n带上雨衣。');
-  await capture('04-new-note');
+  await waitFor('new note visible with saved title', () => visibleNote('未命名.md') &&
+    get('.note-rows .note-row.active .note-title')?.textContent === '新的路线');
+  await capture('05-new-note');
   await query('山间日记-42', 1);
   key(input(), 'Enter');
-  await waitFor('saved note reopened', () => !input() && doc()?.endsWith('回程观察') && active() === path);
+  await waitFor('saved note reopened', () => !input() && doc()?.endsWith('回程观察') && visibleNote(path));
   await report('pass', 'Passed tag protection, favorites, search expansion, cross-filter navigation, focus mode, editing, new note creation, autosave and reopen.');
 }
 
 run().catch(async error => {
   console.error(error);
-  record('failed');
   if (sessionId) await report('fail', String(error) + '\n' + (error.stack ?? '') + '\n' + JSON.stringify({
-    trace,
     focused: document.activeElement?.className, list: get('.list-title h2')?.textContent, note: active(),
     result: highlighted()?.textContent, total: get('.search-total')?.textContent, status: get('.crumb-status')?.textContent,
   }));
