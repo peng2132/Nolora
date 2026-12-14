@@ -393,7 +393,8 @@ kbd { font: 11px/1.2 var(--ui-font); font-weight: 500; white-space: nowrap; }
 .list-count { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .note-rows { flex: 1; min-height: 0; overflow: auto; padding: 7px 8px 18px; }
 .note-row-shell { position: relative; }
-.note-window { position: relative; }
+/* The full list height must be available for scrolling even during reduced-motion transitions. */
+.note-window { position: relative; transition: none; }
 .note-window-row { position: absolute; inset-inline: 0; top: 0; transition: transform 300ms var(--ease-out); }
 .note-rows[data-instant] .note-window-row { transition: none; }
 .note-window-row .note-row-shell, .note-window-row .note-row { height: 100%; }

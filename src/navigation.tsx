@@ -852,6 +852,7 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
   const [focused, setFocused] = useState<string>();
   const list = useRef<HTMLDivElement>(null);
   const scrollOffset = useRef(0);
+  const lastReveal = useRef<{ path: string; top: number } | null>(null);
   const title = scopeName(scope);
   const scopeValue = 'value' in scope ? scope.value : undefined;
   const sorted = useSortedNotes(visible ? notes : noNotes, sort, scope.kind === 'recent', compareNotes);
@@ -861,6 +862,7 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
   const locations = useMemo(() => visible ? duplicateLocations(shape) : null, [shape, visible, locale]);
   const pinned = useMemo(() => new Set(favorites), [favorites]);
   useLayoutEffect(() => {
+    lastReveal.current = null;
     scrollOffset.current = 0;
     setOffset(0);
     const area = list.current;
@@ -883,18 +885,26 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
     return () => observer.disconnect();
   }, [visible]);
   // Rows that left the list (moved, deleted) leave the selection too.
-  const present = useMemo(() => new Set(notes.map(note => note.path)), [notes]);
-  const listedPath = visible && activePath && present.has(activePath) ? activePath : null;
+  const present = useMemo(() => {
+    const positions = new Map<string, number>();
+    sorted.forEach((note, index) => positions.set(note.path, index));
+    return positions;
+  }, [sorted]);
+  const activeIndex = activePath ? present.get(activePath) : undefined;
   useLayoutEffect(() => {
-    // Follow navigation, not every catalog refresh or autosave while the user browses.
     const area = list.current;
-    if (!area || !listedPath) return;
-    const index = sorted.findIndex(note => note.path === listedPath);
-    if (index < 0) return;
-    revealRow(area, index);
+    if (!area || !activePath || activeIndex === undefined) {
+      lastReveal.current = null;
+      return;
+    }
+    // A save can move the note after the list reopens. Respect a scroll made since navigation.
+    const last = lastReveal.current;
+    if (last?.path === activePath && area.scrollTop !== last.top) return;
+    revealRow(area, activeIndex);
+    lastReveal.current = { path: activePath, top: area.scrollTop };
     scrollOffset.current = area.scrollTop;
     setOffset(area.scrollTop);
-  }, [listedPath, scope.kind, scopeValue, sort]);
+  }, [activePath, activeIndex, scope.kind, scopeValue, sort]);
   useEffect(() => {
     setSelection(previous => previous.every(path => present.has(path)) ? previous : previous.filter(path => present.has(path)));
     if (anchor.current && !present.has(anchor.current)) anchor.current = null;

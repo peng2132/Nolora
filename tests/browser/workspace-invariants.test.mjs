@@ -210,7 +210,8 @@ test('Navigation keeps a single-pane list open when the next note cannot be read
 test('Navigation reveals an offscreen search hit, follows history and leaves manual scrolling alone', async () => {
   const notes = Array.from({ length: 130 }, (_, index) => note('Entry-' + String(index).padStart(3, '0') + '.md'));
   await withPage({ platform: 'MacIntel', notes }, async page => {
-    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    await page.getByRole('button', { name: 'Favorites', exact: true }).click();
+    await page.locator('.list-empty').waitFor();
     const rows = page.locator('.note-rows');
     const visible = async path => {
       const row = rows.locator('.note-row.active[title="' + path + '"]');
@@ -235,6 +236,34 @@ test('Navigation reveals an offscreen search hit, follows history and leaves man
     await visible('Entry-000.md');
     await shell(page, 'forward');
     await visible('Entry-123.md');
+  });
+});
+
+test('A delayed save reorders the active row after focus mode without overriding manual scrolling', async () => {
+  const notes = Array.from({ length: 50 }, (_, index) => note('Entry-' + String(index).padStart(2, '0') + '.md'));
+  await withPage({ notes }, async page => {
+    const rows = page.locator('.note-rows');
+    const active = rows.locator('.note-row.active[title="Entry-49.md"]');
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    await rows.locator('.note-row').first().press('End');
+    await page.keyboard.press('Enter');
+    await active.waitFor();
+    await shell(page, 'focus-mode');
+    await page.locator('.focus-mode').waitFor();
+    await page.keyboard.press('Escape');
+    await active.waitFor();
+    const reorder = (generation, index, modified) => page.evaluate(update => window.fixture.emit('note-changed', update), {
+      sessionId: 'regression-vault', generation, index, note: { ...notes[49], modified },
+    });
+    await reorder(2, 0, 100);
+    await rows.locator('[data-note-index="0"] .note-row.active').waitFor();
+    const box = await active.boundingBox(), bounds = await rows.boundingBox();
+    assert.ok(box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height);
+    await rows.evaluate(el => { el.scrollTop = 750; });
+    await layoutTick(page);
+    await reorder(3, 49, 1);
+    await rows.locator('[data-note-index="15"] .note-row[title="Entry-15.md"]').waitFor();
+    assert.equal(await rows.evaluate(el => el.scrollTop), 750);
   });
 });
 
