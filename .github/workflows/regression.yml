@@ -79,3 +79,9 @@ jobs:
           path: ${{ runner.temp }}/workspace-smoke/screens/*
           if-no-files-found: warn
           retention-days: 14
+      - name: Verify macOS Trash using the disposable test folder
+        if: runner.os == 'macOS' && !cancelled()
+        shell: bash
+        run: |
+          cargo +1.95.0 test --manifest-path src-tauri/Cargo.toml --locked -- --ignored --exact tests::folder_moves_to_macos_trash | tee "$RUNNER_TEMP/trash-test.log"
+          grep -F 'test tests::folder_moves_to_macos_trash ... ok' "$RUNNER_TEMP/trash-test.log"
