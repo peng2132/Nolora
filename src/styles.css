@@ -502,7 +502,7 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 .note-panel-header .icon-button, .toast .icon-button { --icon-size: var(--icon-small); }
 .back-to-list { display: none; }
 .document-view { position: relative; flex: 1; min-height: 0; min-width: 0; display: flex; flex-direction: column; }
-.preview-scroller { overflow-y: auto; flex: 1; min-height: 0; animation: nolora-view-in 150ms var(--ease-out) both; }
+.preview-scroller { overflow-y: auto; flex: 1; min-height: 0; animation: nolora-fade-in 150ms var(--ease-out) both; }
 .preview-layout { padding: var(--title-inset) var(--document-gutter) 68px; }
 .preview-scroller[data-format-space="true"] .preview-layout { padding-top: calc(var(--title-inset) + var(--format-height)); }
 .document { max-width: var(--text-width); margin: 0 auto; min-width: 0; }

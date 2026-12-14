@@ -700,9 +700,18 @@ test('Workspace matches the writing and reading columns at every page width', as
   for (const width of ['compact', 'standard', 'wide']) {
     await withPage({ storage: { 'nolora.document-width': width }, documents: { 'Startup.md': '# Spring\n\nWalk' } }, async page => {
       await layoutTick(page);
+      await page.locator('.document-view').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
       const writing = await page.locator('.cm-note-title').boundingBox();
       await shell(page, 'read-mode');
       await page.locator('.document-title').waitFor();
+      const firstFrame = await page.locator('.preview-scroller').evaluate(el => {
+        const animations = el.getAnimations();
+        for (const animation of animations) animation.currentTime = 0;
+        const top = el.querySelector('.document-title').getBoundingClientRect().top;
+        for (const animation of animations) animation.finish();
+        return top;
+      });
+      assert.equal(Math.round(firstFrame), Math.round(writing.y), width);
       await layoutTick(page);
       const reading = await page.locator('.document-title').boundingBox();
       assert.equal(Math.round(writing.x), Math.round(reading.x), width);
