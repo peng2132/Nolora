@@ -143,6 +143,9 @@ test('Navigation enters the editor on Return or double-click and keeps single cl
     await second.click();
     await page.locator('.current-crumb', { hasText: 'B' }).waitFor();
     assert.ok(await second.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await page.locator('.note-rows .note-row:focus').getAttribute('title'), 'A.md');
+    await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     await page.locator('.cm-content:focus').waitFor();
     await page.keyboard.insertText(' note');
@@ -640,7 +643,13 @@ test('Workspace keeps the title in place with hidden frontmatter and preserves i
     await waitingForText(page, tagged);
     await layoutTick(page);
     assert.equal(await titleOffset(), before);
-    await editor(page).focus();
+    // The first input can arrive before the browser fires selectionchange.
+    const caret = await editor(page).evaluate(element => {
+      element.focus();
+      const selection = document.getSelection();
+      return element.cmTile.root.view.posAtDOM(selection.focusNode, selection.focusOffset);
+    });
+    assert.equal(caret, tagged.indexOf('\n\nWalk'));
     await page.keyboard.insertText(' trip');
     await shell(page, 'toggle-source');
     assert.equal(await docText(page), tagged.replace('Spring', 'Spring trip'));

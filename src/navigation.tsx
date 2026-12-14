@@ -792,6 +792,8 @@ const NoteRow = memo(function NoteRow({ note, selected, favorite, actions, onSel
           title={title === noteName(note.path) ? note.path : title + '\n' + note.path}
           onClick={event => {
             if (mac && event.ctrlKey) return;
+            // WebKit leaves a clicked button unfocused, so the next arrow key would miss the list.
+            if (event.detail === 1) event.currentTarget.focus({ preventScroll: true });
             onSelect(note.path, { modifier: mac ? event.metaKey : event.ctrlKey, shift: event.shiftKey,
               edit: event.detail === 0 || event.detail === 2 });
           }}

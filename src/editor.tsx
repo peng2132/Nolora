@@ -382,6 +382,10 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
             },
           }),
           EditorView.domEventObservers({
+            focus(event, view) {
+              // Tab can initially put the DOM caret before hidden front matter. Sync it before the first input.
+              if (event.target === view.contentDOM && !view.composing) view.focus();
+            },
             compositionend(_, view) {
               cancelAnimationFrame(frame);
               frame = requestAnimationFrame(() => {
