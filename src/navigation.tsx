@@ -867,13 +867,7 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
     lastReveal.current = null;
     scrollOffset.current = 0;
     setOffset(0);
-    const area = list.current;
-    if (!area) return;
-    area.scrollTop = 0;
-    // Rows glide to a new place when a note moves within the list; a different list is laid out at once.
-    area.dataset.instant = '';
-    let frame = requestAnimationFrame(() => { frame = requestAnimationFrame(() => { delete area.dataset.instant; }); });
-    return () => cancelAnimationFrame(frame);
+    if (list.current) list.current.scrollTop = 0;
   }, [scope.kind, scopeValue, sort]);
   useLayoutEffect(() => {
     const area = list.current;
