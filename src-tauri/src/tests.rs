@@ -110,7 +110,7 @@ fn folder_changes_preserve_nested_content_and_path_boundaries() {
 #[ignore = "moves a disposable test directory to the macOS Trash"]
 fn folder_moves_to_macos_trash() {
     let run = tempfile::tempdir().unwrap();
-    let path = run.path();
+    let path = &fs::canonicalize(run.path()).unwrap();
     let folder = format!("Nolora-QA-{}", Uuid::new_v4());
     fs::create_dir(path.join(&folder)).unwrap();
     fs::write(path.join(&folder).join("内容.md"), "废纸篓验收").unwrap();

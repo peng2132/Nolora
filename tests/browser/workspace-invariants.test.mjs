@@ -143,6 +143,9 @@ test('Navigation enters the editor on Return or double-click and keeps single cl
     await second.click();
     await page.locator('.current-crumb', { hasText: 'B' }).waitFor();
     assert.ok(await second.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('ArrowUp');
+    assert.equal(await page.locator('.note-rows .note-row:focus').getAttribute('title'), 'A.md');
+    await page.keyboard.press('ArrowDown');
     await page.keyboard.press('Enter');
     await page.locator('.cm-content:focus').waitFor();
     await page.keyboard.insertText(' note');
@@ -210,7 +213,8 @@ test('Navigation keeps a single-pane list open when the next note cannot be read
 test('Navigation reveals an offscreen search hit, follows history and leaves manual scrolling alone', async () => {
   const notes = Array.from({ length: 130 }, (_, index) => note('Entry-' + String(index).padStart(3, '0') + '.md'));
   await withPage({ platform: 'MacIntel', notes }, async page => {
-    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    await page.getByRole('button', { name: 'Favorites', exact: true }).click();
+    await page.locator('.list-empty').waitFor();
     const rows = page.locator('.note-rows');
     const visible = async path => {
       const row = rows.locator('.note-row.active[title="' + path + '"]');
@@ -235,6 +239,34 @@ test('Navigation reveals an offscreen search hit, follows history and leaves man
     await visible('Entry-000.md');
     await shell(page, 'forward');
     await visible('Entry-123.md');
+  });
+});
+
+test('A delayed save reorders the active row after focus mode without overriding manual scrolling', async () => {
+  const notes = Array.from({ length: 50 }, (_, index) => note('Entry-' + String(index).padStart(2, '0') + '.md'));
+  await withPage({ notes }, async page => {
+    const rows = page.locator('.note-rows');
+    const active = rows.locator('.note-row.active[title="Entry-49.md"]');
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    await rows.locator('.note-row').first().press('End');
+    await page.keyboard.press('Enter');
+    await active.waitFor();
+    await shell(page, 'focus-mode');
+    await page.locator('.focus-mode').waitFor();
+    await page.keyboard.press('Escape');
+    await active.waitFor();
+    const reorder = (generation, index, modified) => page.evaluate(update => window.fixture.emit('note-changed', update), {
+      sessionId: 'regression-vault', generation, index, note: { ...notes[49], modified },
+    });
+    await reorder(2, 0, 100);
+    await rows.locator('[data-note-index="0"] .note-row.active').waitFor();
+    const box = await active.boundingBox(), bounds = await rows.boundingBox();
+    assert.ok(box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height);
+    await rows.evaluate(el => { el.scrollTop = 750; });
+    await layoutTick(page);
+    await reorder(3, 49, 1);
+    await rows.locator('[data-note-index="15"] .note-row[title="Entry-15.md"]').waitFor();
+    assert.equal(await rows.evaluate(el => el.scrollTop), 750);
   });
 });
 
@@ -611,10 +643,42 @@ test('Workspace keeps the title in place with hidden frontmatter and preserves i
     await waitingForText(page, tagged);
     await layoutTick(page);
     assert.equal(await titleOffset(), before);
-    await editor(page).focus();
+    // The first input can arrive before the browser fires selectionchange.
+    const caret = await editor(page).evaluate(element => {
+      element.focus();
+      const selection = document.getSelection();
+      return element.cmTile.root.view.posAtDOM(selection.focusNode, selection.focusOffset);
+    });
+    assert.equal(caret, tagged.indexOf('\n\nWalk'));
     await page.keyboard.insertText(' trip');
     await shell(page, 'toggle-source');
     assert.equal(await docText(page), tagged.replace('Spring', 'Spring trip'));
+  });
+});
+
+test('Clicks below wrapped tags land on the requested character and the blank page stays writable', async () => {
+  const tags = Array.from({ length: 20 }, (_, i) => 'destination-' + i);
+  const text = '---\ntags: [' + tags.join(', ') + ']\n---\n\n# Spring\n\nWalk';
+  await withPage({ platform: 'MacIntel', notes: [note('Plain.md'), { ...note('Tagged.md'), tags }],
+    documents: { 'Tagged.md': text } }, async page => {
+    await page.locator('.folder-tree .note-row[title="Tagged.md"]').click();
+    await waitingForText(page, text);
+    await page.locator('.tag-chip-name').last().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await layoutTick(page);
+    const point = await editor(page).evaluate(element => {
+      const view = element.cmTile.root.view;
+      const rect = view.coordsAtPos(view.state.doc.length - 2);
+      return { x: rect.left, y: (rect.top + rect.bottom) / 2 };
+    });
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.insertText('中文');
+    const edited = text.replace('Walk', 'Wa中文lk');
+    assert.equal(await docText(page), edited);
+    const bounds = await page.locator('.editor-mount .cm-scroller').boundingBox();
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height - 40);
+    await page.keyboard.insertText('!');
+    assert.equal(await docText(page), edited + '!');
   });
 });
 
@@ -636,9 +700,18 @@ test('Workspace matches the writing and reading columns at every page width', as
   for (const width of ['compact', 'standard', 'wide']) {
     await withPage({ storage: { 'nolora.document-width': width }, documents: { 'Startup.md': '# Spring\n\nWalk' } }, async page => {
       await layoutTick(page);
+      await page.locator('.document-view').evaluate(el => Promise.all(el.getAnimations().map(animation => animation.finished)));
       const writing = await page.locator('.cm-note-title').boundingBox();
       await shell(page, 'read-mode');
       await page.locator('.document-title').waitFor();
+      const firstFrame = await page.locator('.preview-scroller').evaluate(el => {
+        const animations = el.getAnimations();
+        for (const animation of animations) animation.currentTime = 0;
+        const top = el.querySelector('.document-title').getBoundingClientRect().top;
+        for (const animation of animations) animation.finish();
+        return top;
+      });
+      assert.equal(Math.round(firstFrame), Math.round(writing.y), width);
       await layoutTick(page);
       const reading = await page.locator('.document-title').boundingBox();
       assert.equal(Math.round(writing.x), Math.round(reading.x), width);
