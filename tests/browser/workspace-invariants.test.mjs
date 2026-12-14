@@ -242,6 +242,23 @@ test('Navigation reveals an offscreen search hit, follows history and leaves man
   });
 });
 
+test('A saved note moves into its own row without crossing other titles', async () => {
+  const notes = ['A.md', 'B.md', 'C.md'].map(path => note(path));
+  await withPage({ notes, motion: true, storage: { 'nolora.intro': 'seen' } }, async page => {
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    const rows = page.locator('.note-rows');
+    await rows.locator('.note-row[title="C.md"]').click();
+    await rows.locator('.note-row.active[title="C.md"]').waitFor();
+    await layoutTick(page);
+    await page.evaluate(note => window.fixture.emit('note-changed', {
+      sessionId: 'regression-vault', generation: 2, index: 0, note: { ...note, modified: 100 },
+    }), notes[2]);
+    await rows.locator('[data-note-index="0"] .note-row.active').waitFor();
+    assert.ok(await rows.evaluate(area => area.querySelector('[data-note-index="0"]').getBoundingClientRect().bottom
+      <= area.querySelector('[data-note-index="1"]').getBoundingClientRect().top));
+  });
+});
+
 test('A delayed save reorders the active row after focus mode without overriding manual scrolling', async () => {
   const notes = Array.from({ length: 50 }, (_, index) => note('Entry-' + String(index).padStart(2, '0') + '.md'));
   await withPage({ notes }, async page => {

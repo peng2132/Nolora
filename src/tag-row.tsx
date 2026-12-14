@@ -35,10 +35,12 @@ class HostWidget extends WidgetType {
     host.classList.add('cm-tag-row-layer');
     const size = new ResizeObserver(([entry]) => {
       const height = entry.borderBoxSize[0]?.blockSize ?? host.getBoundingClientRect().height;
-      if (slot.style.height !== height + 'px') {
+      // Changing the slot resizes CodeMirror's observed content. Let this notification finish first.
+      if (slot.style.height !== height + 'px') requestAnimationFrame(() => {
+        if (!slot.isConnected) return;
         slot.style.height = height + 'px';
         view.requestMeasure();
-      }
+      });
     });
     this.layers.set(slot, { host, size });
     queueMicrotask(() => {

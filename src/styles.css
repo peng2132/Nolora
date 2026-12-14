@@ -395,8 +395,7 @@ kbd { font: 11px/1.2 var(--ui-font); font-weight: 500; white-space: nowrap; }
 .note-row-shell { position: relative; }
 /* The full list height must be available for scrolling even during reduced-motion transitions. */
 .note-window { position: relative; transition: none; }
-.note-window-row { position: absolute; inset-inline: 0; top: 0; transition: transform 300ms var(--ease-out); }
-.note-rows[data-instant] .note-window-row { transition: none; }
+.note-window-row { position: absolute; inset-inline: 0; top: 0; transition: none; }
 .note-window-row .note-row-shell, .note-window-row .note-row { height: 100%; }
 .note-row:focus-visible, .folder-link:focus-visible { outline-offset: -2px; }
 .note-row-shell + .note-row-shell { margin-top: 2px; }
