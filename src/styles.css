@@ -733,7 +733,10 @@ button.current-crumb:hover:not(:disabled) { background: var(--hover); }
 .md-h1 { font-family: var(--serif); font-size: 1.8em; font-weight: 700; letter-spacing: -.025em; }
 .md-heading { font-weight: 680; color: var(--accent-strong); }
 .md-strong { font-weight: 680; }
-.live-editor .cm-content { padding-top: var(--title-inset); }
+/* CodeMirror must see the content height change when the tag row wraps, even in a short note.
+   Keep the blank part of the scroller clickable without stretching the measured content. */
+.live-editor .cm-content { padding-top: var(--title-inset); min-height: 0; }
+.live-editor .cm-content::after { content: ""; position: absolute; inset: 0; z-index: -1; }
 .live-editor .cm-line { color: var(--ink-secondary); }
 .live-editor .md-h1, .live-editor .md-heading {
   font: inherit;

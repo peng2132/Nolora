@@ -656,6 +656,32 @@ test('Workspace keeps the title in place with hidden frontmatter and preserves i
   });
 });
 
+test('Clicks below wrapped tags land on the requested character and the blank page stays writable', async () => {
+  const tags = Array.from({ length: 20 }, (_, i) => 'destination-' + i);
+  const text = '---\ntags: [' + tags.join(', ') + ']\n---\n\n# Spring\n\nWalk';
+  await withPage({ platform: 'MacIntel', notes: [note('Plain.md'), { ...note('Tagged.md'), tags }],
+    documents: { 'Tagged.md': text } }, async page => {
+    await page.locator('.folder-tree .note-row[title="Tagged.md"]').click();
+    await waitingForText(page, text);
+    await page.locator('.tag-chip-name').last().waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    await layoutTick(page);
+    const point = await editor(page).evaluate(element => {
+      const view = element.cmTile.root.view;
+      const rect = view.coordsAtPos(view.state.doc.length - 2);
+      return { x: rect.left, y: (rect.top + rect.bottom) / 2 };
+    });
+    await page.mouse.click(point.x, point.y);
+    await page.keyboard.insertText('中文');
+    const edited = text.replace('Walk', 'Wa中文lk');
+    assert.equal(await docText(page), edited);
+    const bounds = await page.locator('.editor-mount .cm-scroller').boundingBox();
+    await page.mouse.click(bounds.x + bounds.width / 2, bounds.y + bounds.height - 40);
+    await page.keyboard.insertText('!');
+    assert.equal(await docText(page), edited + '!');
+  });
+});
+
 test('Workspace keeps the active editor when resizing mid-sentence', async () => {
   await withPage({ documents: { 'Startup.md': '# Spring\n' } }, async page => {
     await editor(page).focus();
