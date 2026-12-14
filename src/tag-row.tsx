@@ -155,6 +155,7 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
   const active = Math.min(chosen, count - 1);
 
   function moveFocus(event: KeyboardEvent<HTMLButtonElement>, tag: string) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     const index = shown.indexOf(tag);
     const buttons = group.current?.querySelectorAll<HTMLButtonElement>('.tag-chip-name');
     if (!buttons) return;
@@ -163,9 +164,10 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
       case 'ArrowLeft': buttons[(index + shown.length - 1) % shown.length]?.focus(); break;
       case 'Home': buttons[0]?.focus(); break;
       case 'End': buttons[shown.length - 1]?.focus(); break;
+      case 'Escape': view()?.focus(); break;
       case 'Delete':
       case 'Backspace':
-        if (!writable || !listed.includes(tag)) return;
+        if (event.repeat || !writable || !listed.includes(tag)) break;
         (buttons[index + 1] ?? buttons[index - 1] ?? group.current?.querySelector<HTMLButtonElement>('.tag-add-button'))?.focus();
         write(tags => tags.filter(item => item !== tag));
         break;
@@ -212,7 +214,8 @@ export function TagRow({ view, tags, known, writable, onOpenTag }: {
       setDraft('');
       view()?.focus();
     } else if (event.key === 'Backspace' && !draft && listed.length) {
-      write(tags => tags.slice(0, -1));
+      event.preventDefault();
+      if (!event.repeat) group.current?.querySelectorAll<HTMLButtonElement>('.tag-chip-name')[listed.length - 1]?.focus();
     }
   }
 

@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { createPortal, flushSync } from 'react-dom';
-import { ArrowDownAZ, ArrowDownWideNarrow, BookMarked, ChevronDown, ChevronRight, PanelLeftClose, Plus } from 'lucide-react';
+import { ArrowDownAZ, ArrowDownWideNarrow, BookMarked, Check, ChevronDown, ChevronRight, PanelLeftClose, Plus } from 'lucide-react';
 import { shapeOf, useSortedNotes } from './catalog';
 import { mac, modifier, windowsNative } from './desktop';
 import { exampleSession } from './examples';
@@ -8,7 +8,7 @@ import { formatDate, formatNumber, t } from './i18n';
 import { useLocale } from './i18n/use-locale';
 import {
   AllNotesIcon, CloseIcon, CollapseAllIcon, ExpandAllIcon, FavoriteIcon, FolderIcon, FolderOpenIcon,
-  GraphIcon, MoreIcon, NewFolderIcon, NewNoteIcon, NoteIcon, ReadModeIcon, RecentNotesIcon, RenameIcon,
+  GraphIcon, MoreIcon, MoveFolderIcon, NewFolderIcon, NewNoteIcon, NoteIcon, ReadModeIcon, RecentNotesIcon, RenameIcon,
   RestoreIcon, RevealIcon, SearchIcon, SettingsIcon, SidebarIcon, TagIcon, TrashIcon,
 } from './icons';
 import { draggedNote, NoteActions, noteDropTarget, startNoteDrag, useBusy, useSpringOpen, type NoteActionOptions } from './note-actions';
@@ -47,21 +47,38 @@ function modifiedLabel(modified: number, now: Date) {
 
 /** Up and down arrows walk a list of rows, Home and End jump to its ends. */
 function walkRows(event: KeyboardEvent<HTMLElement>, selector: string) {
-  if (event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing) return;
-  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  if (event.altKey || event.metaKey || event.ctrlKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
   if (!(event.target instanceof HTMLElement) || !event.target.matches(selector)) return;
+  if (!event.shiftKey && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+    const row = event.target;
+    const branch = row.closest('.folder-branch');
+    if (!branch) return;
+    const right = event.key === 'ArrowRight';
+    const folder = row.matches('.folder-link');
+    event.preventDefault();
+    if (folder && right !== (row.getAttribute('aria-expanded') === 'true')) {
+      row.click();
+    } else if (right) {
+      if (folder) branch.querySelector<HTMLElement>(':scope > .tree-children')?.querySelector<HTMLElement>(selector)?.focus();
+    } else {
+      const parent = folder ? branch.parentElement?.closest('.folder-branch') : branch;
+      parent?.querySelector<HTMLElement>(':scope > .folder-row > .folder-link')?.focus();
+    }
+    return;
+  }
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
   const rows = [...event.currentTarget.querySelectorAll<HTMLElement>(selector)];
   const at = rows.indexOf(event.target);
   const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1 : at + (event.key === 'ArrowDown' ? 1 : -1);
   if (at < 0 || !rows[next]) return;
   event.preventDefault();
-  rows[next].focus();
+  rows[next].focus({ preventScroll: true });
   rows[next].scrollIntoView({ block: 'nearest' });
 }
 
 export type FolderAction = 'open' | 'note' | 'folder' | 'rename' | 'reveal' | 'trash';
-/** How a note row was clicked: with ⌘ (Ctrl), with Shift, or with the middle button. */
-export type RowClick = { modifier?: boolean; shift?: boolean; middle?: boolean };
+/** A plain click browses. Keyboard activation and double-click start editing. */
+export type RowClick = { modifier?: boolean; shift?: boolean; middle?: boolean; edit?: boolean };
 export type BulkAction = 'move' | 'trash' | 'favorite';
 
 interface TagNode { name: string; path: string; count: number; children: TagNode[] }
@@ -205,16 +222,37 @@ function duplicateLocations(notes: Note[]) {
   return locations;
 }
 
+function TemplateMenu({ templates, onTemplate }: { templates: Note[]; onTemplate: (path: string) => void }) {
+  const selected = useRef<string | null>(null);
+  if (!templates.length) return null;
+  return <Menu.Root>
+    <Menu.Trigger asChild><IconButton label={t('note.fromTemplateAction')} className="new-note-more"><ChevronDown size={14} /></IconButton></Menu.Trigger>
+    <MenuContent onCloseAutoFocus={event => {
+      // The closing menu still traps focus until its exit animation finishes.
+      if (!selected.current) return;
+      event.preventDefault();
+      const path = selected.current;
+      selected.current = null;
+      onTemplate(path);
+    }}>
+      <div className="menu-label">{t('note.fromTemplate')}</div>
+      {templates.map(template => <MenuItem key={template.path} icon={<NewNoteIcon size={16} />}
+        onSelect={() => { selected.current = template.path; }}>{noteName(template.path)}</MenuItem>)}
+    </MenuContent>
+  </Menu.Root>;
+}
+
 /**
  * `notes` is the catalog's shape (see `shapeOf`): it, and so this whole tree, stays as it is while
  * autosaves only move a note's modification time.
  */
-export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrder, onFolderOrder, onFolderMove, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onNewNote, onFolderAction, onSettings, updateCard, onDrafts, onExample, open, drawerState, navigationVisible, listOpen, onToggle, graphOpen, onGraph }: {
+export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrder, onFolderOrder, onFolderMove, indexing, favorites: favoritePaths, scope, activePath, onNote, actions, onScope, onSearch, onOpenVault, onRevealVault, onFolder, onNewNote, showCreate, templates, onTemplate, onFolderAction, onSettings, updateCard, onDrafts, onExample, open, drawerState, navigationVisible, listOpen, onToggle, graphOpen, onGraph }: {
   vault: Vault | null; notes: Note[]; folders: string[]; folderOrder?: string[]; onFolderOrder(order: string[]): Promise<boolean>;
   onFolderMove(from: string, to: string, order: string[]): Promise<boolean>;
   indexing: boolean; favorites: string[]; scope: Scope; onScope: (scope: Scope) => void;
   activePath?: string; onNote: (path: string, click?: RowClick) => void; actions: NoteActionOptions;
-  onSearch: () => void; onOpenVault: () => void; onFolder: () => void; onNewNote: () => void; onSettings: () => void;
+  onSearch: (trigger: HTMLElement) => void; onOpenVault: () => void; onFolder: () => void; onNewNote: () => void; onSettings: () => void;
+  showCreate: boolean; templates: Note[]; onTemplate: (path: string) => void;
   updateCard?: ReactNode;
   onFolderAction: (action: FolderAction, path: string) => void; onRevealVault: () => void;
   onDrafts: () => void; onExample: () => void; open: boolean; drawerState?: 'open' | 'closed'; navigationVisible: boolean;
@@ -539,7 +577,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       const inside = folderNotes.get(path) ?? noNotes;
       const empty = !indexing && !childBranches?.length && !inside.length;
       const visible = expanded.has(path) || springFolders.includes(path);
-      const currentParent = visible && activePath?.startsWith(path + '/');
+      const currentParent = activePath?.startsWith(path + '/');
       const label = t('folder.actionsNamed', { name: fileName(path) });
       const selectAction = (action: FolderAction) => onFolderAction(action, path);
       const moveAction = draggable ? () => setMoveFolderFrom(path) : undefined;
@@ -613,7 +651,7 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
         event.preventDefault();
         setLibraryMenu(true);
       }} {...dropProps('')}>
-      {windowsNative && <BookMarked className="library-mark" aria-hidden="true" />}
+      <BookMarked className="library-mark" aria-hidden="true" />
       <span className="library-name">{vaultName}</span><ChevronDown />
     </button></Menu.Trigger>
     <MenuContent align="start" side={windowsNative ? 'bottom' : 'top'}>
@@ -630,19 +668,20 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
       <header className="sidebar-top" data-tauri-drag-region="deep" onContextMenu={event => event.preventDefault()}>
         {windowsNative && librarySwitcher}
         <div className="sidebar-top-actions">
-          <Menu.Root>
-            <Menu.Trigger asChild>
-              <IconButton className="sidebar-action-btn" label={t('nav.folderTreeActions')}><MoreIcon aria-hidden="true" /></IconButton>
-            </Menu.Trigger>
-            <MenuContent><TreeActions {...treeActionsProps} /></MenuContent>
-          </Menu.Root>
           <IconButton className="sidebar-action-btn" label={t('nav.hideSidebar')} shortcut={modifier + ' \\'} onClick={onToggle}>
             <SidebarIcon aria-hidden="true" />
           </IconButton>
         </div>
       </header>
-      <div className="sidebar-search-wrap" onContextMenu={event => event.preventDefault()}>
-        <button ref={directorySearch} className="sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={onSearch}
+      <div className="sidebar-shortcuts" onContextMenu={event => event.preventDefault()}>
+        {showCreate && <div className="sidebar-create">
+          <button className="sidebar-shortcut" type="button" onClick={onNewNote}
+            aria-keyshortcuts={mac ? 'Meta+N' : 'Control+N'} title={`${t('note.new')} (${modifier} N)`}>
+            <NewNoteIcon aria-hidden="true" /><span>{t('note.new')}</span><kbd aria-hidden="true">{modifier} N</kbd>
+          </button>
+          <TemplateMenu templates={templates} onTemplate={onTemplate} />
+        </div>}
+        <button ref={directorySearch} className="sidebar-shortcut sidebar-search" type="button" aria-haspopup="dialog" disabled={!vault} onClick={event => onSearch(event.currentTarget)}
           aria-keyshortcuts={mac ? 'Meta+K' : 'Control+K'} title={`${t('search.notes')} (${modifier} K)`}>
           <SearchIcon aria-hidden="true" /><span>{t('search.notes')}</span><kbd aria-hidden="true">{modifier} K</kbd>
         </button>
@@ -672,7 +711,16 @@ export const Sidebar = memo(function Sidebar({ vault, notes, folders, folderOrde
               </button>
             </nav>
             <div className="sidebar-divider" role="separator" />
-            {windowsNative && vault && <div className="sidebar-section-label">{t('nav.files')}</div>}
+            {vault && <div className="sidebar-files">
+              <div className="sidebar-section-label">{t('nav.files')}</div>
+              {canNewFolder && folders.length > 0 && <IconButton label={t('note.newFolder')} onClick={onFolder}><NewFolderIcon /></IconButton>}
+              <Menu.Root>
+                <Menu.Trigger asChild>
+                  <IconButton label={t('nav.folderTreeActions')}><MoreIcon aria-hidden="true" /></IconButton>
+                </Menu.Trigger>
+                <MenuContent><TreeActions {...treeActionsProps} /></MenuContent>
+              </Menu.Root>
+            </div>}
             <div className="folder-tree">{rows('')}
               {noteRows(rootNotes)}
               {rootNotes.length > 80 && <button type="button" className="text-button tree-more"
@@ -744,16 +792,18 @@ const NoteRow = memo(function NoteRow({ note, selected, favorite, actions, onSel
           title={title === noteName(note.path) ? note.path : title + '\n' + note.path}
           onClick={event => {
             if (mac && event.ctrlKey) return;
-            onSelect(note.path, { modifier: mac ? event.metaKey : event.ctrlKey, shift: event.shiftKey });
+            onSelect(note.path, { modifier: mac ? event.metaKey : event.ctrlKey, shift: event.shiftKey,
+              edit: event.detail === 0 || event.detail === 2 });
           }}
           onAuxClick={event => { if (event.button === 1) { event.preventDefault(); onSelect(note.path, { middle: true }); } }}
           onKeyDown={openContextFromKeyboard}>
-          <NoteIcon size={15} className="note-row-icon" />
+          {date === undefined && <NoteIcon size={15} className="note-row-icon" />}
           <span className="note-label">
             <span className="note-title">{title}</span>
             {(location || date) && <span className="note-location">{[date, location].filter(Boolean).join(' · ')}</span>}
           </span>
           {favorite && <FavoriteIcon size={12} className="note-star" aria-label={t('nav.favorites')} />}
+          {checked && <Check className="note-check" aria-hidden="true" />}
         </button>
         {reached && <Menu.Root>
           <Menu.Trigger asChild>
@@ -769,22 +819,33 @@ const NoteRow = memo(function NoteRow({ note, selected, favorite, actions, onSel
   </ContextMenu.Root>;
 });
 
-const noteRowHeight = 48;
+const noteRowHeight = 52;
 const overscanRows = 6;
 
-export const NoteList = memo(function NoteList({ notes, scope, activePath, favorites, indexing, skipped, visible, inert, swapMotion, onNew, onSelect, actions, templates, onTemplate, onBulk, onClose, showSidebarToggle, onToggleSidebar }: {
+// The target row can be far outside the mounted window.
+function revealRow(area: HTMLElement, index: number) {
+  const top = index * noteRowHeight + area.firstElementChild!.getBoundingClientRect().top - area.getBoundingClientRect().top + area.scrollTop;
+  if (top < area.scrollTop - noteRowHeight || top > area.scrollTop + area.clientHeight + noteRowHeight) {
+    area.scrollTop = top - (area.clientHeight - noteRowHeight) / 2;
+  } else if (top < area.scrollTop) area.scrollTop = top;
+  else if (top + noteRowHeight > area.scrollTop + area.clientHeight) area.scrollTop = top + noteRowHeight - area.clientHeight;
+}
+
+export const NoteList = memo(function NoteList({ notes, scope, activePath, favorites, indexing, skipped, visible, inert, swapMotion, onNew, onSelect, actions, showCreate, templates, onTemplate, onBulk, onShowAll, onClose, showSidebarToggle, onToggleSidebar }: {
   notes: Note[]; scope: Scope; activePath?: string; favorites: string[]; indexing: boolean; skipped: number; visible: boolean; inert: boolean; swapMotion?: boolean;
-  onNew: () => void; onSelect: (path: string, newTab: boolean) => void;
+  onNew: () => void; onSelect: (path: string, click: RowClick) => void;
   actions: NoteActionOptions;
-  /** Notes in the template folder, offered under 从模板新建. */
-  templates: Note[]; onTemplate: (path: string) => void;
+  showCreate: boolean; templates: Note[]; onTemplate: (path: string) => void;
   onBulk: (action: BulkAction, paths: string[]) => void;
-  onClose?: () => void; showSidebarToggle?: boolean; onToggleSidebar?: () => void;
+  onShowAll?: () => void; onClose?: () => void; showSidebarToggle?: boolean; onToggleSidebar?: () => void;
 }) {
   const spring = useSpringOpen(() => onToggleSidebar?.());
   const [selection, setSelection] = useState<string[]>([]);
   const anchor = useRef<string | null>(null);
-  useEffect(() => { setSelection([]); anchor.current = null; }, [scope]);
+  useEffect(() => {
+    setSelection(previous => previous.length ? [] : previous);
+    anchor.current = null;
+  }, [scope, visible, activePath]);
   const [sort, setSort] = useStored<'date' | 'name'>('nolora.list-sort', 'date', isSort);
   const [offset, setOffset] = useState(0);
   const [height, setHeight] = useState(0);
@@ -823,6 +884,17 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
   }, [visible]);
   // Rows that left the list (moved, deleted) leave the selection too.
   const present = useMemo(() => new Set(notes.map(note => note.path)), [notes]);
+  const listedPath = visible && activePath && present.has(activePath) ? activePath : null;
+  useLayoutEffect(() => {
+    // Follow navigation, not every catalog refresh or autosave while the user browses.
+    const area = list.current;
+    if (!area || !listedPath) return;
+    const index = sorted.findIndex(note => note.path === listedPath);
+    if (index < 0) return;
+    revealRow(area, index);
+    scrollOffset.current = area.scrollTop;
+    setOffset(area.scrollTop);
+  }, [listedPath, scope.kind, scopeValue, sort]);
   useEffect(() => {
     setSelection(previous => previous.every(path => present.has(path)) ? previous : previous.filter(path => present.has(path)));
     if (anchor.current && !present.has(anchor.current)) anchor.current = null;
@@ -830,12 +902,28 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
   const chosen = useMemo(() => selection.filter(path => present.has(path)), [selection, present]);
   const choice = useMemo(() => new Set(chosen), [chosen]);
   if (!visible) return null;
+  const canCreate = actions.writable || !actions.files;
+  const EmptyIcon = scope.kind === 'folder' ? FolderIcon : scope.kind === 'tag' ? TagIcon
+    : mainScopes.find(item => item.kind === scope.kind)?.icon ?? NoteIcon;
+  const selectionLabel = chosen.length ? t('note.selectedCount', { count: chosen.length }) : '';
+
+  function clearSelection() {
+    if (document.activeElement?.closest('.selection-bar')) {
+      const row = list.current?.querySelector<HTMLElement>('.note-row.active') ?? list.current?.querySelector<HTMLElement>('.note-row.checked');
+      row?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: 'nearest' });
+    }
+    anchor.current = null;
+    if (selection.length) setSelection([]);
+  }
 
   function pick(path: string, click: RowClick) {
-    if (click.middle) { onSelect(path, true); return; }
-    if (click.shift && anchor.current) {
-      const from = sorted.findIndex(note => note.path === anchor.current), to = sorted.findIndex(note => note.path === path);
+    if (click.middle) { onSelect(path, click); return; }
+    const start = anchor.current ?? activePath;
+    if (click.shift && start) {
+      const from = sorted.findIndex(note => note.path === start), to = sorted.findIndex(note => note.path === path);
       if (from >= 0 && to >= 0) {
+        anchor.current = start;
         const range = sorted.slice(Math.min(from, to), Math.max(from, to) + 1).map(note => note.path);
         setSelection(previous => [...new Set([...(click.modifier ? previous : []), ...range])]);
         return;
@@ -850,9 +938,8 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
       anchor.current = path;
       return;
     }
-    anchor.current = path;
-    setSelection([]);
-    onSelect(path, false);
+    clearSelection();
+    onSelect(path, click);
   }
   const first = Math.max(0, Math.min(sorted.length - 1, Math.floor(offset / noteRowHeight)) - overscanRows);
   const end = Math.min(sorted.length, Math.ceil((offset + height) / noteRowHeight) + overscanRows);
@@ -863,17 +950,19 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
     else if (index >= end) indices.push(index);
   }
   function navigate(event: KeyboardEvent<HTMLDivElement>) {
-    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return;
+    if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (!(event.target instanceof HTMLElement) || !event.target.matches('.note-row')) return;
     const index = Number(event.target.closest<HTMLElement>('[data-note-index]')?.dataset.noteIndex);
     const dest = event.key === 'Home' ? 0 : event.key === 'End' ? sorted.length - 1 :
       event.key === 'ArrowDown' ? index + 1 : event.key === 'ArrowUp' ? index - 1 : -1;
     if (dest < 0 || dest >= sorted.length) return;
     event.preventDefault();
+    if (event.shiftKey) {
+      anchor.current ??= sorted[index].path;
+      pick(sorted[dest].path, { shift: true });
+    }
     const area = event.currentTarget;
-    const top = dest * noteRowHeight + area.firstElementChild!.getBoundingClientRect().top - area.getBoundingClientRect().top + area.scrollTop;
-    if (top < area.scrollTop) area.scrollTop = top;
-    else if (top + noteRowHeight > area.scrollTop + area.clientHeight) area.scrollTop = top + noteRowHeight - area.clientHeight;
+    revealRow(area, dest);
     flushSync(() => setOffset(area.scrollTop));
     area.querySelector<HTMLElement>('[data-note-index="' + dest + '"] .note-row')?.focus({ preventScroll: true });
   }
@@ -883,7 +972,7 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
       if (event.key !== 'Escape' || !chosen.length || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.preventDefault();
       event.stopPropagation();
-      setSelection([]);
+      clearSelection();
     }}>
     <header className="list-header" data-tauri-drag-region="deep">
       {showSidebarToggle && onToggleSidebar && (
@@ -891,56 +980,54 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
           <SidebarIcon aria-hidden="true" />
         </IconButton>
       )}
-      <div className="list-title">
-        <h2 title={title}>{title}</h2>
-        <div className="list-count">{indexing ? t('nav.indexing') : t('note.count', { count: notes.length })}
-          {skipped > 0 && <span title={t('nav.skippedItems', { count: skipped })}> · {t('nav.skippedCount', { count: skipped })}</span>}
+      {chosen.length > 0 ? <div className="selection-bar" role="toolbar" aria-label={t('nav.actionsForSelectedNotes')}>
+        <span role="status" title={selectionLabel}>
+          <span>{selectionLabel}</span><b>{formatNumber(chosen.length)}</b>
+        </span>
+        {actions.files && actions.writable && <IconButton label={t('nav.move')} onClick={() => onBulk('move', chosen)}><MoveFolderIcon /></IconButton>}
+        <IconButton label={t('nav.favorite')} onClick={() => onBulk('favorite', chosen)}><FavoriteIcon /></IconButton>
+        {actions.files && actions.writable && <IconButton className="danger" label={t('nav.moveTrash')} onClick={() => onBulk('trash', chosen)}><TrashIcon /></IconButton>}
+        <IconButton label={t('nav.clearSelection')} shortcut="Esc" onClick={clearSelection}><CloseIcon /></IconButton>
+      </div> : <>
+        <div className="list-title">
+          <h2 title={title}>{title}</h2>
+          <div className="list-count">{indexing ? t('nav.indexing') : t('note.count', { count: notes.length })}
+            {skipped > 0 && <span title={t('nav.skippedItems', { count: skipped })}> · {t('nav.skippedCount', { count: skipped })}</span>}
+          </div>
         </div>
-      </div>
-      <div className="list-actions">
-        <Menu.Root>
-          <Menu.Trigger asChild><IconButton label={t(windowsNative ? 'nav.listOptions' : 'nav.sort')}>
-            {windowsNative ? <MoreIcon /> : <ArrowDownWideNarrow size={17} />}
-          </IconButton></Menu.Trigger>
-          <MenuContent>
-            {windowsNative && <Menu.Label className="menu-label">{t('nav.sort')}</Menu.Label>}
-            <MenuItem icon={<RecentNotesIcon size={16} />} selected={sort === 'date'} onSelect={() => setSort('date')}>{t('nav.sortModified')}</MenuItem>
-            <MenuItem icon={<ArrowDownAZ size={16} />} selected={sort === 'name'} onSelect={() => setSort('name')}>{t('nav.sortTitle')}</MenuItem>
-            {windowsNative && onClose && <>
-              <Menu.Separator className="menu-separator" />
-              <MenuItem icon={<PanelLeftClose />} onSelect={onClose}>{t('nav.closeList')}</MenuItem>
-            </>}
-          </MenuContent>
-        </Menu.Root>
-        <div className="list-create">
-          <IconButton label={t('note.new')} shortcut={modifier + ' N'} className="new-note" onClick={onNew}>
-            {windowsNative ? <><Plus /><span>{t('note.newShort')}</span></> : <NewNoteIcon />}
-          </IconButton>
-          {templates.length > 0 && <Menu.Root>
-            <Menu.Trigger asChild><IconButton label={t('note.fromTemplateAction')} className="new-note-more"><ChevronDown size={14} /></IconButton></Menu.Trigger>
+        <div className="list-actions">
+          <Menu.Root>
+            <Menu.Trigger asChild><IconButton label={t(windowsNative ? 'nav.listOptions' : 'nav.sort')}>
+              {windowsNative ? <MoreIcon /> : <ArrowDownWideNarrow size={17} />}
+            </IconButton></Menu.Trigger>
             <MenuContent>
-              <div className="menu-label">{t('note.fromTemplate')}</div>
-              {templates.map(template => <MenuItem key={template.path} icon={<NewNoteIcon size={16} />}
-                onSelect={() => onTemplate(template.path)}>{noteName(template.path)}</MenuItem>)}
+              {windowsNative && <Menu.Label className="menu-label">{t('nav.sort')}</Menu.Label>}
+              <MenuItem icon={<RecentNotesIcon size={16} />} selected={sort === 'date'} onSelect={() => setSort('date')}>{t('nav.sortModified')}</MenuItem>
+              <MenuItem icon={<ArrowDownAZ size={16} />} selected={sort === 'name'} onSelect={() => setSort('name')}>{t('nav.sortTitle')}</MenuItem>
+              {windowsNative && onClose && <>
+                <Menu.Separator className="menu-separator" />
+                <MenuItem icon={<PanelLeftClose />} onSelect={onClose}>{t('nav.closeList')}</MenuItem>
+              </>}
             </MenuContent>
-          </Menu.Root>}
+          </Menu.Root>
+          {canCreate && showCreate && <div className="list-create">
+            <IconButton label={t('note.new')} shortcut={modifier + ' N'} className="new-note" onClick={onNew}>
+              {windowsNative ? <><Plus /><span>{t('note.newShort')}</span></> : <NewNoteIcon />}
+            </IconButton>
+            <TemplateMenu templates={templates} onTemplate={onTemplate} />
+          </div>}
+          {!windowsNative && onClose && <IconButton label={t('nav.closeList')} onClick={onClose}><CloseIcon size={15} /></IconButton>}
         </div>
-        {!windowsNative && onClose && <IconButton label={t('nav.closeList')} onClick={onClose}><CloseIcon size={15} /></IconButton>}
-      </div>
+      </>}
     </header>
-    {chosen.length > 0 && <div className="selection-bar" role="toolbar" aria-label={t('nav.actionsForSelectedNotes')}>
-      <span>{t('note.selectedCount', { count: chosen.length })}</span>
-      {actions.files && actions.writable && <button type="button" onClick={() => onBulk('move', chosen)}>{t('nav.move')}</button>}
-      <button type="button" onClick={() => onBulk('favorite', chosen)}>{t('nav.favorite')}</button>
-      {actions.files && actions.writable && <button type="button" className="danger" onClick={() => onBulk('trash', chosen)}>{t('nav.moveTrash')}</button>}
-      <IconButton label={t('nav.clearSelection')} shortcut="Esc" onClick={() => setSelection([])}><CloseIcon size={14} /></IconButton>
-    </div>}
     <ContextMenu.Root>
-      <ContextMenu.Trigger asChild disabled={!(scope.kind === 'all' || scope.kind === 'folder')}>
+      <ContextMenu.Trigger asChild disabled={!canCreate || !(scope.kind === 'all' || scope.kind === 'folder')}>
         <div className="note-rows" ref={list} onScroll={event => {
           scrollOffset.current = event.currentTarget.scrollTop;
           setOffset(scrollOffset.current);
-        }} onKeyDown={navigate} onBlurCapture={event => {
+        }} onKeyDown={navigate} onClick={event => {
+          if (chosen.length && event.target === event.currentTarget) clearSelection();
+        }} onBlurCapture={event => {
           if (!event.currentTarget.contains(event.relatedTarget)) setFocused(undefined);
         }} onContextMenu={event => {
           if (!(scope.kind === 'all' || scope.kind === 'folder')) { event.preventDefault(); return; }
@@ -954,13 +1041,14 @@ export const NoteList = memo(function NoteList({ notes, scope, activePath, favor
               return <div key={note.path} data-note-index={index} className="note-window-row"
                 style={{ transform: `translateY(${index * noteRowHeight}px)`, height: noteRowHeight - 2 }} onFocusCapture={() => setFocused(note.path)}>
                 <NoteRow note={note} selected={note.path === activePath} favorite={pinned.has(note.path)} actions={actions}
-                  onSelect={pick} location={locations?.get(note.path)} date={modifiedLabel(note.modified, now)} checked={choice.has(note.path)} />
+                  onSelect={pick} location={locations?.get(note.path) ?? (scope.kind !== 'folder' ? fileName(folderName(note.path)) : '')}
+                  date={modifiedLabel(note.modified, now)} checked={choice.has(note.path)} />
               </div>;
             })}
           </div>
           {!notes.length && !indexing && <div className="list-empty">
-            <NoteIcon size={24} /><p>{scope.kind === 'favorites' ? t('nav.thereNoFavoriteNotesYet') : scope.kind === 'recent' ? t('nav.noNotesHaveBeenOpenedYet') : t('nav.thereNoNotesHereYet')}</p>
-            {(scope.kind === 'all' || scope.kind === 'folder') && <button type="button" className="text-button" onClick={onNew}>{t('note.new')}</button>}
+            <EmptyIcon size={24} /><p>{scope.kind === 'favorites' ? t('nav.thereNoFavoriteNotesYet') : scope.kind === 'recent' ? t('nav.noNotesHaveBeenOpenedYet') : t('nav.thereNoNotesHereYet')}</p>
+            {onShowAll && <button type="button" className="text-button" onClick={onShowAll}>{t('nav.showAllNotes')}</button>}
           </div>}
         </div>
       </ContextMenu.Trigger>

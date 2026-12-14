@@ -74,9 +74,11 @@ test('Ctrl+K can reopen search while its focused input is animating out', async 
     await page.addStyleTag({ content: '.search-dialog[data-state="closed"] { animation-duration: 2s; }' });
     await page.locator('.sidebar-search').click();
     const input = page.locator('.search-dialog input');
-    await input.fill('first search');
+    await input.fill('Start');
+    await page.getByRole('option', { name: /Startup/ }).waitFor();
     await input.press('Escape');
     await page.locator('.search-dialog[data-state="closed"] input').waitFor({ state: 'attached' });
+    assert.equal(await page.locator('.search-dialog .search-result').count(), 1);
     await page.keyboard.press('Control+k');
     await page.locator('.search-dialog[data-state="open"] input').waitFor();
     await page.waitForFunction(() => document.activeElement?.matches('.search-dialog input') && !document.activeElement.value);

@@ -740,6 +740,8 @@ class TableWidget extends WidgetType {
 
 const hidden = Decoration.replace({});
 const hideBlock = Decoration.replace({ block: true, inclusive: false });
+// Include the document start to avoid an empty line above the title. The body stays editable.
+const hideFrontmatter = Decoration.replace({ block: true, inclusiveStart: true, inclusiveEnd: false });
 const skipTrailingSpace = /^[ \t]+/;
 const revealableNodes = new Set([
   'EmphasisMark', 'StrikethroughMark', 'CodeMark', 'HeaderMark', 'QuoteMark', 'ListMark', 'TaskMarker',
@@ -823,8 +825,9 @@ function createDecorations(
     mathSkip.push({ from: 0, to: metadata });
     if (!touchesSelection(0, metadata - 1)) {
       // Atomic while hidden, so the caret cannot stop inside text the user cannot see.
-      hide(0, metadata, true);
-      blocks.push(hideBlock.range(0, metadata));
+      const header = hideFrontmatter.range(0, metadata);
+      pending.push(header);
+      blocks.push(header);
       frontmatter = metadata;
     }
   }

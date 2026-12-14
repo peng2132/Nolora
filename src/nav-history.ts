@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState } from 'react';
 
 /** Where a note was left: the selection and the first visible line, as the editor remembers them. */
-export interface Place { anchor: number; head: number; top: number }
+export interface Place { anchor: number; head: number; top: number; defaultCaret: boolean }
 interface Visit { path: string; place?: Place }
 
 const limit = 100;

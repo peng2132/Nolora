@@ -14,6 +14,7 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
   onSelect: (index: number) => void; onClose: (index: number) => void; onPin: (index: number) => void; onMove: (from: number, to: number) => void;
 }) {
   const strip = useRef<HTMLDivElement>(null);
+  const focusAfterClose = useRef<string | null>(null);
   const [over, setOver] = useState<number | null>(null);
   // A tab being closed shrinks away first, then leaves the list, so its neighbours slide over instead of jumping.
   const [closing, setClosing] = useState<string[]>([]);
@@ -22,6 +23,7 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
   function close(index: number) {
     const path = tabs[index]?.path;
     if (!path || closing.includes(path)) return;
+    focusAfterClose.current = strip.current?.contains(document.activeElement) ? path : null;
     if (prefersReducedMotion()) { onClose(index); return; }
     setClosing(paths => [...paths, path]);
     window.setTimeout(() => {
@@ -32,7 +34,9 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
   }
   useLayoutEffect(() => {
     const selected = strip.current?.querySelector<HTMLElement>('[aria-selected="true"]');
-    if (strip.current?.contains(document.activeElement) && document.activeElement?.matches('[role="tab"]')) {
+    const removed = focusAfterClose.current && !tabs.some(tab => tab.path === focusAfterClose.current);
+    focusAfterClose.current = null;
+    if ((removed && document.activeElement === document.body) || strip.current?.contains(document.activeElement)) {
       selected?.focus({ preventScroll: true });
     }
     selected?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -54,7 +58,7 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
       return <ContextMenu.Root key={tab.path}>
         <ContextMenu.Trigger asChild>
           <div className={'tab' + (active ? ' active' : '') + (tab.pinned ? ' pinned' : '') + (over === index ? ' drop' : '') + (closing.includes(tab.path) ? ' closing' : '')}
-            role="tab" aria-selected={active} tabIndex={active ? 0 : -1} title={tab.path}
+            role="tab" aria-label={name} aria-selected={active} tabIndex={active ? 0 : -1} title={tab.path}
             draggable onDragStart={event => { event.dataTransfer.setData(tabDrag, String(index)); event.dataTransfer.effectAllowed = 'move'; }}
             onDragOver={event => dragOver(event, index)}
             onDrop={event => {
@@ -65,12 +69,14 @@ export function TabStrip({ tabs, activePath, title, onSelect, onClose, onPin, on
             onClick={() => { if (!active) onSelect(index); }}
             onAuxClick={event => { if (event.button === 1) { event.preventDefault(); close(index); } }}
             onKeyDown={event => {
-              if (event.nativeEvent.isComposing) return;
-              if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
-                event.preventDefault();
-                const next = (index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length;
-                onSelect(next);
-              }
+              if (event.target !== event.currentTarget || event.nativeEvent.isComposing || event.keyCode === 229 ||
+                event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+              const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 :
+                event.key === 'ArrowRight' ? (index + 1) % tabs.length :
+                event.key === 'ArrowLeft' ? (index + tabs.length - 1) % tabs.length : -1;
+              if (next < 0) return;
+              event.preventDefault();
+              if (next !== index) onSelect(next);
             }}>
             {tab.pinned && <Pin size={11} className="tab-pin" aria-label={t('tab.pinned')} />}
             <span className="tab-name">{name}</span>

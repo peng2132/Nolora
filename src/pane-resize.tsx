@@ -3,6 +3,7 @@ import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type Pointer
 import { useStored } from './persisted';
 
 export type Pane = 'sidebar' | 'list' | 'note';
+export const minWritingWidth = 480;
 const panes = {
   sidebar: { key: 'nolora.sidebar-width', variable: '--sidebar-width', get label() { return t('nav.resizeSidebar'); }, min: 184, max: 420, initial: 232 },
   list: { key: 'nolora.list-width', variable: '--list-width', get label() { return t('nav.resizeNoteList'); }, min: 200, max: 480, initial: 244 },
@@ -17,15 +18,19 @@ function Separator({ pane, width, commit, reset }: {
   const { label, variable, initial, min } = panes[pane];
   const right = pane === 'note';
   const drag = useRef<{ x: number; width: number; last: number; max: number; layout: HTMLElement | null } | null>(null);
-  // Never more than half the window, so the note itself always keeps room.
   const limit = (available: number) => Math.max(min, Math.min(panes[pane].max,
-    right ? Math.floor(available / 2) : Math.round(available / 2)));
+    right ? available - minWritingWidth : Math.round(available / 2)));
   const max = limit(window.innerWidth);
   const clamp = (value: number, upper: number) => Math.round(Math.min(upper, Math.max(min, value)));
 
   function sizes(element: HTMLElement) {
     const layout = element.parentElement;
-    const panel = right && layout?.querySelector<HTMLElement>(':scope > .note-side-panel');
+    if (!right) {
+      // Stop the drag at the page edge instead of making the divider disappear on release.
+      const page = layout?.querySelector<HTMLElement>(':scope > .work-area:not([hidden])');
+      return { width, max: page ? Math.min(max, width + page.clientWidth - minWritingWidth) : max };
+    }
+    const panel = layout?.querySelector<HTMLElement>(':scope > .note-side-panel');
     if (!layout || !panel) return { width, max };
     const style = getComputedStyle(layout);
     const available = layout.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
@@ -109,7 +114,7 @@ export function usePaneWidths(shown: { sidebar: boolean; list: boolean; note: bo
   if (shown.list) separators.push(<Separator key="list" pane="list" width={listWidth} commit={setList} />);
   return {
     sidebarWidth, listWidth,
-    style: { '--sidebar-width': sidebarWidth + 'px', '--list-width': listWidth + 'px',
+    style: { '--sidebar-width': sidebarWidth + 'px', '--list-width': listWidth + 'px', '--min-writing-width': minWritingWidth + 'px',
       '--note-panel-width': noteWidth + 'px', '--note-panel-min': panes.note.min + 'px' } as CSSProperties,
     separator: separators,
     noteSeparator: shown.note && <Separator pane="note" width={noteWidth} commit={setNote} reset={() => setNote(null)} />,

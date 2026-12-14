@@ -7,7 +7,7 @@ import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import * as Toolbar from '@radix-ui/react-toolbar';
 import {
-  ArrowLeft, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Download, FileCode,
+  ArrowLeft, ChevronDown, ChevronLeft, ChevronRight, CircleAlert, CircleCheck, Download, FileCode,
   Globe, Image, ImagePlus, Info, LoaderCircle, Maximize2, Minimize2,
   PanelRight, PanelTopClose, PanelTopOpen, Printer, Redo2, Settings2, Undo2,
   Bold, Italic, List, ListChecks, Quote, Code,
@@ -42,7 +42,7 @@ import { editStoredNote, failureSummary } from './note-edits';
 import { isPanel, NotePanel, type PanelKind } from './note-panels';
 import { createBusySignal, markdownLink, NoteActions, useSpringOpen, type NoteActionOptions, type NoteTarget } from './note-actions';
 import type { NoteExportFormat } from './note-export';
-import { usePaneWidths } from './pane-resize';
+import { minWritingWidth, usePaneWidths } from './pane-resize';
 import { useStored } from './persisted';
 import type { RelationHistory } from './relations';
 import { applyEdits, relinkEdits, type TextEdit } from './relink';
@@ -80,7 +80,6 @@ const formatGroups = [
   [['code', 'editor.inlineCode', Code, ''], ['link', 'common.link', LinkIcon, '']],
 ] as const;
 const all: Scope = { kind: 'all' };
-const defaultCompactWidth = windowsNative ? 960 : 1080;
 type Form = { kind: 'note' | 'folder' | 'copy'; initial?: string; parent?: string }
   | { kind: 'rename'; initial: string; target: NoteTarget }
   | { kind: 'rename-folder'; initial: string; path: string };
@@ -165,19 +164,21 @@ export default function App() {
   const [preview, setPreview] = useState<Snapshot | null>(null);
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
-  const [focusEditor, setFocusEditor] = useState(false);
+  const [focusEditor, setFocusEditor] = useState<boolean | 'resume'>(false);
   const [jump, setJump] = useState<{ line: number; query: string; path: string; column?: number } | null>(null);
-  const [panel, setPanel] = useStored<PanelKind | ''>('nolora.side-panel', '', isPanel);
+  const [savedPanel, setSavedPanel] = useStored<PanelKind | ''>('nolora.side-panel', '', isPanel);
   const [readOutlineHost, setReadOutlineHost] = useState<HTMLDivElement | null>(null);
-  const togglePanel = (kind: PanelKind) => setPanel(value => value === kind ? '' : kind);
   const [historyOpen, setHistoryOpen] = useState(false);
   const findOnMenuClose = useRef(false);
   const nav = useNavHistory();
   const [focusMode, setFocusMode] = useState(false);
+  const panel = focusMode ? '' : savedPanel;
   const [sidebar, setSidebar] = useState(false);
   const [hideSidebar, setHideSidebar] = useState(false);
   const [listOpen, setListOpen] = useState(false);
-  const [compact, setCompact] = useState(() => matchMedia(`(max-width: ${defaultCompactWidth}px)`).matches);
+  const [layout, setLayout] = useState<'full' | 'drawer' | 'single'>('full');
+  const compact = layout !== 'full';
+  const singlePane = layout === 'single';
   const [mobileNote, setMobileNote] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [settingsMounted, setSettingsMounted] = useState(false);
@@ -193,6 +194,7 @@ export default function App() {
   const [search, setSearch] = useState(false);
   const [searchMounted, setSearchMounted] = useState(false);
   const [searchMode, setSearchMode] = useState<SearchScope>('all');
+  const searchFocus = useRef<HTMLElement | null>(null);
   const [message, setMessage] = useState('');
   const [toastText, setToastText] = useState('');
   const [toastAction, setToastAction] = useState<ToastAction | null>(null);
@@ -225,7 +227,8 @@ export default function App() {
   const refreshSequence = useRef(0);
   const catalogGeneration = useRef(0);
   const doc = buffer.loaded?.document;
-  const canFormat = mode !== 'read' && !!doc?.writable;
+  const formatEnabled = !!doc?.writable && !focusMode;
+  const canFormat = mode !== 'read' && formatEnabled;
   const session = vault?.sessionId;
   const sample = session === exampleSession;
   const needsLibrary = native && !vault;
@@ -233,24 +236,32 @@ export default function App() {
   const drawerPresence = usePresence(drawerOpen, 200);
   const toastPresence = usePresence(!!message, 150);
   const navigationVisible = !needsLibrary && !focusMode && (compact ? drawerPresence.mounted : !hideSidebar);
-  const noteListVisible = !needsLibrary && !graph && !focusMode && (compact || listOpen);
+  const noteListVisible = !needsLibrary && !graph && !focusMode && (singlePane ? !(mobileNote && doc) : listOpen);
 
   useLayoutEffect(() => {
     document.documentElement.classList.toggle('mac-native-root', native && mac);
     document.documentElement.classList.toggle('windows-native-root', windowsNative);
   }, []);
 
+  function focusSidebarToggle() {
+    const toggle = document.querySelector<HTMLButtonElement>('.sidebar-reopen') ?? document.querySelector<HTMLButtonElement>('.list-sidebar-toggle');
+    toggle?.focus({ preventScroll: true });
+  }
+
   useEffect(() => {
-    if (!drawerOpen) return;
+    if (!drawerOpen && !focusMode) return;
     function closeOnEscape(event: KeyboardEvent) {
-      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229 || editingBlock.current) return;
+      if (event.target instanceof Element && event.target.closest('[role="dialog"], [role="menu"], input, textarea')) return;
       event.preventDefault();
-      setSidebar(false);
-      document.querySelector<HTMLButtonElement>('[aria-controls="library-navigation"]')?.focus();
+      if (drawerOpen) {
+        setSidebar(false);
+        requestAnimationFrame(focusSidebarToggle);
+      } else setFocusMode(false);
     }
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [drawerOpen]);
+  }, [drawerOpen, focusMode]);
 
   useEffect(() => {
     if (!formErrorCount || !nameFieldBox.current) return;
@@ -374,7 +385,7 @@ export default function App() {
     setRemove(null);
     setRecover(null);
     setBlocked(null);
-    setFocusEditor(!!document?.writable && id !== exampleSession);
+    setFocusEditor(document?.writable && id !== exampleSession ? 'resume' : false);
     setMode('write');
     buffer.load(id, document);
     if (notice) notify(problem(notice).message);
@@ -428,8 +439,6 @@ export default function App() {
       queued.current.open = { session: id, path, options };
       return;
     }
-    setMobileNote(true);
-    setSidebar(false);
     const action = async () => {
       if (buffer.active.current?.document.path !== path ||
         (options?.draftId && options.draftId !== buffer.active.current?.document.draftId)) {
@@ -448,6 +457,8 @@ export default function App() {
         setMode(previous => previous === 'read' ? 'write' : previous);
         setJump({ line: options.line, query: options.query ?? '', path });
       }
+      setMobileNote(true);
+      setSidebar(false);
       setGraph(null);
       options?.afterOpen?.();
     };
@@ -493,6 +504,7 @@ export default function App() {
     if (currentSession.current !== id) return;
     showCreated(id, path, text, commit.revision, document);
     if (showFolder) setScope({ kind: 'folder', value: folder });
+    else setScope(previous => previous.kind === 'favorites' || previous.kind === 'tag' ? all : previous);
     const first = text.split('\n')[0];
     setJump(source === null || first === '# ' ? { path, line: 1, query: '', column: 2 } : { path, line: text.split('\n').length, query: '' });
   }
@@ -530,6 +542,7 @@ export default function App() {
       ] });
     setPreferences(previous => ({ ...previous, recent: [path, ...previous.recent.filter(recent => recent !== path)] }));
     setGraph(null);
+    setSidebar(false);
     setMode('write');
     setFocusEditor(true);
     setMobileNote(true);
@@ -930,8 +943,31 @@ export default function App() {
     } catch (error) { notify(problem(error).message); }
   }
 
-  function openSearch(kind: SearchScope = 'all') {
+  function resumeWriting() {
+    setFocusEditor(buffer.active.current?.document.writable ? 'resume' : true);
+    // A new editor takes focus on mount. The same note keeps its current editor and selection.
+    if (mode !== 'read') getEditorView()?.focus();
+  }
+
+  function toggleFocusMode() {
+    if (!focusMode) {
+      setMobileNote(true);
+      if (mode !== 'read') resumeWriting();
+    }
+    setFocusMode(!focusMode);
+  }
+
+  function setPanel(kind: PanelKind | '') {
+    setFocusMode(false);
+    setSavedPanel(kind);
+  }
+
+  function openSearch(kind: SearchScope = 'all', trigger?: HTMLElement) {
     if (!session) return;
+    const active = document.activeElement;
+    if (!search && !active?.closest('.search-dialog')) {
+      searchFocus.current = trigger ?? (active instanceof HTMLElement ? active : null);
+    }
     setSidebar(false);
     setSearchMode(kind);
     setSearchMounted(true);
@@ -944,6 +980,7 @@ export default function App() {
       ('value' in previous ? previous.value : undefined) === ('value' in next ? next.value : undefined))
       ? previous : next);
     setGraph(null);
+    setFocusMode(false);
     setSidebar(false);
     setListOpen(true);
     setMobileNote(false);
@@ -958,6 +995,12 @@ export default function App() {
 
   function toggleSidebar() {
     hasSwapped.current = true;
+    if (focusMode) {
+      setFocusMode(false);
+      setHideSidebar(false);
+      setSidebar(compact);
+      return;
+    }
     if (compact) setSidebar(value => !value);
     else setHideSidebar(value => !value);
   }
@@ -1012,9 +1055,9 @@ export default function App() {
       case 'search-body': openSearch('body'); break;
       case 'toggle-sidebar': toggleSidebar(); break;
       case 'toggle-source': changeMode(mode === 'write' ? 'source' : 'write'); break;
-      case 'read-mode': if (open) changeMode(mode === 'read' ? 'write' : 'read'); break;
-      case 'outline': if (open) togglePanel('outline'); break;
-      case 'focus-mode': if (open) setFocusMode(value => !value); break;
+      case 'read-mode': if (open) changeMode(mode === 'read' ? editMode.current : 'read'); break;
+      case 'outline': if (open) setPanel(panel === 'outline' ? '' : 'outline'); break;
+      case 'focus-mode': if (open) toggleFocusMode(); break;
       case 'back': travel(-1); break;
       case 'forward': travel(1); break;
       case 'settings': setSidebar(false); setSettingsMounted(true); setSettingsOpen(true); break;
@@ -1157,7 +1200,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!doc) { setPreview(null); return; }
+    if (!doc) { setPreview(null); setFocusMode(false); return; }
     if (mode === 'read') {
       try { setPreview(buffer.capture()); } catch { setPreview(doc); }
     }
@@ -1213,11 +1256,21 @@ export default function App() {
   const templates = useMemo(() => templatesIn(shape, settings.templateFolder), [shape, settings.templateFolder]);
   const shown = useScopedNotes(catalog.notes, scope, preferences.favorites, preferences.recent);
   const note = doc ? noteAt(catalog.notes, doc.path) : undefined;
+  const folder = doc ? folderName(doc.path) : '';
+  const parents = folderName(folder);
   const currentTarget: NoteTarget | null = doc ? note ?? { path: doc.path, title: noteName(doc.path), revision: doc.baseRevision } : null;
   const liked = !!doc && preferences.favorites.includes(doc.path);
 
   function selectSearch(match: Match, query: string) {
-    void openNote(match.path, { line: match.line ?? undefined, query });
+    // The same note keeps its editor and caret. A different editor takes focus once its read succeeds.
+    searchFocus.current = doc?.path === match.path && mode !== 'read' ? getEditorView()?.contentDOM ?? null : null;
+    void openNote(match.path, { line: match.line ?? undefined, query, afterOpen: () => {
+      if (scope.kind !== 'all' && scope.kind !== 'recent' && !shown.some(item => item.path === match.path)) {
+        setScope(current => current === scope ? all : current);
+      }
+      if (match.line) setFocusEditor(true);
+      else resumeWriting();
+    } });
   }
 
   async function follow(target: string, wiki: boolean) {
@@ -1249,6 +1302,7 @@ export default function App() {
   }
 
   function changeText(view: EditorView) {
+    if (!mobileNote && view.hasFocus) setMobileNote(true);
     updateHistory(view);
     buffer.changed(view);
   }
@@ -1265,12 +1319,22 @@ export default function App() {
 
   const onNote = useEvent((path: string, click?: RowClick) => {
     if (click?.modifier || click?.middle) tabs.openInNew(path);
-    else {
-      if (!compact) setListOpen(false);
-      void openNote(path);
-    }
+    else if (click?.edit || singlePane || drawerOpen) void openNote(path, { afterOpen: resumeWriting });
+    else void openNote(path);
   });
-  const onListNote = useEvent((path: string, newTab: boolean) => { if (newTab) tabs.openInNew(path); else void openNote(path); });
+  function returnToList() {
+    setMobileNote(false);
+    setFocusMode(false);
+    requestAnimationFrame(() => {
+      const list = document.querySelector('.note-list');
+      const target = list?.querySelector<HTMLElement>('.note-row.active') ?? list?.querySelector<HTMLElement>('.note-row') ?? list?.querySelector<HTMLElement>('.new-note');
+      target?.focus({ preventScroll: true });
+    });
+  }
+  const onShowAll = useEvent(() => {
+    setScope(all);
+    returnToList();
+  });
   const onTemplate = useEvent((path: string) => newNote(undefined, path));
   const onBulk = useEvent((action: Parameters<typeof bulk.start>[0], paths: string[]) => bulk.start(action, paths));
   const completions = useEvent((): CompletionCatalog | null => !session ? null : {
@@ -1282,7 +1346,17 @@ export default function App() {
     if (graph && graph.center === null) setGraph(null);
     else openGraph();
   });
-  const onSearch = useEvent(() => openSearch());
+  const onSearch = useEvent((trigger: HTMLElement) => openSearch('all', trigger));
+  const onSearchDismiss = useEvent((action: ShellCommand | null) => {
+    if (search) return;
+    setSearchMounted(false);
+    const target = searchFocus.current;
+    searchFocus.current = null;
+    if (action) { command(action); return; }
+    if (!target || document.querySelector('.modal[data-state="open"]')) return;
+    target.focus({ preventScroll: true });
+    if (document.activeElement === document.body) focusSidebarToggle();
+  });
   const onOpenVault = useEvent(() => { void chooseVault(); });
   const onOpenRestored = useEvent((path: string) => {
     void run(async () => {
@@ -1348,23 +1422,28 @@ export default function App() {
 
   const sidePanel = !!panel;
   const panes = usePaneWidths({ sidebar: !compact && !focusMode && navigationVisible, list: !compact && noteListVisible, note: sidePanel });
-  // A narrow notebook can still show its folders. Leave room for the page when the user has widened either pane.
-  const compactWidth = windowsNative
-    ? Math.max(defaultCompactWidth, panes.sidebarWidth + (listOpen ? panes.listWidth : 0) + 420)
-    : defaultCompactWidth;
+  // Keep the user's pane widths for a larger window. Only an explicitly opened list needs room.
+  const compactWidth = panes.sidebarWidth + (listOpen ? panes.listWidth : 0) + minWritingWidth;
   useLayoutEffect(() => {
-    const media = matchMedia(`(max-width: ${compactWidth}px)`);
+    const single = matchMedia('(max-width: 800px)');
+    const drawer = matchMedia(`(max-width: ${compactWidth - 1}px)`);
     function resize() {
-      setCompact(media.matches);
-      if (!media.matches) setSidebar(false);
+      setLayout(single.matches ? 'single' : drawer.matches ? 'drawer' : 'full');
+      if (!single.matches && !drawer.matches) setSidebar(false);
     }
     resize();
-    media.addEventListener('change', resize);
-    return () => media.removeEventListener('change', resize);
+    single.addEventListener('change', resize);
+    drawer.addEventListener('change', resize);
+    return () => {
+      single.removeEventListener('change', resize);
+      drawer.removeEventListener('change', resize);
+    };
   }, [compactWidth]);
   const openAt = (path: string, line?: number) => void openNote(path, line ? { line, query: '' } : undefined);
   const knownTags = useMemo(() => tagCounts(shape), [shape]);
   const hasDoc = !!doc;
+  const emptyLibrary = !!vault && !catalog.indexing && !catalog.skipped && !catalog.notes.length;
+  const createInSidebar = !!vault?.writable && (compact || !!graph || !emptyLibrary);
   const docWritable = !!doc?.writable;
   const tagRow = useMemo(() => hasDoc
     ? <TagRow view={getEditorView} tags={note?.tags ?? []} known={knownTags} writable={docWritable && !locked && !sample} onOpenTag={onOpenTag} />
@@ -1376,7 +1455,7 @@ export default function App() {
 
   return <TooltipProvider delayDuration={450} skipDelayDuration={200} disableHoverableContent>
     <div className={'app-shell' + (native && mac ? ' mac-native' : '') + (focusMode ? ' focus-mode' : '') +
-      (hideSidebar ? ' sidebar-hidden' : '') + (noteListVisible && !compact ? ' with-list' : '') +
+      (hideSidebar && !compact ? ' sidebar-hidden' : '') + (noteListVisible && !singlePane ? ' with-list' : '') +
       (mobileNote && doc ? ' mobile-note' : '') + (graph ? ' graph-mode' : '') +
       (needsLibrary ? ' library-setup' : '') + (dockUpdate ? ' with-update-dock' : '')} data-compact-navigation={compact || undefined} style={panes.style}>
       {panes.separator}
@@ -1390,12 +1469,14 @@ export default function App() {
         onRevealVault={onRevealVault} onFolderAction={onFolderAction}
         onSettings={onSettings} updateCard={dockUpdate ? null : updateCard} onDrafts={onDrafts} onExample={onExample} open={compact && drawerPresence.mounted && !focusMode}
         drawerState={compact ? drawerPresence.state : undefined}
-        navigationVisible={navigationVisible} listOpen={listOpen} onToggle={onToggleSidebar} onNewNote={onNewNote} />}
+        showCreate={createInSidebar} templates={templates} onTemplate={onTemplate}
+        navigationVisible={navigationVisible} listOpen={noteListVisible} onToggle={onToggleSidebar} onNewNote={onNewNote} />}
       <NoteList notes={shown} scope={scope} activePath={doc?.path} favorites={preferences.favorites} actions={noteActions}
+        onShowAll={catalog.notes.length && scope.kind !== 'all' ? onShowAll : undefined}
         indexing={catalog.indexing} skipped={catalog.skipped} visible={noteListVisible} inert={drawerOpen}
-        swapMotion={!compact && hasSwapped.current} onNew={onNewNote} onSelect={onListNote}
-        templates={templates} onTemplate={onTemplate} onBulk={onBulk}
-        onClose={!compact ? onCloseList : undefined}
+        swapMotion={!compact && hasSwapped.current} onNew={onNewNote} onSelect={onNote}
+        showCreate={compact || hideSidebar || !createInSidebar} templates={templates} onTemplate={onTemplate} onBulk={onBulk}
+        onClose={!singlePane ? onCloseList : undefined}
         showSidebarToggle={compact || hideSidebar}
         onToggleSidebar={onToggleSidebar} />
       <main className="work-area" aria-label={t(needsLibrary ? 'library.open' : 'common.note')} hidden={!!graph} inert={drawerOpen}>
@@ -1404,8 +1485,8 @@ export default function App() {
           <IconButton label={t('settings.title')} onClick={onSettings}><Settings2 size={16} /></IconButton>
         </header> : <header className="workspace-toolbar" data-tauri-drag-region="deep">
           <div className="breadcrumbs">
-            <IconButton className="back-to-list" label={t('app.backNoteList')} onClick={() => { setMobileNote(false); setFocusMode(false); }}><ArrowLeft size={18} /></IconButton>
-            {!navigationVisible && (!noteListVisible || mobileNote) && !focusMode && (
+            <IconButton className="back-to-list" label={t('app.backNoteList')} onClick={returnToList}><ArrowLeft size={18} /></IconButton>
+            {(compact || hideSidebar) && !noteListVisible && !focusMode && (
               <IconButton className="sidebar-reopen" label={t('nav.showSidebar')} shortcut={modifier + ' \\'} onClick={onToggleSidebar} {...sidebarSpring}>
                 <SidebarIcon />
               </IconButton>
@@ -1415,19 +1496,32 @@ export default function App() {
               <IconButton label={t('nav.forward')} shortcut={mac ? '⌘ ]' : 'Alt →'} disabled={!nav.canForward} onClick={() => travel(1)}><ChevronRight size={17} /></IconButton>
             </div>
             {doc && currentTarget && <>
-              {folderName(doc.path).split('/').filter(Boolean).map((part, index, folders) =>
-                <span className="crumb-folder" key={index}>
-                  <button type="button" onClick={() => selectScope({ kind: 'folder', value: folders.slice(0, index + 1).join('/') })}>{part}</button>
-                  <ChevronRight size={13} />
-                </span>)}
+              {parents && <Menu.Root>
+                <Menu.Trigger asChild>
+                  <IconButton className="crumb-parents" label={t('nav.showInList') + ' · ' + parents}>
+                    <FolderIcon /><ChevronDown />
+                  </IconButton>
+                </Menu.Trigger>
+                <MenuContent align="start">
+                  {parents.split('/').map((part, index, parts) => {
+                    const path = parts.slice(0, index + 1).join('/');
+                    return <MenuItem key={path} title={path} icon={<FolderIcon />}
+                      onSelect={() => selectScope({ kind: 'folder', value: path })}>{part}</MenuItem>;
+                  })}
+                </MenuContent>
+              </Menu.Root>}
+              {folder && <span className="crumb-folder">
+                <button type="button" title={folder} onClick={() => selectScope({ kind: 'folder', value: folder })}>{fileName(folder)}</button>
+                <ChevronRight size={13} />
+              </span>}
               {noteActions.files && vault?.writable
                 ? <button type="button" className="current-crumb" title={t('note.renameNamed', { path: doc.path })} disabled={busy}
                   onClick={() => noteActions.select('rename', currentTarget)}>{note?.title || noteName(doc.path)}</button>
                 : <span className="current-crumb" title={doc.path}>{note?.title || noteName(doc.path)}</span>}
               {/* Beside the title, where the eye already is, rather than in the corner below. */}
-              {status && <span className={'save-status crumb-status ' + buffer.status} aria-live="polite">
+              {status && <span className={'save-status crumb-status ' + buffer.status} data-writable={doc.writable || undefined} aria-live="polite" title={t(status)}>
                 {buffer.status === 'saving' ? <LoaderCircle size={12} className="spin" /> : buffer.status === 'error' ? <CircleAlert size={12} />
-                  : buffer.status === 'dirty' || !doc?.writable ? <span className="status-dot" /> : <CircleCheck size={12} className="save-check" />}{t(status)}
+                  : buffer.status === 'dirty' || !doc?.writable ? <span className="status-dot" /> : <CircleCheck size={12} className="save-check" />}<span>{t(status)}</span>
               </span>}
             </>}
           </div>
@@ -1444,7 +1538,9 @@ export default function App() {
               onClick={() => setShowFormatBar(value => !value)}>
               {showFormatBar ? <PanelTopClose key="close" className="icon-swap" /> : <PanelTopOpen key="open" className="icon-swap" />}
             </IconButton>}
-            <IconButton label={focusMode ? t('app.exitFocusMode') : t('editor.focusMode')} className="focus-button" onClick={() => setFocusMode(!focusMode)}>
+            <IconButton label={focusMode ? t('app.exitFocusMode') : t('editor.focusMode')} className="focus-button"
+              shortcut={focusMode ? 'Esc' : mac ? '⌘ .' : 'Ctrl ⇧ .'} aria-pressed={focusMode}
+              onMouseDown={event => event.preventDefault()} onClick={toggleFocusMode}>
               {focusMode ? <Minimize2 key="min" className="icon-swap" /> : <Maximize2 key="max" className="icon-swap" />}
             </IconButton>
             <Menu.Root>
@@ -1550,13 +1646,14 @@ export default function App() {
           </div>}
           <div className={'document-view' + (sidePanel ? ' with-note-panel' : '')} key={buffer.loaded!.version}>
             {sidePanel && panes.noteSeparator}
-            {session && <Editor text={doc.text} readOnly={!doc.writable || locked} visible={mode !== 'read'} focus={focusEditor}
+            {session && <Editor text={doc.text} readOnly={!doc.writable || locked} visible={mode !== 'read'} focus={(!singlePane || mobileNote) && focusEditor}
               source={mode === 'source'} session={session} path={doc.path} attach={onAttachEditor} change={onChangeText}
               canInsertUpload={canInsertUpload}
               notify={onNotify} onBlockEditing={onBlockEditing} save={onSaveNote} status={status}
               saveIssue={buffer.issue ? problem(buffer.issue).message : undefined} catalog={completions} tagRow={tagRow}
               onLink={onEditorLink} />}
-            {mode === 'read' && preview?.draftId === doc.draftId && session && <div className="preview-scroller">
+            {mode === 'read' && preview?.draftId === doc.draftId && session && <div className="preview-scroller"
+              data-format-space={formatEnabled && showFormatBar}>
               <Preview session={session} snapshot={preview} note={note} outlineHost={panel === 'outline' ? readOutlineHost : null}
                 fallback={<div className="preview-loading" role="status" aria-label={t('app.loadingReadingMode')}><LoaderCircle size={20} className="spin" /></div>}
                 tagRow={tagRow}
@@ -1579,17 +1676,19 @@ export default function App() {
               <FolderOpenIcon size={17} />{t('library.openFolder')}
             </button>}
           </div>
-        </section> : <div className="empty-document">
-          <h1>{vault ? t('note.select') : t('library.open')}</h1>
+        </section> : <div className="empty-document" data-empty-library={emptyLibrary || undefined}>
+          {emptyLibrary && <img src={appIcon} width={64} height={64} alt="" draggable={false} />}
+          <h1>{emptyLibrary ? t('nav.thereNoNotesHereYet') : vault ? t('note.select') : t('library.open')}</h1>
           <div className="empty-document-actions">
-            {(sample || vault?.writable) && <button type="button" className="button" onClick={() => newNote()}>
+            {(sample || vault?.writable) && <button type="button" className={emptyLibrary ? 'button primary' : 'button'} disabled={busy} onClick={onNewNote}>
               <NewNoteIcon size={15} />{t('note.new')}
               {native && <kbd aria-hidden="true">{mac ? '⌘ N' : 'Ctrl + N'}</kbd>}
             </button>}
-            {vault ? <button type="button" className="button" onClick={() => openSearch()}>
+            {vault && !emptyLibrary && <button type="button" className="button" onClick={event => onSearch(event.currentTarget)}>
               <SearchIcon size={15} />{t('search.notes')}
               {native && <kbd aria-hidden="true">{mac ? '⌘ K' : 'Ctrl + K'}</kbd>}
-            </button> : <button type="button" className="button" onClick={() => void chooseVault()}>
+            </button>}
+            {(!vault || (emptyLibrary && !vault.writable)) && <button type="button" className="button" onClick={onOpenVault}>
               <FolderOpenIcon size={15} />{t('library.openFolder')}
             </button>}
           </div>
@@ -1614,8 +1713,8 @@ export default function App() {
       <IconButton label={t('app.dismissNotification')} onClick={() => setMessage('')}><CloseIcon size={16} /></IconButton>
     </div>}
     {session && (search || searchMounted) && <SearchDialog open={search} onOpenChange={setSearch} session={session} notes={catalog.notes} preferences={preferences}
-      canCreate={!!vault?.writable && !busy} hasDocument={!!doc} canExport={!!doc && !exporting && !busy} onCommand={command}
-      initialMode={searchMode} onSelect={selectSearch} indexing={catalog.indexing} generation={catalog.generation} />}
+      canCreate={!!vault?.writable && !busy} hasDocument={!!doc} canExport={!!doc && !exporting && !busy}
+      initialMode={searchMode} onSelect={selectSearch} onDismiss={onSearchDismiss} indexing={catalog.indexing} generation={catalog.generation} />}
     <Modal open={!!form} onOpenChange={value => { if (!value && !busy) setForm(null); }} title={formTitle}
       icon={folderForm ? <FolderIcon /> : renameForm ? <EditIcon /> : <NoteIcon />}
       description={form?.kind === 'rename' ? form.target.path : form?.kind === 'rename-folder' ? form.path : form?.parent || undefined}
