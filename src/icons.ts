@@ -6,7 +6,6 @@ import {
   Clock3,
   Copy,
   ExternalLink,
-  FilePlus2,
   FileText,
   Folder,
   FolderInput,
@@ -25,6 +24,7 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  SquarePen,
   Star,
   StarOff,
   Trash2,
@@ -43,7 +43,7 @@ export const FileTreeIcon = FolderTree;
 export const SidebarIcon = PanelLeft;
 
 export const NoteIcon = FileText;
-export const NewNoteIcon = FilePlus2;
+export const NewNoteIcon = SquarePen;
 export const FolderIcon = Folder;
 export const FolderOpenIcon = FolderOpen;
 export const NewFolderIcon = FolderPlus;

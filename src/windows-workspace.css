@@ -60,7 +60,7 @@
 }
 .windows-native-root :is(.sidebar, .note-list, .tab-strip), .windows-native-root .work-area > .workspace-toolbar { background-color: var(--win-frame); }
 .windows-native-root .sidebar { backdrop-filter: none; }
-.windows-native-root :is(.sidebar-search-wrap, .sidebar-scroll, .sidebar-footer) { background-color: var(--sidebar); }
+.windows-native-root :is(.sidebar-shortcuts, .sidebar-scroll, .sidebar-footer) { background-color: var(--sidebar); }
 .windows-native-root .note-rows { background-color: var(--list); }
 .windows-native-root .sidebar-top { gap: 4px; padding-inline: 10px 6px; justify-content: space-between; }
 .windows-native-root .sidebar-top-actions { flex: none; gap: 0; }
@@ -68,10 +68,7 @@
 .windows-native-root .workspace-trigger .library-name { font-size: 14px; font-weight: 600; }
 .windows-native-root .workspace-trigger .library-mark { width: 20px; height: 20px; color: var(--win-ink); stroke-width: 1.7; }
 .windows-native-root .workspace-trigger[data-state="open"] > .lucide-chevron-down { transform: rotate(180deg); }
-.windows-native-root .sidebar-search-wrap { padding-bottom: 12px; }
-.windows-native-root .sidebar-search { min-height: 34px; border: 1px solid var(--sidebar-line); border-radius: 5px; background: var(--sidebar-field); font-size: 13px; }
-.windows-native-root .sidebar-search kbd { padding: 1px 4px; border: 1px solid var(--sidebar-line); background: transparent; }
-.windows-native-root .sidebar-nav-item { min-height: 34px; gap: 10px; padding-inline: 10px; font-size: 14px; --icon-size: 16px; }
+.windows-native-root :is(.sidebar-shortcut, .sidebar-nav-item) { min-height: 34px; padding-inline: 10px; font-size: 14px; --icon-size: 16px; }
 .windows-native-root .sidebar-divider { margin-block: 13px 12px; }
 .windows-native-root .sidebar-section-label { padding: 0 9px 5px; color: var(--sidebar-muted); font-size: 12px; font-weight: 600; }
 .windows-native-root .folder-row > .folder-link, .windows-native-root .tag-row { min-height: 31px; font-size: 13px; }
@@ -80,9 +77,8 @@
 .windows-native-root .sidebar-settings { width: 100%; height: 33px; display: flex; justify-content: flex-start; gap: 9px; padding-inline: 9px; font-size: 13px; }
 .windows-native-root .note-list { border-inline-end-color: var(--sidebar-line); }
 .windows-native-root .list-header { padding-inline: 12px 8px; gap: 4px; container: list-header / inline-size; }
-.windows-native-root .list-title { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 7px; }
-.windows-native-root .list-title h2 { flex: 0 1 auto; font-size: 16px; font-weight: 600; }
-.windows-native-root .list-count { min-width: 0; font-size: 12px; }
+.windows-native-root .list-title { column-gap: 7px; }
+.windows-native-root .list-title h2 { font-size: 16px; }
 .windows-native-root .list-actions { gap: 4px; }
 .windows-native-root .list-create { gap: 0; }
 .windows-native-root .list-create .icon-button {
@@ -116,7 +112,7 @@
 .windows-native-root .tab { font-size: 13px; padding-inline: 12px 5px; }
 .windows-native-root .tab.active { color: var(--accent-strong); }
 .windows-native-root .tab-strip + .workspace-toolbar { height: 38px; background-color: var(--paper); border-bottom-color: transparent; }
-.windows-native-root .format-bar { min-height: 38px; }
+.windows-native-root .work-area { --format-height: 38px; }
 .windows-native-root .crumb-status { font-size: 12px; }
 .windows-native-root .settings-pane-title { font-size: 19px; }
 .windows-native-root .settings-nav button { min-height: 34px; font-size: 14px; }

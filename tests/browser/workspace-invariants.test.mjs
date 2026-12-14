@@ -11,6 +11,643 @@ const tab = (page, path) => page.locator('.tab[title="' + path + '"]');
 const tabs = (...paths) => ({ 'nolora.tabs.fixture': JSON.stringify(paths.map(path => ({ path, pinned: true }))) });
 const secondSession = 'second-session';
 
+test('Workspace keeps room for writing and respects the list choice when resizing', async () => {
+  const path = 'Notes/Trips/Spring.md';
+  await withPage({ platform: 'MacIntel', locale: 'zh-CN', folders: ['Notes', 'Notes/Trips'], notes: [note(path)],
+    storage: { 'nolora.sidebar-width': '420', 'nolora.list-width': '480' } }, async page => {
+    const list = page.locator('.note-list');
+    const sidebar = page.locator('#library-navigation');
+    await page.getByRole('button', { name: '全部笔记' }).click();
+    for (const width of [1100, 820, 1440]) {
+      await page.setViewportSize({ width, height: 640 });
+      await layoutTick(page);
+      assert.ok((await page.locator('.work-area').boundingBox()).width >= 480);
+      assert.equal(await sidebar.isVisible(), width === 1440);
+      assert.ok(await page.locator('.format-bar').evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.ok(await list.locator('h2').evaluate(el => el.scrollWidth <= el.clientWidth));
+    }
+    assert.equal((await list.boundingBox()).width, 480);
+    assert.match(await list.locator('.note-location').innerText(), /Trips/);
+    await list.getByRole('button', { name: '关闭列表' }).click();
+    await page.setViewportSize({ width: 990, height: 640 });
+    await layoutTick(page);
+    assert.ok(await sidebar.isVisible());
+    assert.ok(!await list.isVisible());
+  });
+});
+
+test('Workspace keeps new note beside search when toggling the list and reachable with the sidebar hidden', async () => {
+  await withPage({ platform: 'MacIntel', locale: 'zh-CN' }, async page => {
+    const sidebar = page.locator('.sidebar');
+    const create = page.getByRole('button', { name: '新建笔记', exact: true });
+    const top = await sidebar.locator('.sidebar-top').boundingBox();
+    const row = await create.boundingBox();
+    const search = await sidebar.locator('.sidebar-search').boundingBox();
+    assert.ok(row.y >= top.y + top.height && row.y + row.height <= search.y);
+    assert.equal(row.x, search.x);
+    assert.equal(row.width, search.width);
+    assert.equal(await create.locator('span').innerText(), '新建笔记');
+    await sidebar.getByRole('button', { name: '全部笔记' }).click();
+    await page.locator('.note-list').waitFor();
+    assert.equal(await create.count(), 1);
+    assert.deepEqual(await create.boundingBox(), row);
+    await sidebar.getByRole('button', { name: '收起侧边栏' }).click();
+    await page.locator('.list-header').getByRole('button', { name: '新建笔记', exact: true }).click();
+    await page.locator('.cm-content:focus .cm-title-placeholder').waitFor();
+  });
+});
+
+test('Workspace keeps the title and template controls clear of window controls in a narrow Mac list', async () => {
+  await withPage({ platform: 'MacIntel', locale: 'fr', notes: [note('Journal.md'), note('模板/Lecture.md')],
+    storage: { 'nolora.list-width': '200' } }, async page => {
+    await page.getByRole('button', { name: 'Toutes les notes', exact: true }).click();
+    await page.getByRole('button', { name: 'Masquer la barre latérale' }).click();
+    const bar = page.locator('.list-header');
+    const title = bar.getByRole('heading', { name: 'Toutes les notes' });
+    const toggle = await bar.locator('.list-sidebar-toggle').boundingBox();
+    const create = await bar.locator('.new-note').boundingBox();
+    assert.ok(toggle.x >= 88 && create.y >= toggle.y + toggle.height);
+    assert.ok(await title.evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth));
+    const height = (await bar.boundingBox()).height;
+    await page.locator('.note-rows .note-row').last().click({ modifiers: ['Shift'] });
+    assert.ok(await bar.locator('.selection-bar').isVisible());
+    assert.equal((await bar.boundingBox()).height, height);
+    assert.ok(await bar.locator('.selection-bar').evaluate(el => el.scrollWidth <= el.clientWidth));
+  });
+});
+
+test('Workspace offers templates from the sidebar without opening the list', async () => {
+  const template = '模板/读书卡.md';
+  await withPage({ platform: 'MacIntel', locale: 'zh-CN', motion: true, storage: { 'nolora.intro': 'seen' },
+    notes: [note('随笔.md'), note(template)],
+    folders: ['模板'], documents: { [template]: '# {{title}}\n\n摘录与读后感' } }, async page => {
+    const sidebar = page.locator('.sidebar');
+    const menu = sidebar.getByRole('button', { name: '从模板新建…' });
+    assert.ok(await menu.isVisible());
+    await page.locator('.pane-resizer-sidebar').press('Home');
+    await layoutTick(page);
+    const label = sidebar.getByRole('button', { name: '新建笔记', exact: true }).locator('span');
+    assert.ok(await label.evaluate(el => el.scrollWidth <= el.clientWidth));
+    await menu.press('Enter');
+    const item = page.getByRole('menuitem', { name: '读书卡' });
+    await item.press('Escape');
+    await sidebar.locator('.new-note-more:focus').waitFor();
+    await menu.click();
+    await item.click();
+    await page.locator('.menu').waitFor({ state: 'detached' });
+    await layoutTick(page);
+    await page.locator('.cm-content:focus', { hasText: '摘录与读后感' }).waitFor();
+    await page.keyboard.insertText('写下感想');
+    assert.match(await docText(page), /写下感想/);
+    assert.equal((await calls(page, 'save_doc')).length, 1);
+  });
+});
+
+test('Navigation keeps the list open when following a folder and lets arrows traverse nested folders', async () => {
+  const path = 'Work/Notes/Walk.md';
+  await withPage({ platform: 'MacIntel', folders: ['Work', 'Work/Notes'], notes: [note('Today.md'), note(path)] }, async page => {
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    const tree = page.locator('.folder-tree');
+    const root = tree.getByRole('button', { name: 'Work', exact: true });
+    const child = tree.getByRole('button', { name: 'Notes', exact: true });
+    const row = tree.locator('.note-row[title="' + path + '"]');
+    await root.press('ArrowRight');
+    assert.equal(await root.getAttribute('aria-expanded'), 'true');
+    await page.keyboard.press('ArrowRight');
+    assert.ok(await child.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('ArrowRight');
+    await page.keyboard.press('ArrowRight');
+    assert.ok(await row.evaluate(el => el === document.activeElement));
+    await row.click();
+    await page.locator('.current-crumb', { hasText: 'Walk' }).waitFor();
+    assert.ok(await page.locator('.note-rows .note-row.active[title="' + path + '"]').isVisible());
+    await row.press('ArrowLeft');
+    assert.ok(await child.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('ArrowLeft');
+    assert.equal(await child.getAttribute('aria-expanded'), 'false');
+    await page.keyboard.press('ArrowLeft');
+    assert.ok(await root.evaluate(el => el === document.activeElement));
+    await page.getByRole('button', { name: 'Close list' }).click();
+    await tree.locator('.note-row[title="Today.md"]').click();
+    assert.ok(!await page.locator('.note-list').isVisible());
+  });
+});
+
+test('Navigation enters the editor on Return or double-click and keeps single clicks available for browsing', async () => {
+  const tagged = '---\ntags: [阅读]\n---\n\n# 读书\n\n抄在扉页。\n';
+  await withPage({ platform: 'Win32', notes: [note('A.md'), note('B.md'), note('读书.md')],
+    documents: { 'A.md': '# A\n\nTest body', 'B.md': '# B\n\nSecond', '读书.md': tagged } }, async page => {
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    const second = page.locator('.note-rows .note-row[title="B.md"]');
+    await second.click();
+    await page.locator('.current-crumb', { hasText: 'B' }).waitFor();
+    assert.ok(await second.evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Enter');
+    await page.locator('.cm-content:focus').waitFor();
+    await page.keyboard.insertText(' note');
+    assert.equal(await docText(page), '# B\n\nSecond note');
+    await page.keyboard.press('ArrowLeft');
+    await page.locator('.note-rows .note-row[title="A.md"]').dblclick();
+    await page.locator('.cm-content:focus', { hasText: 'Test body' }).waitFor();
+    await page.keyboard.insertText('!');
+    assert.equal(await docText(page), '# A\n\nTest body!');
+    await second.press('Enter');
+    await page.locator('.cm-content:focus', { hasText: 'Second note' }).waitFor();
+    await page.keyboard.insertText('!');
+    assert.equal(await docText(page), '# B\n\nSecond not!e');
+    await page.locator('.note-rows .note-row[title="读书.md"]').press('Enter');
+    await page.locator('.cm-content:focus', { hasText: '抄在扉页。' }).waitFor();
+    await page.keyboard.insertText('有空再读。');
+    assert.equal(await docText(page), tagged + '有空再读。');
+  });
+});
+
+test('Navigation selects a range from the open note without shifting rows or retaining a hidden selection', async () => {
+  const paths = ['A.md', 'B.md', 'C.md', 'D.md', 'E.md', 'F.md'];
+  await withPage({ notes: paths.map(path => note(path)) }, async page => {
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    const rows = page.locator('.note-rows .note-row');
+    const chosen = () => page.locator('.note-rows [aria-pressed="true"]').evaluateAll(items => items.map(el => el.title));
+    const top = (await rows.first().boundingBox()).y;
+    await rows.nth(4).click({ modifiers: ['Shift'] });
+    assert.deepEqual(await chosen(), paths.slice(0, 5));
+    assert.equal((await rows.first().boundingBox()).y, top);
+    await rows.nth(2).click({ modifiers: ['ControlOrMeta'] });
+    assert.deepEqual(await chosen(), ['A.md', 'B.md', 'D.md', 'E.md']);
+    await page.keyboard.press('Escape');
+    assert.deepEqual(await chosen(), []);
+    await rows.nth(2).click({ modifiers: ['Shift'] });
+    assert.deepEqual(await chosen(), paths.slice(0, 3));
+    await page.keyboard.press('Shift+ArrowUp');
+    assert.deepEqual(await chosen(), paths.slice(0, 2));
+    await page.getByRole('button', { name: 'Clear selection' }).press('Enter');
+    assert.ok(await rows.first().evaluate(el => el === document.activeElement));
+    await page.keyboard.press('Shift+ArrowDown');
+    assert.deepEqual(await chosen(), paths.slice(0, 2));
+    await shell(page, 'focus-mode');
+    await page.locator('.note-list').waitFor({ state: 'detached' });
+    await shell(page, 'focus-mode');
+    await rows.first().waitFor();
+    assert.deepEqual(await chosen(), []);
+    assert.equal((await rows.first().boundingBox()).y, top);
+  });
+});
+
+test('Navigation keeps a single-pane list open when the next note cannot be read', async () => {
+  await withPage({ notes: [note('A.md'), note('B.md')] }, async page => {
+    await page.setViewportSize({ width: 760, height: 540 });
+    await intercept(page, [{ command: 'read_doc', where: { path: 'B.md' }, error: 'Unavailable' }]);
+    const other = page.locator('.note-rows .note-row[title="B.md"]');
+    await other.press('Enter');
+    await waitForCall(page, 'read_doc', 'path', 'B.md');
+    await layoutTick(page);
+    assert.ok(await other.evaluate(el => el === document.activeElement));
+    assert.ok(await page.locator('.note-rows .note-row.active[title="A.md"]').isVisible());
+  });
+});
+
+test('Navigation reveals an offscreen search hit, follows history and leaves manual scrolling alone', async () => {
+  const notes = Array.from({ length: 130 }, (_, index) => note('Entry-' + String(index).padStart(3, '0') + '.md'));
+  await withPage({ platform: 'MacIntel', notes }, async page => {
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    const rows = page.locator('.note-rows');
+    const visible = async path => {
+      const row = rows.locator('.note-row.active[title="' + path + '"]');
+      await row.waitFor();
+      const bounds = await rows.boundingBox(), box = await row.boundingBox();
+      assert.ok(box.y >= bounds.y && box.y + box.height <= bounds.y + bounds.height);
+      assert.ok(await rows.locator('.note-row').count() < 40);
+    };
+    await page.locator('.sidebar-search').click();
+    const input = page.getByRole('combobox');
+    await input.fill('Entry-123');
+    await page.getByRole('option', { name: /Entry-123/ }).waitFor();
+    await input.press('Enter');
+    await page.locator('.cm-content:focus').waitFor();
+    await visible('Entry-123.md');
+    await rows.evaluate(el => { el.scrollTop = 0; });
+    await layoutTick(page);
+    await page.keyboard.insertText('Typing');
+    await layoutTick(page);
+    assert.equal(await rows.evaluate(el => el.scrollTop), 0);
+    await shell(page, 'back');
+    await visible('Entry-000.md');
+    await shell(page, 'forward');
+    await visible('Entry-123.md');
+  });
+});
+
+test('Navigation returns a single-pane keyboard user to the same note and keeps the next row reachable', async () => {
+  const notes = Array.from({ length: 100 }, (_, i) => note('Walk-' + i + '.md'));
+  await withPage({ platform: 'MacIntel', notes }, async page => {
+    await page.setViewportSize({ width: 760, height: 540 });
+    const rows = page.locator('.note-rows');
+    await rows.locator('.note-row').first().press('End');
+    const last = await rows.locator('.note-row:focus').getAttribute('title');
+    await page.keyboard.press('Enter');
+    await page.locator('.cm-content:focus').waitFor();
+    await page.locator('.back-to-list').press('Enter');
+    await rows.locator('.note-row:focus').waitFor();
+    assert.equal(await rows.locator('.note-row:focus').getAttribute('title'), last);
+    await page.keyboard.press('ArrowUp');
+    assert.notEqual(await rows.locator('.note-row:focus').getAttribute('title'), last);
+  });
+});
+
+test('Navigation shows a new note outside a favorites filter without changing its metadata', async () => {
+  await withPage({ platform: 'MacIntel', locale: 'zh-CN' }, async page => {
+    await page.getByRole('button', { name: '已收藏' }).click();
+    await page.locator('.sidebar').getByRole('button', { name: '新建笔记', exact: true }).click();
+    await page.locator('.cm-content:focus .cm-title-placeholder').waitFor();
+    assert.equal(await page.locator('.list-title h2').innerText(), '全部笔记');
+    assert.ok(await page.locator('.note-rows .note-row.active[title="未命名.md"]').isVisible());
+    assert.equal((await calls(page, 'save_doc'))[0].args.snapshot.text, '# \n\n');
+    assert.equal((await calls(page, 'toggle_favorite')).length, 0);
+  });
+});
+
+test('Empty favorites lets the keyboard return to the selected note without changing the document', async () => {
+  await withPage({ platform: 'MacIntel', notes: [note('A.md'), note('B.md')] }, async page => {
+    await page.locator('.sidebar').getByRole('button', { name: 'All notes', exact: true }).click();
+    await page.locator('.note-rows .note-row[title="B.md"]').click();
+    await page.locator('.note-rows .note-row.active[title="B.md"]').waitFor();
+    const text = await docText(page);
+    await page.locator('.sidebar').getByRole('button', { name: 'Favorites', exact: true }).click();
+    const empty = page.locator('.list-empty');
+    await empty.waitFor();
+    assert.equal(await empty.getByRole('button').count(), 1);
+    await empty.getByRole('button', { name: 'Show all notes' }).press('Enter');
+    await page.locator('.note-rows .note-row.active:focus[title="B.md"]').waitFor();
+    assert.equal(await docText(page), text);
+    assert.equal((await calls(page, 'toggle_favorite')).length, 0);
+  });
+});
+
+test('Search opens an out-of-scope hit in context and continues after its body, preserving a matching filter', async () => {
+  const path = 'Trips/River.md';
+  const text = '---\ntags: [walk]\n---\n\n# River\n\nA quiet morning.';
+  await withPage({ platform: 'MacIntel', notes: [note('A.md'), { ...note(path), tags: ['walk'] }],
+    folders: ['Trips'], documents: { [path]: text } }, async page => {
+    const openResult = async () => {
+      await page.locator('.sidebar-search').click();
+      const input = page.getByRole('combobox');
+      await input.fill('River');
+      await page.getByRole('option', { name: /River/ }).waitFor();
+      await input.press('Enter');
+      await input.waitFor({ state: 'detached' });
+      await page.locator('.cm-content:focus').waitFor();
+    };
+    await page.locator('.sidebar').getByRole('button', { name: 'Favorites', exact: true }).click();
+    await openResult();
+    await page.keyboard.insertText(' Calm.');
+    assert.equal(await docText(page), text + ' Calm.');
+    assert.equal(await page.locator('.list-title h2').innerText(), 'All notes');
+    assert.equal(await page.locator('.note-rows .note-row.active').getAttribute('title'), path);
+    await page.locator('.sidebar .tag-row', { hasText: 'walk' }).click();
+    await openResult();
+    assert.equal(await page.locator('.list-title h2').innerText(), '#walk');
+    assert.equal((await calls(page, 'toggle_favorite')).length, 0);
+  });
+});
+
+test('Startup continues an existing short note without overwriting the heading or front matter', async () => {
+  const text = '---\ntags: [walk]\n---\n\n# Morning\n\nOne step';
+  await withPage({ platform: 'MacIntel', documents: { 'Startup.md': text } }, async page => {
+    await page.locator('.cm-content:focus').waitFor();
+    await page.keyboard.insertText(' forward');
+    assert.equal(await docText(page), text + ' forward');
+  });
+});
+
+test('Focus mode gives the editor a working caret when entered from the list and retains it after Escape', async () => {
+  const text = '# Morning\n\nOne step';
+  await withPage({ platform: 'Win32', notes: [note('A.md'), note('Morning.md')], documents: { 'Morning.md': text } }, async page => {
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    await page.locator('.note-rows .note-row[title="Morning.md"]').click();
+    await page.locator('.note-rows .note-row.active[title="Morning.md"]').waitFor();
+    await page.getByRole('button', { name: 'Focus mode', exact: true }).click();
+    assert.ok(await editor(page).evaluate(el => el === document.activeElement));
+    await page.keyboard.insertText(' forward');
+    await page.keyboard.press('ArrowLeft');
+    await page.keyboard.press('Escape');
+    await page.locator('.note-list').waitFor();
+    await page.keyboard.insertText('!');
+    assert.equal(await docText(page), text + ' forwar!d');
+  });
+});
+
+test('Long notes open at the beginning from search and entering focus mode preserves a reading position', async () => {
+  const text = '# Hiking\n\n' + Array.from({ length: 190 }, (_, i) => 'Route ' + i).join('\n');
+  await withPage({ platform: 'MacIntel', notes: [note('Home.md'), note('Start.md'), note('Hiking.md')],
+    documents: { 'Hiking.md': text, 'Start.md': text.replace('Hiking', 'Start') } }, async page => {
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    await page.locator('.note-rows .note-row[title="Start.md"]').click();
+    await page.locator('.note-rows .note-row.active[title="Start.md"]').waitFor();
+    const scroller = page.locator('.editor-mount .cm-scroller');
+    await scroller.evaluate(el => { el.scrollTop = 1870; });
+    await layoutTick(page);
+    const before = await scroller.evaluate(el => el.scrollTop);
+    assert.ok(before > 1000);
+    await shell(page, 'focus-mode');
+    await layoutTick(page);
+    assert.ok(Math.abs(await scroller.evaluate(el => el.scrollTop) - before) < 40, 'focus mode moved away from the paragraph');
+    await shell(page, 'focus-mode');
+    await page.locator('.sidebar-search').click();
+    const input = page.getByRole('combobox');
+    await input.fill('Hiking');
+    await page.getByRole('option', { name: /Hiking/ }).waitFor();
+    await input.press('Enter');
+    await input.waitFor({ state: 'detached' });
+    await page.locator('.cm-content:focus').waitFor();
+    await layoutTick(page);
+    assert.ok(await scroller.evaluate(el => el.scrollTop < 40), 'search skipped the title');
+    await page.keyboard.insertText('Map');
+    assert.match(await docText(page), /^# Hiking\nMap/);
+  });
+});
+
+test('Opening a note in a single pane keeps typing out of a populated title', async () => {
+  const text = '# Morning\n\nOne step';
+  await withPage({ platform: 'MacIntel', notes: [note('A.md'), note('Morning.md')], documents: { 'Morning.md': text } }, async page => {
+    await page.setViewportSize({ width: 680, height: 520 });
+    await page.locator('.note-rows .note-row[title="Morning.md"]').click();
+    await page.locator('.cm-content:focus', { hasText: 'One step' }).waitFor();
+    await page.keyboard.insertText(' forward');
+    assert.equal(await docText(page), text + ' forward');
+  });
+});
+
+test('Breadcrumbs leave room for a long note name and keep every folder in its path reachable', async () => {
+  const folders = ['内容与设计', '内容与设计/项目手记', '内容与设计/项目手记/秋日行走计划', '内容与设计/项目手记/秋日行走计划/路线与物资'];
+  const path = folders.at(-1) + '/从北坡走到芦苇荡的路线与补给清单.md';
+  await withPage({ platform: 'MacIntel', locale: 'zh-CN', folders, notes: [note(path)] }, async page => {
+    await page.getByRole('button', { name: '全部笔记' }).click();
+    const bar = page.locator('.workspace-toolbar');
+    const row = page.locator('.note-rows .note-row.active');
+    assert.match(await row.locator('.note-location').innerText(), /路线与物资/);
+    assert.equal(await row.getAttribute('title'), path);
+    for (const width of [1160, 960, 700]) {
+      await page.setViewportSize({ width, height: 540 });
+      await layoutTick(page);
+      if (width === 700) await row.click();
+      assert.equal(await bar.locator('.crumb-folder').count(), 1);
+      assert.ok((await bar.locator('.current-crumb').boundingBox()).width >= 90);
+      assert.ok(await bar.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.ok(await bar.getByRole('button', { name: '路线与物资', exact: true }).isVisible());
+      assert.ok(await bar.locator('.crumb-folder button').evaluate(el => el.scrollWidth <= el.clientWidth));
+      if (width === 700) assert.ok(!await bar.locator('.history-buttons').isVisible());
+    }
+    await bar.locator('.crumb-parents').press('Enter');
+    await page.getByRole('menuitem', { name: '项目手记', exact: true }).click();
+    await page.getByRole('region', { name: '项目手记' }).waitFor();
+    assert.equal((await calls(page, 'change_folder')).length, 0);
+  });
+});
+
+test('A wrapped Chinese title does not leave a single character by itself in a narrow writing column', async () => {
+  const title = '从北坡走到芦苇荡的路线与补给清单';
+  await withPage({ platform: 'Win32', locale: 'zh-CN', documents: { 'Startup.md': '# ' + title + '\n\n正文' },
+    storage: { 'nolora.sidebar-width': '232', 'nolora.list-width': '244' } }, async page => {
+    await page.setViewportSize({ width: 1030, height: 615 });
+    await page.getByRole('button', { name: '全部笔记', exact: true }).click();
+    await layoutTick(page);
+    const widths = await page.locator('.cm-note-title .md-h1').evaluate(el => Array.from(el.getClientRects(), r => r.width));
+    assert.ok(widths.at(-1) >= widths[0] / 2, 'title line widths: ' + widths);
+    await page.locator('.cm-note-title').click();
+    await page.keyboard.press('End');
+    await page.keyboard.insertText('（更新）');
+    assert.equal(await docText(page), '# ' + title + '（更新）\n\n正文');
+  });
+});
+
+test('Tab navigation handles Home and End, protects IME and keeps keyboard focus when a tab closes', async () => {
+  const paths = ['One.md', 'Two.md', 'Three.md'];
+  await withPage({ notes: paths.map(path => note(path)), storage: tabs(...paths) }, async page => {
+    const active = page.getByRole('tab', { selected: true });
+    await active.focus();
+    await active.dispatchEvent('keydown', { key: 'End', isComposing: true });
+    assert.equal(await active.getAttribute('title'), paths[0]);
+    await active.press('End');
+    await layoutTick(page);
+    assert.equal(await active.getAttribute('title'), paths[2]);
+    assert.equal(await active.getAttribute('aria-label'), 'Three');
+    await active.press('Home');
+    await layoutTick(page);
+    assert.equal(await active.getAttribute('title'), paths[0]);
+    await active.locator('.tab-close').press('Enter');
+    await tab(page, paths[0]).waitFor({ state: 'detached' });
+    assert.ok(await active.evaluate(el => el === document.activeElement));
+    await active.press('ArrowRight');
+    await layoutTick(page);
+    assert.equal(await active.getAttribute('title'), paths[2]);
+  });
+});
+
+test('Search highlights matching names and tags, reveals the next result without another search, and resets on input', async () => {
+  const notes = Array.from({ length: 48 }, (_, i) => ({
+    ...note('River/River ' + String(i + 1).padStart(2, '0') + '.md'), tags: ['journey'],
+  }));
+  await withPage({ notes: [...notes, { ...note('Walk.md', 'Footpaths'), tags: ['Café'] }] }, async page => {
+    await page.locator('.sidebar-search').click();
+    const field = page.getByRole('combobox');
+    const first = page.getByRole('option').first();
+    const more = page.locator('.search-footer').getByRole('button');
+    await field.fill('river');
+    await page.getByRole('option', { name: /River 01/ }).waitFor();
+    await page.locator('.search-group', { hasText: '48' }).waitFor();
+    assert.equal(await first.getAttribute('aria-setsize'), '30');
+    assert.deepEqual(await first.locator('strong mark').allTextContents(), ['River']);
+    assert.equal(await first.locator('small mark').count(), 0);
+    assert.ok(await more.isVisible());
+    await more.press('Enter');
+    assert.ok(await field.evaluate(el => el === document.activeElement));
+    assert.equal(await first.getAttribute('aria-setsize'), '48');
+    assert.equal(await more.count(), 0);
+    assert.equal((await calls(page, 'start_search')).length, 1);
+    const selected = page.getByRole('option', { selected: true });
+    assert.match(await selected.innerText(), /River 31/);
+    await field.press('ArrowDown');
+    assert.match(await selected.innerText(), /River 32/);
+    assert.ok(await page.getByRole('option').count() < 30);
+    await field.fill('#journey');
+    await more.waitFor();
+    await more.click();
+    assert.match(await selected.innerText(), /River 13/);
+    await field.fill('#Cafe\u0301');
+    await page.getByRole('option', { name: /Walk/ }).waitFor();
+    assert.deepEqual(await first.locator('small mark').allTextContents(), ['Café']);
+    await field.fill('walk');
+    await page.locator('.result-text small mark', { hasText: 'Walk' }).waitFor();
+    assert.equal(await first.locator('strong').innerText(), 'Footpaths');
+    await field.fill('river');
+    await page.locator('.search-group', { hasText: '48' }).waitFor();
+    assert.equal(await first.getAttribute('aria-setsize'), '30');
+  });
+});
+
+test('Workspace starts an empty library with a single writing action and keeps editing after creation', async () => {
+  await withPage({ notes: [], platform: 'MacIntel' }, async page => {
+    const empty = page.locator('.empty-document');
+    assert.equal(await empty.getByRole('heading').innerText(), 'There are no notes here yet.');
+    assert.equal(await empty.getByRole('button').count(), 1);
+    await empty.getByRole('button', { name: 'New note' }).click();
+    await page.locator('.cm-content:focus').waitFor();
+    await page.keyboard.insertText('Spring');
+    await page.keyboard.press('Enter');
+    await page.keyboard.insertText('A short walk.');
+    await page.locator('.sidebar').getByRole('button', { name: 'New note' }).click();
+    await page.locator('.cm-content:focus .cm-title-placeholder').waitFor();
+    const saves = (await calls(page, 'save_doc')).map(call => call.args.snapshot);
+    assert.ok(saves.some(s => s.text.startsWith('# Spring\n\nA short walk.')));
+    assert.notEqual(saves[0].path, saves.at(-1).path);
+  });
+});
+
+test('Workspace keeps the page usable when resizing columns with the outline open', async () => {
+  await withPage({ platform: 'MacIntel', storage: { 'nolora.note-panel-width': '420' } }, async page => {
+    await page.setViewportSize({ width: 1150, height: 680 });
+    await page.getByRole('button', { name: 'All notes', exact: true }).click();
+    await shell(page, 'outline');
+    const outline = page.locator('.note-side-panel');
+    const writing = page.locator('.editor-shell');
+    await outline.waitFor();
+    assert.ok((await writing.boundingBox()).width >= 480);
+    await page.locator('.pane-resizer-list').press('End');
+    await layoutTick(page);
+    assert.ok(await page.locator('.sidebar').isVisible());
+    assert.ok((await writing.boundingBox()).width >= 480);
+    await page.setViewportSize({ width: 990, height: 680 });
+    await layoutTick(page);
+    assert.ok((await writing.boundingBox()).width >= 480);
+    assert.ok(await outline.isVisible());
+    await shell(page, 'focus-mode');
+    await outline.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await outline.waitFor();
+  });
+});
+
+test('Workspace returns keyboard focus on search dismissal and when closing the folder drawer', async () => {
+  await withPage({ platform: 'Win32' }, async page => {
+    const box = page.getByRole('combobox');
+    await editor(page).focus();
+    await page.keyboard.press('Control+k');
+    await box.press('Escape');
+    await page.locator('.cm-content:focus').waitFor();
+    await page.locator('.sidebar-search').click();
+    await box.press('Escape');
+    await page.locator('.sidebar-search:focus').waitFor();
+    await page.setViewportSize({ width: 760, height: 560 });
+    await page.locator('.list-sidebar-toggle').click();
+    await page.locator('.sidebar-search:focus').waitFor();
+    await page.keyboard.press('Escape');
+    await page.locator('.list-sidebar-toggle:focus').waitFor();
+  });
+});
+
+test('Workspace lets the user keep typing after opening a title result, including the current note', async () => {
+  await withPage({ platform: 'Win32', notes: [note('First.md'), note('Spring.md')],
+    documents: { 'Spring.md': '# Spring\n' } }, async page => {
+    const input = page.getByRole('combobox');
+    for (const word of [' trip', ' notes']) {
+      await page.locator('.sidebar-search').click();
+      await input.fill('Spring');
+      await page.getByRole('option', { name: /Spring/ }).waitFor();
+      await input.press('Enter');
+      await input.waitFor({ state: 'detached' });
+      await page.locator('.cm-content:focus').waitFor();
+      await page.keyboard.insertText(word);
+    }
+    assert.equal(await docText(page), '# Spring trip notes\n');
+  });
+});
+
+test('Workspace returns to the previous edit mode after reading, for both button and shortcut', async () => {
+  await withPage({ platform: 'Win32' }, async page => {
+    await shell(page, 'toggle-source');
+    await page.locator('.editor-mount:not(.live-editor)').waitFor();
+    for (const method of ['button', 'shortcut']) {
+      await shell(page, 'read-mode');
+      await page.locator('.preview-layout').waitFor();
+      if (method === 'button') await page.locator('.mode-toggle').click();
+      else await page.keyboard.press('Control+Shift+r');
+      await editor(page).waitFor();
+      assert.equal(await page.locator('.live-editor').count(), 0);
+    }
+  });
+});
+
+test('Workspace focus mode yields to folder navigation and closes with the last note', async () => {
+  await withPage({ notes: [note('Trips/Spring.md')], folders: ['Trips'] }, async page => {
+    await page.getByRole('button', { name: 'Focus mode', exact: true }).click();
+    await shell(page, 'search');
+    await page.getByRole('combobox').press('Escape');
+    await page.locator('.search-dialog').waitFor({ state: 'detached' });
+    assert.equal(await page.locator('.format-bar').count(), 0);
+    await page.keyboard.press('Escape');
+    await page.locator('.format-bar').waitFor();
+    await shell(page, 'focus-mode');
+    await page.locator('.crumb-folder button').click();
+    await page.getByRole('region', { name: 'Trips' }).waitFor();
+    await shell(page, 'focus-mode');
+    await page.locator('.focus-mode').waitFor();
+    await shell(page, 'close-tab');
+    await page.locator('.empty-document').waitFor();
+    assert.ok(await page.locator('.sidebar').isVisible());
+  });
+});
+
+test('Workspace keeps the title in place with hidden frontmatter and preserves it during edits', async () => {
+  const plain = '# Spring\n\nWalk';
+  const tagged = '---\ntags: [trip]\n---\n\n' + plain;
+  await withPage({ notes: [note('Plain.md'), { ...note('Tagged.md'), tags: ['trip'] }],
+    documents: { 'Plain.md': plain, 'Tagged.md': tagged } }, async page => {
+    const titleOffset = () => page.locator('.cm-note-title').evaluate(el =>
+      el.getBoundingClientRect().top - el.closest('.cm-content').getBoundingClientRect().top);
+    await layoutTick(page);
+    const before = await titleOffset();
+    await page.locator('.folder-tree .note-row[title="Tagged.md"]').click();
+    await waitingForText(page, tagged);
+    await layoutTick(page);
+    assert.equal(await titleOffset(), before);
+    await editor(page).focus();
+    await page.keyboard.insertText(' trip');
+    await shell(page, 'toggle-source');
+    assert.equal(await docText(page), tagged.replace('Spring', 'Spring trip'));
+  });
+});
+
+test('Workspace keeps the active editor when resizing mid-sentence', async () => {
+  await withPage({ documents: { 'Startup.md': '# Spring\n' } }, async page => {
+    await editor(page).focus();
+    await page.keyboard.insertText(' trip');
+    await page.setViewportSize({ width: 760, height: 600 });
+    await layoutTick(page);
+    assert.ok(await editor(page).isVisible());
+    await page.keyboard.insertText(' notes');
+    assert.equal(await docText(page), '# Spring trip notes\n');
+    await page.locator('.back-to-list').click();
+    await page.locator('.note-list').waitFor();
+  });
+});
+
+test('Workspace matches the writing and reading columns at every page width', async () => {
+  for (const width of ['compact', 'standard', 'wide']) {
+    await withPage({ storage: { 'nolora.document-width': width }, documents: { 'Startup.md': '# Spring\n\nWalk' } }, async page => {
+      await layoutTick(page);
+      const writing = await page.locator('.cm-note-title').boundingBox();
+      await shell(page, 'read-mode');
+      await page.locator('.document-title').waitFor();
+      await layoutTick(page);
+      const reading = await page.locator('.document-title').boundingBox();
+      assert.equal(Math.round(writing.x), Math.round(reading.x), width);
+      assert.equal(Math.round(writing.width), Math.round(reading.width), width);
+      assert.equal(Math.round(writing.y), Math.round(reading.y), width);
+    });
+  }
+});
+
 function documentAt(path, text, revision = 'initial') {
   return {
     path, text, draftId: revision + '-' + path, editSeq: 0, baseRevision: revision,

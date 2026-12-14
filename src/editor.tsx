@@ -28,7 +28,7 @@ import type { Place } from './nav-history';
 import { attachFile, slashMenu } from './slash-menu';
 import { tagRowSlot } from './tag-row';
 import { blankHint } from './blank-hint';
-import { noteTitle } from './note-title';
+import { noteTitle, titleLine } from './note-title';
 import { smartTab } from './smart-tab';
 import { compactBlankLines } from './blank-lines';
 import { nativeTextInput } from './native-text-input';
@@ -99,12 +99,13 @@ function pickFile() {
 
 // Where each note was left, so coming back to it does not start again at the top.
 const places = new Map<string, Place>();
+const defaultCarets = new WeakSet<EditorView>();
 const placeKey = (session: string, path: string) => session + '\0' + path;
 
 /** Where the caret and the scroll position of an editor are now. */
 export function placeOf(view: EditorView): Place {
   const { anchor, head } = view.state.selection.main;
-  return { anchor, head, top: view.lineBlockAtHeight(view.scrollDOM.scrollTop).from };
+  return { anchor, head, top: view.lineBlockAtHeight(view.scrollDOM.scrollTop).from, defaultCaret: defaultCarets.has(view) };
 }
 
 /** Where the editor of a note opens next time: the place it was left at. */
@@ -196,7 +197,7 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
   text: string;
   readOnly: boolean;
   visible: boolean;
-  focus: boolean;
+  focus: boolean | 'resume';
   source: boolean;
   session: string;
   path: string;
@@ -317,6 +318,7 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
           nativeTextInput,
           keymap.of([...formatKeys, ...editingKeys, ...historyKeymap, ...noteSearchKeymap, smartTab]),
           EditorView.updateListener.of(update => {
+            if (update.selectionSet || update.docChanged) defaultCarets.delete(update.view);
             if (!update.docChanged) return;
             // Text can change around an open block (an upload finishing above it): follow the block.
             const range = blockRange.current;
@@ -393,6 +395,11 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
         ],
       }),
     });
+    // Browsing a note doesn't place a caret. Keep that distinction across visits and history.
+    // A title followed only by its final newline still opens for naming.
+    if ((!place || place.defaultCaret) && (titleText ? length > startAt + 1 && titleText[0].slice(1).trim() : length > startAt)) {
+      defaultCarets.add(editor);
+    }
     view.current = editor;
     events.current.attach(editor);
     return () => {
@@ -425,9 +432,19 @@ export const Editor = memo(function Editor({ text, readOnly, visible, focus, sou
   }, [source]);
 
   useLayoutEffect(() => {
-    if (!visible) return;
-    view.current?.requestMeasure();
-    if (focus) view.current?.focus();
+    const editor = view.current;
+    if (!visible || !editor) return;
+    editor.requestMeasure();
+    // Continue a short note at the end. In a long note keep the paragraph the reader was looking at.
+    if (focus === 'resume' && defaultCarets.has(editor) && !source) {
+      const { scrollTop, scrollHeight, clientHeight } = editor.scrollDOM;
+      const title = titleLine(editor.state);
+      const start = title ? title.to + 1 : editor.state.selection.main.head;
+      const anchor = scrollHeight <= clientHeight ? editor.state.doc.length
+        : Math.max(start, editor.lineBlockAtHeight(scrollTop).from);
+      editor.dispatch({ selection: { anchor } });
+    }
+    if (focus) editor.focus();
   }, [visible, focus]);
 
   function closeBlock() {

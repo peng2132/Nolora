@@ -1,6 +1,3 @@
-:root[data-document-width="compact"] { --document-width: 760px; --reading-width: 580px; }
-:root[data-document-width="wide"] { --document-width: 1200px; --reading-width: 1030px; --document-gutter: clamp(20px, 4vw, 57px); }
-
 /*
  * Settings: a window of one fixed size. The sidebar runs its full height and the pane beside it
  * keeps its title in place, so choosing a category never resizes or moves anything.

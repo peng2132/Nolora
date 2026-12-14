@@ -1,22 +1,22 @@
 import { Fragment, useDeferredValue, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { flushSync } from 'react-dom';
-import { ArrowDown, ArrowUp, CalendarDays, CornerDownLeft, FileCode, FilePlus2, FolderOpen, History, ListTree, LoaderCircle, Printer, Settings2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, CalendarDays, ChevronDown, CornerDownLeft, FileCode, FolderOpen, History, ListTree, LoaderCircle, Printer, Settings2 } from 'lucide-react';
 import { desktop } from './desktop';
 import { exampleDocument, exampleSession } from './examples';
-import { CloseIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
+import { CloseIcon, NewNoteIcon, NoteIcon, SearchIcon, TagIcon } from './icons';
 import { t, type MessageKey } from './i18n';
 import { commandKeys, type ShellCommand } from './shell-commands';
 import { frontmatterEnd } from './live-markdown';
 import { useSlidingIndicator } from './motion';
 import { literalSearch, searchRange } from './search-match';
 import type { Match, Note, Preferences, SearchScope } from './types';
-import { folderName, noteName, problem } from './types';
+import { fileName, folderName, noteName, problem } from './types';
 import { Dialog, IconButton } from './ui';
 
 const modes = { all: 'search.all', name: 'search.title', body: 'search.body', tag: 'common.tags' } as const;
 const placeholders = { all: 'search.allPlaceholder', name: 'search.titlePlaceholder', body: 'search.bodyPlaceholder', tag: 'search.tagsPlaceholder' } as const;
 // In 全部 the title and tag groups are a first look; their own tabs list every match.
-const nameLimit = 30, tagLimit = 12;
+const namesPerPage = 30, tagsPerPage = 12;
 const resultRowHeight = 44;
 const viewportRows = 10; // The result pane is at most 400px high.
 const overscanRows = 6; // Also covers the group headers above the viewport.
@@ -61,7 +61,8 @@ function Snippet({ text, query }: { text: string; query: string }) {
 }
 
 /** Title, file-name and tag matches from the catalog in memory: exact names first, then prefixes, then the rest. */
-function localMatches(index: { note: Note; name: string; title: string; tags: string[] }[], term: string) {
+function localMatches(index: { note: Note; name: string; title: string; tags: string[] }[], term: string, pages: number) {
+  const nameLimit = namesPerPage * pages, tagLimit = tagsPerPage * pages;
   const needle = literalSearch(term), label = term.replace(/^#/, '');
   const tagNeedle = label ? literalSearch(label) : null;
   const rankOf = (text: string) => {
@@ -88,9 +89,9 @@ function localMatches(index: { note: Note; name: string; title: string; tags: st
   return { names: ranks.flat().slice(0, nameLimit), tags, nameCount, tagCount };
 }
 
-export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing, generation, canCreate, hasDocument, canExport, onCommand }: {
+export function SearchDialog({ open, onOpenChange, session, notes, preferences, initialMode, onSelect, indexing, generation, canCreate, hasDocument, canExport, onDismiss }: {
   open: boolean; onOpenChange: (value: boolean) => void; session: string; notes: Note[]; preferences: Preferences;
-  canCreate: boolean; hasDocument: boolean; canExport: boolean; onCommand: (action: ShellCommand) => void;
+  canCreate: boolean; hasDocument: boolean; canExport: boolean; onDismiss: (action: ShellCommand | null) => void;
   initialMode: SearchScope; onSelect: (match: Match, query: string) => void; indexing: boolean; generation?: number;
 }) {
   const [query, setQuery] = useState('');
@@ -99,6 +100,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   const pendingCommand = useRef<ShellCommand | null>(null);
   const [results, setResults] = useState<Match[]>([]);
   const [position, setPosition] = useState(0);
+  const [pages, setPages] = useState(1);
   const [scrollRow, setScrollRow] = useState(0);
   const [status, setStatus] = useState<{ limit?: boolean; indexing?: boolean; skipped?: number; error?: unknown }>({});
   const [running, setRunning] = useState(false);
@@ -115,7 +117,7 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   const actionMode = actionTab || prefixed;
   const actionTerm = query.trim().replace(/^[>＞]\s*/, '').normalize('NFC');
   const commands: [ShellCommand, MessageKey, typeof CalendarDays, boolean][] = [
-    ['daily-note', 'shortcuts.openTodayNote', CalendarDays, canCreate], ['new-note', 'note.new', FilePlus2, canCreate],
+    ['daily-note', 'shortcuts.openTodayNote', CalendarDays, canCreate], ['new-note', 'note.new', NewNoteIcon, canCreate],
     ['history', 'note.history', History, hasDocument && session !== exampleSession],
     ['export-pdf', 'search.exportPdf', Printer, canExport], ['export-html', 'search.exportHtml', FileCode, canExport],
     ['outline', 'editor.outline', ListTree, hasDocument], ['open-vault', 'library.openFolder', FolderOpen, true],
@@ -124,13 +126,16 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   const actions = actionMode ? commands.filter(([, label, , available]) => available && t(label).toLowerCase().includes(actionTerm.toLowerCase())) : [];
   const tabIndicator = useSlidingIndicator(tabsRef, 'button[aria-pressed="true"]', [mode, actionMode, open]);
   const term = actionMode ? '' : query.trim().normalize('NFC');
-  const localTerm = useDeferredValue(open && mode === 'all' ? term : '');
+  const tagTerm = term.replace(/^#/, '');
+  const tagPattern = mode === 'tag' && tagTerm ? literalSearch(tagTerm) : null;
+  const localTerm = useDeferredValue(mode === 'all' ? term : '');
   const localReady = session === exampleSession || verified?.session === session && verified.term === localTerm;
   const displayNotes = mode === 'all' && localReady && verified?.source === notes ? verified.rows ?? notes : notes;
   const byPath = useMemo(() => new Map(displayNotes.map(note => [note.path, note])), [displayNotes]);
   const folded = useMemo(() => localTerm && localReady ? displayNotes.map(searchFields) : null,
     [displayNotes, !!localTerm, localReady]);
-  const local = useMemo(() => folded && localTerm ? localMatches(folded, localTerm) : null, [folded, localTerm]);
+  const local = useMemo(() => folded && localTerm ? localMatches(folded, localTerm, pages) : null, [folded, localTerm, pages]);
+  const hasMore = mode === 'all' && term === localTerm && local && (local.names.length < local.nameCount || local.tags.length < local.tagCount);
 
   useEffect(() => {
     if (!open) return;
@@ -141,14 +146,17 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   }, [open, initialMode]);
 
   useEffect(() => {
+    // Cancel the request on close, but keep its results in place until the exit animation ends.
+    if (!open) return;
     setResults([]);
+    setPages(1);
     setVerified(null);
     setStatus({});
     setPosition(0);
     setScrollRow(0);
     if (resultsRef.current) resultsRef.current.scrollTop = 0;
-    setRunning(open && !!term);
-    if (!open || !term) return;
+    setRunning(!!term);
+    if (!term) return;
     let live = true;
     const id = crypto.randomUUID();
     // 全部 uses the same live metadata view as the dedicated tabs, then streams body matches.
@@ -239,8 +247,8 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     if (group === 'recent') return t('search.recentNotes');
     if (mode !== 'all') return '';
     const cut = (name: string, shown: number, all: number) => all > shown ? t('search.groupLimit', { name, shown, all }) : name;
-    return group === 'name' ? cut(t('search.title'), nameLimit, local?.nameCount ?? 0)
-      : group === 'tag' ? cut(t('common.tags'), tagLimit, local?.tagCount ?? 0) : t('search.body');
+    return group === 'name' ? cut(t('search.title'), local?.names.length ?? 0, local?.nameCount ?? 0)
+      : group === 'tag' ? cut(t('common.tags'), local?.tags.length ?? 0, local?.tagCount ?? 0) : t('search.body');
   }
 
   function choose(match: Item) {
@@ -251,6 +259,17 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   function chooseAction(id: ShellCommand) {
     pendingCommand.current = id;
     onOpenChange(false);
+  }
+
+  function showMore() {
+    if (!local) return;
+    const next = local.names.length + (local.names.length < local.nameCount ? 0 : local.tags.length);
+    flushSync(() => {
+      setPages(value => value + 1);
+      setPosition(next);
+    });
+    input.current?.focus();
+    document.getElementById('search-option-' + next)?.scrollIntoView({ block: 'center' });
   }
 
   function keydown(event: KeyboardEvent) {
@@ -273,16 +292,23 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
   function resultRow(index: number) {
     const match = items[index];
     const filename = noteName(match.path);
-    const title = (match.title ?? byPath.get(match.path)?.title) || filename;
+    const note = byPath.get(match.path);
+    const title = (match.title ?? note?.title) || filename;
+    const tag = match.tag ?? (tagPattern && note?.tags.find(label => tagPattern.test(label.normalize('NFC'))));
+    const location = tag ? '#' + tag + ' · ' + match.path : title === filename ? folderName(match.path) || t('library.root') : match.path;
     return <div key={match.group + ':' + match.path + ':' + (match.line ?? '')} role="option" aria-selected={current === index}
+      aria-label={!match.text ? title + ' ' + location : undefined}
       aria-posinset={index + 1} aria-setsize={items.length}
       id={'search-option-' + index} className={'search-result' + (current === index ? ' current' : '')}
       onMouseMove={() => setPosition(index)} onMouseDown={event => event.preventDefault()} onClick={() => choose(match)}>
-      <span className="result-icon">{match.group === 'tag' && mode === 'all' ? <TagIcon size={17} /> : <NoteIcon size={17} />}</span>
+      <span className="result-icon">{match.group === 'tag' ? <TagIcon size={17} /> : <NoteIcon size={17} />}</span>
       <span className="result-text" title={match.path}>
-        <strong>{title}</strong>
+        <strong>{match.group === 'name' ? <Snippet text={title} query={term} /> : title}</strong>
         {match.text ? <small className="result-snippet"><Snippet text={match.text} query={term} /></small>
-          : <small>{match.tag ? '#' + match.tag + ' · ' : ''}{title === filename ? folderName(match.path) || t('library.root') : match.path}</small>}
+          : <small>{tag ? <Snippet text={location} query={tagTerm} />
+            : match.group === 'name' && title !== filename
+              ? <>{match.path.slice(0, match.path.lastIndexOf('/') + 1)}<Snippet text={fileName(match.path)} query={term} /></>
+              : location}</small>}
       </span>
       {match.line ? <span className="result-line">{match.more
         ? t('search.lineWithMoreMatches', { line: match.line, count: match.more })
@@ -295,12 +321,12 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
     <Dialog.Portal><Dialog.Overlay className="modal-overlay" />
       <Dialog.Content className="modal search-dialog" aria-describedby={undefined}
         onCloseAutoFocus={event => {
-          if (!pendingCommand.current) return;
           event.preventDefault();
           const action = pendingCommand.current;
           pendingCommand.current = null;
-          onCommand(action);
+          onDismiss(action);
         }}
+        onEscapeKeyDown={event => { if (event.isComposing || event.keyCode === 229) event.preventDefault(); }}
         onOpenAutoFocus={event => { event.preventDefault(); input.current?.focus(); }} onKeyDown={keydown}>
         <Dialog.Title className="sr-only">{t(actionMode ? 'search.actions' : 'search.notes')}</Dialog.Title>
         <div className="search-input-row">
@@ -364,8 +390,9 @@ export function SearchDialog({ open, onOpenChange, session, notes, preferences, 
           <span><kbd><CornerDownLeft size={11} /></kbd> {t(actionMode ? 'search.runAction' : 'common.open')}</span>
           <span className="search-total" aria-live="polite">
             {!actionMode && running && <><LoaderCircle size={12} className="spin" /> {t('search.searching')}</>}
-            {!actionMode && !running && (statusText || (term ? t(mode === 'all' ? 'note.count' : 'search.resultCount', { count: total }) : mode === 'all' && t('search.actionHint')))}
+            {!actionMode && !running && (statusText || (term ? t(hasMore ? 'search.limit' : mode === 'all' ? 'note.count' : 'search.resultCount', { count: total }) : mode === 'all' && t('search.actionHint')))}
           </span>
+          {hasMore && <button type="button" className="search-more" onClick={showMore}>{t('common.showMore')}<ChevronDown size={13} /></button>}
         </div>
       </Dialog.Content>
     </Dialog.Portal>

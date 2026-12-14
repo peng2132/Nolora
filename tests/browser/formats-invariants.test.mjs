@@ -322,6 +322,30 @@ test('DOC44 · cancellation during Blob serialization stops the write command', 
   });
 });
 
+test('Backspace in an empty tag field selects the last tag before removing it and ignores repeats', async () => {
+  const text = '---\ntags: [river, walk]\n---\n\n# Notes\n\nBody';
+  await withPage({ notes: [entry], documents: { [entry.path]: text } }, async page => {
+    await page.locator('.tag-add-button').click();
+    const input = page.getByRole('combobox', { name: 'Add tag' });
+    await input.fill('a');
+    await input.press('Backspace');
+    await input.dispatchEvent('keydown', { key: 'Backspace', repeat: true });
+    assert.equal(await docText(page), text);
+    assert.ok(await input.evaluate(el => el === document.activeElement));
+    await input.press('Backspace');
+    const last = page.locator('.tag-chip-name', { hasText: 'walk' });
+    assert.ok(await last.evaluate(el => el === document.activeElement));
+    await last.dispatchEvent('keydown', { key: 'Backspace', repeat: true });
+    await last.dispatchEvent('keydown', { key: 'Backspace', isComposing: true });
+    assert.equal(await docText(page), text);
+    await last.press('Backspace');
+    assert.deepEqual(await page.locator('.tag-chip-name').allTextContents(), ['river']);
+    assert.ok(await page.locator('.tag-chip-name:focus').isVisible());
+    await page.keyboard.press('Escape');
+    assert.ok(await page.locator('.cm-content:focus').isVisible());
+  });
+});
+
 test('Tag suggestions use the highlighted match and explicitly offer a new tag', async () => {
   await withPage({ notes: [entry, { ...note('Walk.md'), tags: ['散步/河岸'] }], documents: { [entry.path]: '# Notes\n' } }, async page => {
     await page.locator('.tag-add-button').click();
